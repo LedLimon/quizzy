@@ -1,0 +1,854 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Quizzy · Интерактивный прототип</title>
+<style>
+  body { margin:0; background:#efeff6 }
+  body:has(#quizzy[data-theme="dark"]) { background:#15151d }
+  @media (prefers-color-scheme:dark) { body:not(:has(#quizzy[data-theme="light"])) { background:#15151d } }
+  body #quizzy { min-height:100dvh; display:grid; grid-template-columns:minmax(0,1fr); align-content:center; background-image:radial-gradient(var(--grid) .85px,transparent 1px); background-size:18px 18px }
+  body #quizzy button, body #quizzy select { cursor:pointer }
+  body #quizzy .window { height:clamp(530px,calc(100dvh - 112px),824px) }
+  @media(max-width:539px) {
+    body #quizzy .window { height:calc(100dvh - 62px - env(safe-area-inset-top)) }
+    body #quizzy { padding-top:env(safe-area-inset-top); align-content:start; background:var(--paper); height:100dvh; overflow:clip }
+    body { overflow:hidden }
+  }
+</style>
+</head>
+<body class="quizzy-standalone">
+<!--quizzy-start-->
+<div id="quizzy" class="viz-dotted-background" lang="ru">
+  <div class="q-stage">
+    <div class="q-toolbar"></div>
+    <div class="q-windows">
+      <section class="window app" aria-label="Мини-приложение Quizzy">
+        <div class="app-scroll" role="region" aria-label="Содержимое экрана"></div>
+        <div class="app-bottom"></div>
+      </section>
+      <section class="window chat" aria-label="Закреп команды в Telegram"></section>
+    </div>
+    <div class="q-sr" role="status" aria-live="polite"></div>
+  </div>
+</div>
+<style>
+#quizzy {
+  color-scheme: inherit;
+  --grid:light-dark(#d5d5e4,#30303d); --ink:light-dark(#1d1b32,#f5f4fd);
+  --muted:light-dark(#69697e,#b3b1c8); --line:light-dark(#e9e9f1,#373742);
+  --paper:light-dark(#fff,#21212d); --base:light-dark(#f7f7fc,#191924);
+  --subtle:light-dark(#f1f1f8,#30303e); --brand:light-dark(#6546e9,#ad9bff);
+  --primary:#6546e9; --tint:light-dark(#eeeaff,#373052);
+  --green:light-dark(#167951,#6de1ac); --mint:light-dark(#def7e9,#203e36);
+  --amber:light-dark(#955205,#ffd18c); --cream:light-dark(#fff0cc,#4d3a28);
+  --danger:light-dark(#c4314a,#ff90a3); --redbg:light-dark(#fff0f2,#482739);
+  --tg:light-dark(#1681c1,#6bc1ff); --tgbtn:light-dark(#e5f3fd,#253e56);
+  --bubble:light-dark(#fff,#202f40); --tg-text:light-dark(#152030,#f5faff);
+  --shadow:0 12px 32px -12px #29204422,0 2px 6px #29204408,0 0 0 1px #55548113;
+  --radius:22px; --pad:20px;
+  font:400 15px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI",Arial,sans-serif;
+  color:var(--ink); text-align:left; -webkit-font-smoothing:antialiased;
+  width:100%; isolation:isolate; container:q-stage / inline-size;
+}
+body.quizzy-standalone #quizzy[data-theme="dark"], #quizzy[data-theme="dark"] .q-windows {color-scheme:dark}
+body.quizzy-standalone #quizzy[data-theme="light"], #quizzy[data-theme="light"] .q-windows {color-scheme:light}
+#quizzy .q-windows {color:var(--ink)}
+#quizzy *, #quizzy, #quizzy *::before, #quizzy *::after { box-sizing:border-box }
+#quizzy :is(h1,h2,h3,p) {margin:0; padding:0; color:inherit}
+#quizzy button {display:inline-flex; align-items:center; justify-content:center; gap:7px; color:inherit; font:inherit; font-weight:600; border:0; background:transparent; padding:0; text-align:inherit; border-radius:12px; min-height:44px; -webkit-tap-highlight-color:transparent; touch-action:manipulation; transition:background .15s,transform .15s,filter .15s}
+#quizzy button:active {transform:scale(.977)}
+#quizzy button:disabled {opacity:.5; cursor:default}
+#quizzy svg {display:block; flex:none}
+#quizzy .q-sr {position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%)}
+#quizzy .q-stage {width:min(942px,100%); min-width:0; margin:auto; padding:16px 21px 24px}
+#quizzy .q-toolbar, #quizzy .row {display:flex; align-items:center; gap:10px}
+#quizzy .q-toolbar {margin-bottom:20px; min-height:48px}
+#quizzy .wordmark {display:flex; align-items:center; font-size:27px; letter-spacing:-1.6px; font-weight:850; gap:7px; line-height:1}
+#quizzy .demo-tag {margin:3px auto 0 1px; color:var(--muted); font-size:13px; font-weight:500; border-left:1px solid var(--grid); padding-left:12px}
+#quizzy .roles {display:flex; padding:3px; border-radius:15px; background:light-dark(#e0e0ec,#292935); gap:1px}
+#quizzy .roles button {font-size:14px; padding:0 15px; color:var(--muted); min-height:38px}
+#quizzy .roles button[aria-pressed=true] {background:var(--paper); color:var(--ink); box-shadow:0 2px 4px #24203910}
+#quizzy .roles [aria-pressed=true] svg {color:var(--brand)}
+#quizzy .round {min-width:44px; height:44px; border-radius:50%; flex:none}
+#quizzy .tools {display:flex; gap:3px; padding-left:8px; border-left:1px solid var(--grid); margin-left:3px}
+#quizzy .single, #quizzy .small-role {display:none}
+#quizzy .q-windows {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:28px}
+#quizzy .window {display:flex; flex-direction:column; position:relative; isolation:isolate; min-width:0; overflow:hidden; height:780px; border-radius:30px; background:var(--base); box-shadow:var(--shadow); container:phone / inline-size}
+#quizzy :is(.app-scroll,.chat-scroll,.sheet) {overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:transparent transparent}
+#quizzy :is(.app-scroll,.chat-scroll,.sheet):hover {scrollbar-color:#9494aa60 transparent}
+#quizzy .app-scroll {flex:1; padding:0 var(--pad) 19px}
+#quizzy .between {justify-content:space-between}
+#quizzy .grow {flex:1; min-width:0}
+#quizzy .muted {color:var(--muted)}
+#quizzy .small {font-size:13px}
+#quizzy .bold {font-weight:700}
+#quizzy .brand {color:var(--brand)}
+#quizzy .center {text-align:center}
+#quizzy .top {display:flex; gap:8px; align-items:center; justify-content:space-between; padding:16px 0 11px; min-height:71px}
+#quizzy h1 {font-size:29px; font-weight:760; line-height:1.13; letter-spacing:-1px}
+#quizzy h2 {font-size:19px; font-weight:730; line-height:1.23; letter-spacing:-.4px}
+#quizzy h3 {font-size:16px; font-weight:700; line-height:1.25; letter-spacing:-.2px}
+#quizzy .top .round {background:var(--paper); box-shadow:inset 0 0 0 1px var(--line)}
+#quizzy .top:not(.sub), #quizzy .row.between:has(> .team) {flex-wrap:wrap}
+#quizzy .dock .action {text-wrap:balance}
+#quizzy .top.sub {justify-content:flex-start; gap:13px}
+#quizzy .sub h1 {font-size:22px; letter-spacing:-.5px}
+#quizzy .selector {min-height:44px; background:var(--paper); box-shadow:inset 0 0 0 1px var(--line); font-size:13px; border-radius:22px; padding:0 13px; gap:6px; white-space:nowrap}
+#quizzy .selector svg:last-child {color:var(--muted)}
+#quizzy .week {display:grid; grid-template-columns:repeat(7,1fr); gap:3px; margin:1px -3px 15px}
+#quizzy .week button {flex-direction:column; gap:2px; position:relative; padding:6px 0 14px; color:var(--ink); border-radius:15px; min-height:64px}
+#quizzy .week small {font-size:12px; font-weight:500; color:var(--muted)}
+#quizzy .week strong {font-size:17px; font-weight:680; line-height:1.2}
+#quizzy .week button[data-dot]::after {content:""; width:5px; height:5px; border-radius:50%; background:var(--brand); position:absolute; bottom:6px}
+#quizzy .week .today {background:var(--primary); color:white; box-shadow:0 4px 10px #6b50ea30}
+#quizzy .week .today small {color:#ede8ff}
+#quizzy .week .today[data-dot]::after {background:white}
+#quizzy .day {display:flex; gap:9px; align-items:baseline; margin:16px 1px 9px}
+#quizzy .day span {color:var(--muted); font-size:14px; font-weight:500}
+#quizzy .day:first-child {margin-top:5px}
+#quizzy .ticket {--face:var(--paper); position:relative; display:block; width:100%; padding:0; margin:0 0 12px; background:var(--face); border-radius:var(--radius); overflow:hidden; text-align:left; box-shadow:0 1px 5px #29204b07; font-weight:400}
+#quizzy .ticket.lead {--face:light-dark(#e4deff,#383158)}
+#quizzy .ticket-head {display:block; position:relative; padding:17px 18px 14px; isolation:isolate}
+#quizzy .date-line {display:flex; gap:9px; align-items:center; font-size:15px; line-height:1.25; font-weight:660}
+#quizzy .date-line time {font-size:17px; font-weight:740; letter-spacing:-.3px}
+#quizzy .sep {width:3.5px; height:3.5px; background:currentColor; border-radius:50%; opacity:.38}
+#quizzy .team {display:inline-flex; gap:5px; align-items:center; font-size:14px; font-weight:650}
+#quizzy .team.north {color:light-dark(#5939c5,#c6b7ff)}
+#quizzy .team.bridges {color:light-dark(#1473b5,#7dceff)}
+#quizzy .ticket-title {display:block; margin:10px 0 11px; max-width:64%; font-size:23px; font-weight:760; line-height:1.1; letter-spacing:-.65px; text-wrap:balance}
+#quizzy .art {display:var(--art-display,block); position:absolute; width:32%; max-width:119px; top:4px; right:10px; z-index:-1; transform:rotate(3deg)}
+#quizzy .ticket .art {height:calc(100% - 55px)}
+#quizzy .ticket .art svg {height:100%; object-fit:contain}
+#quizzy .ticket .art:not(.art-bulb) {height:calc(100% - 64px)}
+#quizzy .lead .art {width:37%; max-width:137px; top:5px; right:7px}
+#quizzy .ticket-head:has(.team.north) .art {top:32px; height:calc(100% - 78px)}
+#quizzy .compact .row.small {flex-wrap:wrap; gap:3px 8px}
+#quizzy .compact time {white-space:nowrap}
+#quizzy .group-pic {flex:none}
+#quizzy .info {display:flex; gap:7px; align-items:center; font-size:14px; margin-top:5px; font-weight:450; line-height:1.32}
+#quizzy .info svg {opacity:.72}
+#quizzy .ticket:not(.lead) .info {color:light-dark(#56566a,#c3c0d3)}
+#quizzy .ticket-foot {display:flex; align-items:center; justify-content:space-between; gap:5px; margin:0 17px; padding:13px 0 15px; border-top:1.5px dashed light-dark(#35256d30,#ffffff30); position:relative}
+#quizzy .ticket-foot::before, #quizzy .ticket-foot::after {content:""; position:absolute; top:-10px; height:18px; width:18px; border-radius:50%; background:var(--base)}
+#quizzy .ticket-foot::before {left:-26px}
+#quizzy .ticket-foot::after {right:-26px}
+#quizzy .roster {display:flex; align-items:center; gap:8px; font-size:14px; font-weight:650; white-space:nowrap}
+#quizzy .faces {display:flex; padding-left:7px}
+#quizzy .face {display:grid; place-items:center; width:34px; height:34px; border-radius:50%; overflow:hidden; flex:none}
+#quizzy .faces .face {margin-left:-7px; height:32px; width:32px; border:2px solid var(--face,var(--paper))}
+#quizzy .face svg {width:100%; height:100%}
+#quizzy .face.plus {background:light-dark(#eeedf6,#4c4a60); font-weight:700; font-size:11px}
+#quizzy .lead .plus {background:light-dark(#faf9ff,#564a7a)}
+#quizzy .status {display:flex; align-items:center; gap:5px; font-size:13px; font-weight:710; color:var(--green)}
+#quizzy .status.wait {color:var(--amber)}
+#quizzy .ticket-status {display:flex; align-items:flex-end; flex-direction:column; gap:2px; text-align:right}
+#quizzy .book {color:light-dark(#67677a,#bbb8d2); font-size:12px; font-weight:450}
+#quizzy .lead .book {color:light-dark(#57526d,#d4cfeb)}
+#quizzy .nav {display:flex; align-items:stretch; justify-content:space-evenly; padding:7px 5px calc(7px + env(safe-area-inset-bottom)); background:var(--paper); border-top:1px solid var(--line)}
+#quizzy .nav button {flex-direction:column; gap:4px; font-size:12px; color:var(--muted); font-weight:560; height:56px; flex:1; position:relative}
+#quizzy .nav button[aria-current] {color:var(--brand); font-weight:700}
+#quizzy .nav .ping::before {content:""; width:10px; height:10px; background:#ff7959; border-radius:50%; border:2px solid var(--paper); position:absolute; top:3px; left:calc(50% + 5px)}
+#quizzy .nav button[aria-current] svg {fill:color-mix(in srgb, currentColor 12%,transparent); stroke-width:2.1}
+#quizzy .panel {background:var(--paper); border-radius:var(--radius); padding:16px; margin-bottom:13px}
+#quizzy .panel.flush {padding:2px 16px}
+#quizzy .list-row {display:flex; width:100%; align-items:center; gap:11px; justify-content:flex-start; padding:11px 0; min-height:55px; border-radius:0; font-size:15px; font-weight:550; text-align:left}
+#quizzy .list-row+.list-row {border-top:1px solid var(--line)}
+#quizzy .list-row .muted {font-weight:450}
+#quizzy .list-row>svg:last-child {color:var(--muted)}
+#quizzy .stack {display:flex; flex-direction:column; gap:5px}
+#quizzy .action {width:100%; padding:11px; font-size:15px; font-weight:650; min-height:48px; color:white; background:var(--primary); text-align:center; border-radius:15px}
+#quizzy .action.soft {background:var(--tint); color:var(--brand)}
+#quizzy .action.neutral {background:var(--subtle); color:var(--ink)}
+#quizzy .action.danger {background:var(--redbg); color:var(--danger)}
+#quizzy .action.remove {color:white; background:#cf3252}
+#quizzy .action+.action {margin-top:8px}
+#quizzy .dock {padding:12px var(--pad) calc(12px + env(safe-area-inset-bottom)); border-top:1px solid var(--line); background:var(--paper)}
+#quizzy .filters {display:flex; flex-wrap:wrap; gap:6px; margin-bottom:16px}
+#quizzy .filters button {font-size:13px; padding:0 12px; border-radius:14px; background:var(--paper)}
+#quizzy .filters [aria-pressed=true], #quizzy .switch [aria-pressed=true] {background:var(--tint); color:var(--brand); box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--brand) 24%,transparent)}
+#quizzy .switch {display:flex; align-items:center; margin-bottom:14px; gap:7px; background:var(--paper); border-radius:16px; padding:4px}
+#quizzy .switch button {font-size:14px; flex:1}
+#quizzy .notice {background:var(--cream); color:var(--amber); width:100%; padding:14px; border-radius:16px; text-align:left; font-size:14px; justify-content:flex-start; gap:10px; margin-bottom:12px}
+#quizzy .notice small {font-size:13px; display:block; font-weight:470; margin-top:3px}
+#quizzy .hint {color:var(--muted); line-height:1.45; font-size:14px; margin:10px 0 16px}
+#quizzy .join {margin-top:10px}
+#quizzy .roster .hint {margin:0}
+#quizzy .placed {display:flex; gap:8px; align-items:center; flex-wrap:wrap}
+#quizzy .placed .status, #quizzy .flag {background:var(--mint); font-weight:650; color:var(--green); font-size:13px; padding:6px 10px; border-radius:20px; align-self:flex-start; width:fit-content}
+#quizzy .placed .wait, #quizzy .flag.wait {background:var(--cream);color:var(--amber)}
+#quizzy .flag.note {color:var(--brand);background:var(--tint)}
+#quizzy .empty {padding:34px 14px; text-align:center; display:grid; justify-items:center; gap:8px}
+#quizzy .empty .action {max-width:230px; margin-top:12px}
+#quizzy .mini-art {width:55px; flex:none}
+#quizzy .mini-art svg {width:100%}
+#quizzy .compact {display:flex; gap:9px; align-items:center; justify-content:space-between; width:100%; text-align:left; padding:0}
+#quizzy .compact .stack {min-width:0; gap:4px; font-size:15px}
+#quizzy .compact .muted {font-weight:470}
+#quizzy .compact+.row {margin-top:11px; padding-top:11px; border-top:1px solid var(--line)}
+#quizzy .compact+.row .action {min-height:44px; width:auto; padding:9px 16px; font-size:14px}
+#quizzy .compact+.row .status {font-size:14px}
+#quizzy .tick {height:24px; width:24px; border-radius:8px; box-shadow:inset 0 0 0 1.5px var(--grid); display:grid; place-items:center; flex:none}
+#quizzy [aria-pressed=true] .tick {background:var(--primary); color:white; box-shadow:none}
+#quizzy .choice {background:var(--paper); border-radius:18px; padding:15px 14px; margin-bottom:10px}
+#quizzy .choice[aria-pressed=true] {box-shadow:inset 0 0 0 1.5px var(--brand)}
+#quizzy .overlay {position:absolute; inset:0; background:#100e2480; z-index:4; display:flex; align-items:flex-end}
+#quizzy .sheet {background:var(--paper); width:100%; border-radius:25px 25px 0 0; padding:13px var(--pad) 24px; max-height:94%; box-shadow:0 -4px 18px #13134214; animation:q-open .2s ease-out}
+#quizzy .sheet .row:first-child {margin:0 0 8px}
+#quizzy .sheet .round {background:var(--subtle)}
+#quizzy .sheet .hint {font-size:15px; margin-bottom:21px}
+#quizzy .toast {position:absolute; left:14px; right:14px; z-index:6; bottom:85px; border-radius:16px; padding:14px 16px; background:light-dark(#26243b,#f0eefb); color:light-dark(#fff,#181827); font-size:14px; font-weight:560; text-align:center; pointer-events:none; animation:q-open .2s ease-out; box-shadow:var(--shadow)}
+#quizzy .chat .toast {bottom:15px}
+@keyframes q-open {from{opacity:0;transform:translateY(12px)}}
+#quizzy .chat {background:light-dark(#bdded8,#182d39); color:var(--tg-text); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+#quizzy .tg-top {background:var(--bubble); display:flex; align-items:center; gap:10px; padding:12px 17px; min-height:68px}
+#quizzy .tg-top .group {display:flex; flex:1; justify-content:flex-start; gap:11px; text-align:left}
+#quizzy .group .stack {gap:0; font-size:17px}
+#quizzy .group small {font-weight:400; color:var(--muted); font-size:13px}
+#quizzy .group-pic {display:grid;place-items:center; width:43px; height:43px; background:linear-gradient(145deg,#927afc,#533bc2); color:white; border-radius:50%}
+#quizzy .group-pic.bridges {background:linear-gradient(145deg,#61c5fa,#126cb4)}
+#quizzy .tg-name {display:flex; gap:5px; align-items:center}
+#quizzy .tg-logo {color:var(--tg); display:flex; align-items:center; gap:6px; font-weight:600; font-size:14px}
+#quizzy button.pinned {display:flex; width:100%; text-align:left; border-radius:0; gap:9px; align-items:center; padding:9px 17px; background:var(--bubble); border-top:1px solid var(--line); line-height:1.3; font-size:13px; font-weight:400; box-shadow:0 2px 4px #0f203111; z-index:1}
+#quizzy .pinned .stack {gap:1px; border-left:3px solid var(--tg); padding-left:10px; flex:1}
+#quizzy .pinned b {color:var(--tg); font-weight:650}
+#quizzy .wallpaper {position:absolute; inset:0; z-index:-1; color:light-dark(#528a8a,#a6cde2); background:linear-gradient(150deg,light-dark(#b4d7ed,#162336),transparent 58%,light-dark(#d5e6bf,#1e3640)); overflow:hidden}
+#quizzy .wallpaper svg {opacity:.23; width:100%; height:100%}
+#quizzy .chat-scroll {flex:1; padding:16px 14px 22px}
+#quizzy .tg-date {margin:0 auto 13px; width:fit-content; padding:4px 13px; border-radius:20px; color:white; background:light-dark(#486c7a80,#0814249c); font-size:13px; font-weight:550}
+#quizzy .bubble {background:var(--bubble); border-radius:18px 18px 18px 5px; padding:12px 14px 9px; font-size:15px; line-height:1.36; box-shadow:0 1px 3px #1f324621; width:94%; position:relative; text-align:left; overflow-wrap:anywhere}
+#quizzy .chat-scroll .bubble::after {content:""; background:var(--bubble); width:10px; height:12px; position:absolute; bottom:0; left:-6px; clip-path:polygon(0 100%,55% 60%,65% 0,100% 0,100% 100%)}
+#quizzy .bubble+.bubble {margin-top:10px}
+#quizzy .author {font-weight:710; color:var(--brand); display:flex; align-items:center; gap:5px; margin-bottom:6px}
+#quizzy .author span {font-weight:500; color:var(--muted); font-size:12px}
+#quizzy .tg-title {font-weight:720; font-size:17px; letter-spacing:-.3px; margin-bottom:10px}
+#quizzy .tg-block {margin:0; font-size:14px}
+#quizzy .tg-block+.tg-block {margin-top:13px; padding-top:12px; border-top:1px solid var(--line)}
+#quizzy .tg-block h3 {margin:2px 0 4px; font-size:16px; line-height:1.3}
+#quizzy .tg-block p {margin:2px 0}
+#quizzy .tg-block .muted {font-size:13px}
+#quizzy .tg-time {display:flex; gap:6px; align-items:center; font-size:14px; font-weight:700; color:var(--tg)}
+#quizzy .tg-actions {display:flex; gap:6px; margin-top:8px}
+#quizzy .tg-actions button {flex:1; font-weight:630; background:var(--tgbtn); color:light-dark(#117bb9,#7ac9ff); font-size:14px; border-radius:10px}
+#quizzy .tg-actions .tg-open {background:light-dark(#3099dc,#307eb6); color:#fff}
+#quizzy .stamp {font-size:11px; color:var(--muted); text-align:right; margin-top:5px}
+#quizzy .preview {padding:13px; border-radius:22px; background:light-dark(#badbdc,#1b3444)}
+#quizzy .preview .bubble {width:100%}
+#quizzy .preview .tg-actions span {color:var(--tg); background:var(--tgbtn); padding:7px; flex:1; text-align:center; border-radius:8px; font-size:13px; font-weight:600}
+@media(max-height:790px) and (min-width:540px) {
+  body #quizzy .q-stage {padding-top:10px; padding-bottom:14px}
+  body #quizzy .q-toolbar {margin-bottom:10px}
+  body.quizzy-standalone #quizzy .window {height:max(490px,calc(100dvh - 82px))}
+  body #quizzy .top {padding:13px 0 10px; min-height:67px}
+  body #quizzy .week {margin-bottom:10px}
+  body #quizzy .day {margin:14px 0 9px}
+  body #quizzy .tg-top {padding-block:8px; min-height:58px}
+  body #quizzy .chat-scroll {padding-block:10px}
+  body #quizzy .tg-date {margin-bottom:9px}
+  body #quizzy .tg-block {line-height:1.24}
+  body #quizzy .tg-block+.tg-block {margin-top:9px; padding-top:9px}
+  body #quizzy .tg-actions {margin-top:6px}
+}
+@media(hover:hover) {
+  #quizzy button:not(:disabled):hover {filter:brightness(.965)}
+  #quizzy :is(.round,.list-row,.nav button,.week button:not(.today)):hover {background:var(--subtle)}
+  #quizzy button.action:hover {filter:brightness(.93)}
+}
+@media(prefers-reduced-motion:reduce) {#quizzy * {animation:none!important; transition:none!important}}
+@container q-stage (min-width:720px) and (max-width:899px) {
+  #quizzy .q-stage {padding:10px 12px 18px}
+  #quizzy .q-toolbar {margin-bottom:13px}
+  #quizzy .q-windows {gap:16px}
+  #quizzy .demo-tag {border-left:0; padding-left:2px}
+  #quizzy .tg-block {line-height:1.26}
+  #quizzy .chat-scroll {padding-block:10px}
+  #quizzy .tg-block+.tg-block {margin-top:9px; padding-top:9px}
+}
+@container q-stage (max-width:719px) {
+  #quizzy .q-stage {max-width:488px; padding:14px 16px 20px}
+  #quizzy .q-toolbar {gap:5px; margin-bottom:11px}
+  #quizzy .q-windows {display:block}
+  #quizzy .single {display:inline-flex}
+  #quizzy .demo-tag, #quizzy .roles, #quizzy .tools .reset, #quizzy:not([data-view="chat"]) .chat, #quizzy[data-view="chat"] .app {display:none}
+  #quizzy .small-role {display:inline-flex; margin-left:auto; font-size:13px; color:var(--brand); gap:5px; padding:0 6px}
+  #quizzy .tools {gap:0; padding:0 0 0 3px; margin:0}
+  #quizzy .wordmark {font-size:23px; gap:4px}
+  #quizzy .wordmark svg {width:32px}
+  #quizzy .single {color:var(--tg)}
+}
+@container q-stage (max-width:539px) {
+  #quizzy .q-stage {padding:0; max-width:100%}
+  #quizzy .q-toolbar {padding:7px 12px; height:62px; background:var(--paper); margin-bottom:0; border-bottom:1px solid var(--line)}
+  #quizzy .window {border-radius:0; box-shadow:none}
+}
+@container q-stage (max-width:345px) {
+  #quizzy .q-toolbar {padding-inline:7px; gap:1px}
+  #quizzy .wordmark {font-size:21px}
+  #quizzy .wordmark svg {width:28px}
+  #quizzy .small-role {padding-inline:4px}
+}
+@container phone (max-width:384px) {
+  #quizzy .tg-logo span {display:none}
+  #quizzy .date-line {gap:6px}
+  #quizzy .date-line .team {font-size:13px}
+  #quizzy :is(.app-scroll,.app-bottom,.sheet) {--pad:13px}
+  #quizzy h1 {font-size:25px}
+  #quizzy .selector {padding:0 10px; font-size:12px}
+  #quizzy .ticket-head {padding:15px 14px 13px}
+  #quizzy .ticket-foot {margin:0 14px}
+  #quizzy .ticket-foot::before {left:-23px}
+  #quizzy .ticket-foot::after {right:-23px}
+  #quizzy .ticket-title {font-size:21px}
+  #quizzy .info {font-size:13px}
+  #quizzy .faces .face {width:28px; height:28px}
+  #quizzy .roster {gap:4px; font-size:13px}
+  #quizzy .nav button {font-size:11px; letter-spacing:-.2px}
+  #quizzy .chat-scroll {padding:12px 10px 16px}
+  #quizzy .bubble {width:98%; padding:12px}
+  #quizzy .tg-actions button {font-size:13px}
+  #quizzy .mini-art {width:44px}
+  #quizzy .compact {gap:6px}
+}
+@container phone (max-width:345px) {
+  #quizzy .faces .face {width:25px;height:25px}
+  #quizzy .selector .i-people {display:none}
+  #quizzy .group .stack {font-size:15px}
+  #quizzy .week {gap:0}
+  #quizzy .ticket-status .book {font-size:11px}
+  #quizzy .ticket-title {font-size:19px}
+  #quizzy .action {font-size:14px}
+  #quizzy .placed {gap:4px}
+  #quizzy .filters {gap:4px}
+  #quizzy .filters button {padding:0 9px}
+}
+</style>
+<script>
+(() => {
+  const root = document.getElementById('quizzy');
+  const get = selector => root.querySelector(selector);
+  const app = get('.app'), scroll = get('.app-scroll'), chat = get('.chat');
+  const icons = {
+    user:'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1',
+    people:'M13.5 8a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 1 1 7.5 0ZM2 20.5v-1a5.5 5.5 0 0 1 5.5-5.3H12a5.5 5.5 0 0 1 5.5 5.3v1M17 4.5a3.8 3.8 0 0 1 0 7.25m2 3a5 5 0 0 1 3 4.75v1',
+    crown:'m3 6 4.6 4L12 3.7l4.4 6.3L21 6l-2.2 11H5.2ZM6 20h12',
+    sun:'M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5',
+    moon:'M20.9 13A9 9 0 0 1 11 3.1a9 9 0 1 0 9.9 9.9Z',
+    reset:'M3 4v6h6M3.3 9.8A9 9 0 1 1 4 16.4',
+    back:'m15 5-7 7 7 7', right:'m9 6 6 6-6 6', down:'m6 9 6 6 6-6',
+    close:'m6 6 12 12M6 18 18 6', plus:'M12 4v16M4 12h16', check:'m4 12 5 5L20 6',
+    calendar:'M6 5h12a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3ZM7 3v4m10-4v4M3 10h18m-12.5 5 2.4 2.3L15.5 13',
+    grid:'M5 3h4q1 0 1 1v5q0 1-1 1H4q-1 0-1-1V5q0-2 2-2ZM15 3h4q2 0 2 2v4q0 1-1 1h-5q-1 0-1-1V4q0-1 1-1ZM4 14h5q1 0 1 1v5q0 1-1 1H5q-2 0-2-2v-4q0-1 1-1Zm11 0h5q1 0 1 1v4q0 2-2 2h-4q-1 0-1-1v-5q0-1 1-1Z',
+    settings:'m9 4.1.9-2.1h4.2l.9 2.1 2.1 1.2 2.4-.2 2.1 3.7-1.4 1.9v2.6l1.4 1.9-2.1 3.7-2.4-.2-2.1 1.2-.9 2.1H9.9L9 19.9l-2.1-1.2-2.4.2-2.1-3.7 1.4-1.9v-2.6L2.4 8.8l2.1-3.7 2.4.2ZM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0',
+    map:'M20 10c0 5.5-8 12-8 12S4 15.5 4 10a8 8 0 1 1 16 0ZM15 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
+    ticket:'M3 5h18v5a2 2 0 0 0 0 4v5H3v-5a2 2 0 1 0 0-4ZM15 5v2m0 4v2m0 4v2',
+    clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',
+    ok:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M7 12l3.3 3.4L17 9',
+    north:'m12 2 2.5 7.5L22 12l-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5Z',
+    bridges:'M2 19h20M6 5v14M18 5v14M2 13q3-2 4-6c2 8 10 8 12 0q1 4 4 6M10 13v6m4-6v6',
+    pin:'m14 3 7 7-2 1-4 4-1 5-10-10 5-1 4-4ZM9 15l-6 6',
+    search:'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0Zm-2 5.5 5 5',
+    arrow:'M6 18 18 6M6 6h12v12', next:'M4 12h16m-7-7 7 7-7 7',
+    alert:'M12 8v5m0 3v.2M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 1 1 19 0',
+    bell:'M5 10a7 7 0 0 1 14 0c0 5 2 5 2 7H3c0-2 2-2 2-7m4 10a4 4 0 0 0 6 0'
+  };
+  function icon(name,size=20) {
+    return `<svg aria-hidden="true" class="i-${name}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="${name==='north'?'currentColor':'none'}" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="${icons[name]}"/></svg>`;
+  }
+  const telegram = `<svg viewBox="0 0 26 26" width="25" height="25" aria-hidden="true"><circle cx="13" cy="13" r="13" fill="#30a7e8"/><path d="M5 12.6 19.4 7q1.3-.45 1.1 1L18 19.3q-.3 1.4-1.5.7l-6-4.1q-.65-.45.3-1.4l6-5q.5-.55-.35-.2l-7.7 4.9q-.6.3-1.4 0L5 13.5q-1.2-.45 0-.9" fill="#fff"/></svg>`;
+  const logo = `<svg aria-hidden="true" width="38" height="38" viewBox="0 0 40 40"><g transform="rotate(-9 20 20)"><path fill="#7050f3" d="M19.5 2C8.6 2 2 9.1 2 19.3c0 5 1.7 8.8 5.5 12L6.7 37q-.2 1.6 1.5 1l8-2.9c13.5 2 21-5.4 21-16.2C37.2 9.2 30.1 2 19.5 2Z"/><path d="M14 14c1.6-6.4 13-5.1 11 1.8-1 3.1-5.5 3.6-5.5 7" fill="none" stroke="#fff" stroke-width="4.4" stroke-linecap="round"/><circle cx="19.5" cy="28.4" r="2.45" fill="white"/></g></svg>`;
+// Иллюстрации серий и портреты работают и в локальной копии без сети.
+  function illustration(type) {
+    const spark = (x,y,k=1) => `<path transform="translate(${x} ${y}) scale(${k})" d="M0-10Q1-1 8 0 1 1 0 10-1 1-8 0-1-1 0-10Z" fill="#fff" stroke-width="1.8"/>`;
+    const glow = `<path d="M19 54C-8 104 45 133 102 110c43-18 51-76 6-84S35 24 19 54" fill="#bbaafa" opacity=".67" stroke="none"/><path d="M18 105C-8 97 128 25 139 45c14 25-97 68-121 60Z" stroke="#fff" fill="none" stroke-width="2.3" opacity=".85"/>`;
+    const art = {
+      bulb:`${glow}
+        <g fill="none" stroke-width="4.3">
+          <path d="M64 98q-12 8-8 19m22-18q1 14 14 14M47 64Q23 70 27 91M94 61q22 17 26-9"/>
+        </g>
+        <g fill="#fff">
+          <path d="M19 89Q17 85 23 84l9 1q4 2 .5 5c12 6 3 12 0 7 3 10-5 10-5 5-2 5-9 3-9-3-7-2-2-9 1-10Z"/>
+          <path d="M113 54q-10-6-4-15l-1-11q0-6 5-5 3 0 6 13l6-12q4-6 7-1 2 3-4 16c8 5 5 15-3 17q-2 5-12-2Z"/>
+          <path d="M109 40c12-6 17 1 10 5 2 1 3 3 2 5m7-11c-8-3-7 12 1 6m-15 7 12 3" fill="none"/>
+        </g>
+        <g transform="rotate(-12 68 67)">
+          <path fill="#292037" d="M59 91h19c1 18-21 18-19 0Z"/>
+          <path fill="#fdf9fc" d="M54 77h28v18q-12 5-28 0Z"/>
+          <path fill="#ffd532" d="M53 84C50 73 32 71 32 47 32 26 48 13 68 13s36 15 36 35c0 21-16 25-21 36q-17 3-30 0Z"/>
+          <path fill="#ffb619" stroke="none" d="M52 80q41 0 48-45c11 29-16 37-18 48q-14 3-28 0Z"/>
+          <path d="M42 43q3-14 17-20" stroke="#fff6b8" fill="none" stroke-width="5"/>
+          <path d="m55 91 26-3m-26 8 26-3" stroke-width="3"/>
+          <g fill="#251e35" stroke="none">
+            <ellipse cx="57" cy="48" rx="3.7" ry="7.5"/><ellipse cx="79" cy="48" rx="3.7" ry="7.5"/>
+          </g>
+          <path d="M55 60q13 6 26-1c-1 16-21 17-26 1Z" fill="#2a2035"/>
+          <path d="M62 68q6-5 14-1-6 7-14 1Z" stroke="none" fill="#ff8374"/>
+          <path stroke="#f49732" stroke-width="4" d="M46 57h4m36 0h4"/>
+        </g>
+        <path d="M23 39 15 34m14-5-7-10m17 2-2-9M87 12l5-8M96 18l7-5" fill="none" stroke-width="3"/>
+        <g fill="#ff776c">
+          <path d="M62 112c-9-6-28 4-24 13h26q3-5-2-13Z"/>
+          <path d="M86 113c-1 7 6 13 10 15l21-12c-3-8-11-8-18-5-8-8-10-2-13 2Z"/>
+        </g>
+        <path d="M38 122h27v5H39Zm53 2 23-12 3 5-22 12Z" fill="#fff"/>
+        <path d="m48 114 2 3m4-5 2 3m44-4 1 3m4-4 1 2" stroke="#fff" stroke-width="2"/>
+        ${spark(19,63,.8)}${spark(128,85,1.05)}${spark(28,114,.63)}`,
+      timer:`<path fill="#ffe1ce" stroke="none" d="M25 42C64-1 129 19 134 72S89 128 49 116-6 76 25 42Z"/>
+        <path d="M13 69h28M7 80h34m-18 11h20" stroke-width="3.5"/>
+        <g transform="rotate(16 80 66)">
+          <path d="M74 12h13v23H74Z" fill="#fff"/><rect x="68" y="6" width="25" height="12" rx="4" fill="#ff8661"/>
+          <path d="m43 38-9-8 10-9 9 10m55 0 9-9 9 10-11 9" fill="#fff"/>
+          <circle cx="80" cy="73" r="48" fill="#ff855f"/>
+          <circle cx="80" cy="73" r="39" fill="#fff9ee"/>
+          ${Array.from({length:12},(_,i)=>`<path transform="rotate(${i*30} 80 73)" d="M80 39v${i%3?4:7}"/>`).join('')}
+          <path d="M80 73V35q27 1 36 25Z" fill="#ffcc41" stroke="none"/>
+          <path d="M61 60l19 13 19-25" stroke-width="5" fill="none"/><circle cx="80" cy="73" r="5" fill="#ff855f"/>
+        </g>${spark(26,38)}${spark(131,100,.9)}`,
+      music:`<circle cx="74" cy="69" r="56" fill="#f7badc" stroke="none"/><circle cx="72" cy="70" r="48" fill="#36294b"/>
+        <g fill="none" stroke="#736383" stroke-width="2"><circle cx="72" cy="70" r="39"/><circle cx="72" cy="70" r="32"/></g>
+        <circle cx="72" cy="70" r="21" fill="#f5a1d1"/><circle cx="72" cy="70" r="5" fill="#fff"/>
+        <path d="M90 95V39l44-11v53c0 10-20 15-21 4-1-8 9-11 14-10V45l-30 8v39c0 12-22 16-22 5 0-6 9-11 15-9Z" fill="#ffdc40"/>
+        ${spark(24,38)}${spark(43,111,.8)}`,
+      film:`<path d="M30 33C88-2 148 28 127 90c-9 25-40 35-68 30C4 111-8 58 30 33Z" stroke="none" fill="#9cdcf0"/>
+        <g transform="rotate(-8 70 65)"><rect x="26" y="52" width="95" height="61" rx="6" fill="#383556"/>
+        <path d="M26 52h95v17H26Zm0-17 91-22 4 16-95 23Z" fill="#fff"/>
+        <path d="M34 52 46 69m11-17 12 17m11-17 12 17m11-17 12 17M45 32l-7 17m29-23-6 17m29-22-6 17m29-23-6 17" stroke-width="8"/>
+        <path d="M66 77v28l23-14Z" fill="#ffda38"/></g>${spark(19,37)}${spark(127,100)}`
+    };
+    return `<svg aria-hidden="true" viewBox="0 0 148 136" width="100%" stroke="#231c35" stroke-width="2.65" stroke-linecap="round" stroke-linejoin="round">${art[type]}</svg>`;
+  }
+  function portrait(name) {
+    const n = ['Дима','Гера','Юля','Петя','Таня','Рома','Надя','Аня','Саша','Ева','Олег','Лена'].indexOf(name);
+    const bg=['#ffbb7a','#98d2f6','#ffb9cf','#9fd8bb','#e5b7f4','#ffcb71'][n%6];
+    const hair=['#49334b','#282438','#a94a33','#82502f','#3d293d','#25233b'][n%6];
+    return `<span class="face"><svg aria-hidden="true" viewBox="0 0 40 40"><circle cx="20" cy="20" r="20" fill="${bg}"/>
+      ${n%2===0&&n?`<path d="M6 28C3 8 11 4 20 4s16 5 14 24Z" fill="${hair}"/>`:''}
+      <path d="M4 42q2-13 16-13t16 13" fill="${['#5549be','#277c8a','#f7f1cf','#625397'][n%4]}"/>
+      <rect x="10" y="8" width="20" height="23" rx="10" fill="${n%3===1?'#e79c69':'#ffd2aa'}"/>
+      <path d="${n%3===0?'M9 19Q3 6 12 7c2-7 12-4 13-2 9-2 10 10 5 14l-2-7q-8 4-15 0Z':'M9 19Q5 4 20 4q15 0 11 15-4-1-7-9-4 6-13 5Z'}" fill="${hair}"/>
+      <path d="M16 19v1m8-1v1m-6 4q2 2 4 0" fill="none" stroke="#382136" stroke-width="1.7" stroke-linecap="round"/>
+      ${n%4===0?'<path d="M11 20a4 4 0 1 0 8 0 4 4 0 1 0-8 0m10 0a4 4 0 1 0 8 0 4 4 0 1 0-8 0m-2 0h2" fill="none" stroke="#29253c" stroke-width="1.4"/>':''}</svg></span>`;
+  }
+  function wallpaper() {
+    return `<div class="wallpaper" aria-hidden="true"><svg><defs><pattern id="quizzy-paper" width="183" height="170" patternUnits="userSpaceOnUse" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round" stroke-linecap="round">
+      <g transform="rotate(-16 24 19)"><path d="M4 14 38 7 24 35l-5-14-15-7Zm15 7L38 7M14 20l-1 9 7-6"/></g>
+      <path d="M62 14q4-9 12-3t-3 10l-2 5m-2 5v1M151 45l3-24 18 2-3 23m-18-1c-4-7-13 0-8 4 3 3 9 1 8-4Zm18 1c-3-6-13-2-8 4 3 3 9 1 8-4ZM19 70q12-14 18 0 6-13 14-5 9 10-12 22-12-1-20-17Z"/>
+      <path d="m101 11 7 7 10-2-5 9 5 9-10-2-7 7v-10l-9-4 9-5ZM15 119l10 23 11-27-27 4 16 6m54-53a20 20 0 1 1 0 .1m7-6 3 2m12-7 3 2m-13 16q10 5 15-5"/>
+      <rect x="65" y="118" width="30" height="30" rx="6" transform="rotate(-20 80 133)"/><path d="m71 129 1 1m7 3 1 1m6 2 1 1m47-18q11-20 26-9t-6 28l-4 7-10-4q4-9-6-15Zm6 27 7 3m-18-33-5-2m30-13 2-6m13 19 6-3"/>
+      ${[[55,55],[11,101],[140,81],[52,153],[110,105],[178,144],[127,9],[48,18],[101,157]].map(([x,y])=>`<path d="M${x} ${y}l2 5 5 1-5 2-2 5-1-5-5-2 5-1Z"/>`).join('')}
+    </pattern></defs><rect width="100%" height="100%" fill="url(#quizzy-paper)"/></svg></div>`;
+  }
+// Фиксированные примеры. Меняются только экраны макета в текущей вкладке.
+  const firstTeam='Наши полномочия всё', secondTeam='Сэ ля вин';
+  const names = ['Понедельник','Вторник','Среда','Четверг','Пятница','Суббота','Воскресенье'];
+  const date = d => `${d} декабря`;
+  const weekday = d => names[d%7];
+  const shortDay = d => ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'][d%7];
+  const team = t => `<span class="team ${t===firstTeam?'north':'bridges'}">${icon(t===firstTeam?'north':'bridges',16)}${t}</span>`;
+  const venue1 = {where:'BarBQ', street:'Ломоносова, 16', price:'700 ₽ с человека'};
+  const venue2 = {where:'ЕдаВеда', street:'Петроградская наб., 20', price:'2 100 ₽ за команду', extra:'Минимальный заказ в баре — 500 ₽ с человека'};
+  const common = {team:firstTeam, time:'19:30', captain:'Дима', max:8, main:[], reserve:[], book:'Идёт набор'};
+  const league = {...venue2, d:22, art:'timer', title:'60 секунд', series:'Первая лига №4', max:6};
+  const fixed = [
+    {...venue1, d:21, art:'bulb', title:'Визуальный свояк №49', captain:'Гера', main:['Дима','Юля','Гера','Петя','Рома','Надя','Олег','Аня'], reserve:['Саша'], book:'Бронь подтверждена'},
+    {...league, team:secondTeam, captain:'Таня', main:['Таня','Ева','Лена','Рома','Саша','Аня'], reserve:['Дима'], book:'Бронь подтверждена'},
+    {...league, main:['Гера','Петя','Юля','Надя'], book:'Пора бронировать'},
+    {d:24, time:'20:00', art:'music', title:'Угадай мелодию', team:secondTeam, captain:'Таня', where:'Фонотека', street:'Марата, 28', price:'600 ₽ с человека', main:['Ева','Дима','Рома'], book:'Идёт набор'},
+    {d:26, time:'18:00', art:'film', title:'Кино и сериалы', team:secondTeam, captain:'Таня', ...venue1, main:['Таня','Ева','Лена','Рома','Аня','Саша','Олег','Надя'], book:'Ждём ответ'},
+    {...venue1, d:28, art:'bulb', title:'Визуальный свояк №50'},
+    {...league, d:29, series:'Первая лига №5'},
+    {...venue1, d:30, time:'20:00', art:'music', title:'Музыка нулевых'}
+  ].map((g,id)=>({...common,...g,id}));
+  const fullName = g => [g.title,g.series].filter(Boolean).join(' · ');
+  const start = () => ({
+    page:'mine', captain:true, view:'app', chatTeam:firstTeam, team:'Все команды', theme:'',
+    available:false, fresh:false, week:0, period:0, game:0, back:'mine',
+    selected:[5,6], published:[], choice:{}, booking:'Пора бронировать', promoted:false
+  });
+  let state = start();
+  function example(id) {
+    const g=fixed[id];
+    let main=g.main, reserve=g.reserve;
+    if (id===0 && state.promoted) {
+      main=['Юля','Гера','Петя','Рома','Надя','Олег','Аня','Саша'];
+      reserve=[];
+    }
+    const display=state.choice[id];
+    if (display) {
+      main=main.filter(v=>v!=='Дима');
+      reserve=reserve.filter(v=>v!=='Дима');
+      if (display==='main') main.push('Дима');
+      if (display==='wait') reserve.push('Дима');
+    }
+    const position=reserve.indexOf('Дима')+1;
+    return {...g,main,reserve,position, joined:main.includes('Дима')||position>0,
+      full:main.length>=g.max,book:id===2?state.booking:g.book};
+  }
+  const games = () => [0,1,2,3,4,...state.published].map(example);
+  const conflict = () => example(1).joined && example(2).joined;
+  const pending = () => state.booking==='Пора бронировать';
+  const pressed = value => `aria-pressed="${!!value}"`;
+  const button = (cmd,label,css='',attr='') => `<button type="button" class="${css} cursor-interaction" data-do="${cmd}" ${attr}>${label}</button>`;
+  const round = (cmd,svg,label,css='') => button(cmd,svg,'round '+css,`aria-label="${label}"`);
+  const action = (cmd,label,css='',attr='') => button(cmd,label,'action '+css,attr);
+  const section = (title,sub='') => `<div class="day"><h2>${title}</h2><span>${sub}</span></div>`;
+  const backTop = (title,cmd='back') => `<div class="top sub">${round(cmd,icon('back'),'Назад')}<h1>${title}</h1></div>`;
+  const top = (title,right='') => `<div class="top"><h1>${title}</h1>${right}</div>`;
+  const selectTeam = () => button('teams',icon('people',17)+state.team+icon('down',15),'selector');
+  const flag = (text,c='') => `<span class="flag ${c}">${text}</span>`;
+  const info = (i,v) => `<span class="info">${icon(i,16)}${v}</span>`;
+  const note = (cmd,title,sub) => button(cmd,icon('alert',22)+`<span class="grow"><b>${title}</b><small>${sub}</small></span>`+icon('right',17),'notice');
+  const row = (cmd,i,label,value='') => button(cmd,icon(i)+`<span class="grow">${label}</span><span class="muted small">${value}</span>`+icon('right',16),'list-row');
+  const roster = g => `<span class="roster"><span class="faces">${g.main.slice(0,3).map(portrait).join('')}${g.main.length>3?`<span class="face plus">+${g.main.length-3}</span>`:''}</span>${g.main.length}/${g.max}</span>`;
+  const status = g => g.position ? `<span class="status wait">${icon('clock',16)}В резерве №${g.position}</span>` : `<span class="status">${icon('ok',16)}В составе</span>`;
+  const joinLabel = g => g.full?'В резерв':'Записаться';
+  const leaveLabel = g => g.position?'Выйти из резерва':'Выписаться';
+  function toolbar() {
+    const dark=state.theme?state.theme==='dark':matchMedia('(prefers-color-scheme: dark)').matches;
+    const c=state.captain, inChat=state.view==='chat';
+    get('.q-toolbar').innerHTML=`<div class="wordmark">${logo}Quizzy</div><div class="demo-tag">Прототип</div>
+      <div class="roles" role="group" aria-label="Вид мини-приложения">
+        ${button('role:player',icon('user',17)+'Игрок','',pressed(!c))}
+        ${button('role:captain',icon('crown',18)+'Капитан','',pressed(c))}
+      </div>
+      ${button('role:'+(c?'player':'captain'),icon(c?'crown':'user',17)+(c?'Капитан':'Игрок'),'small-role', 'aria-label="Сменить роль в прототипе"')}
+      <div class="tools">
+        ${round('view',inChat?icon('calendar',22):telegram,inChat?'Открыть мини-приложение':'Открыть закреп в Telegram','single')}
+        ${round('theme',icon(dark?'sun':'moon',21),dark?'Светлая тема':'Тёмная тема')}
+        ${round('reset',icon('reset',20),'Сбросить прототип','reset')}
+      </div>`;
+    root.dataset.view=state.view;
+    root.dataset.theme=state.theme;
+  }
+  function navigation() {
+    const tabs=[['mine','calendar','Мои игры'],['all','grid','Все игры'],['manage','people','Управление'],['settings','settings','Настройки']];
+    return `<nav class="nav" aria-label="Разделы">${tabs.slice(0,state.captain?4:2).map(([id,i,label])=>
+      button('go:'+id,icon(i,23)+label,id==='manage'&&pending()?'ping':'',id===state.page?'aria-current="page"':'')).join('')}</nav>`;
+  }
+  function ticket(g,lead=false,clickable=true) {
+    const content=`<span class="ticket-head">
+      <span class="art art-${g.art}">${illustration(g.art)}</span>
+      <span class="date-line"><time>${g.time}</time><span class="sep"></span>${team(g.team)}</span>
+      <span class="ticket-title">${g.title}${g.series?'<br>'+g.series:''}</span>
+      ${info('map',g.where+' · '+g.street)}
+      ${info('ticket',g.price+(g.extra?' + 500 ₽/чел.':''))}
+      </span><span class="ticket-foot">${roster(g)}
+      <span class="ticket-status">${g.joined?status(g):flag(g.full?'Только резерв':'Есть места',g.full?'wait':'')}<span class="book">${g.book}</span></span></span>`;
+    const css='ticket'+(lead?' lead':'');
+    return clickable?button('game:'+g.id,content,css):`<div class="${css}">${content}</div>`;
+  }
+  function grouped(list,format) {
+    let last;
+    return list.map((g,index)=>{
+      const title=last!==g.d?section(g.d===21?'Сегодня':g.d===22?'Завтра':weekday(g.d),date(g.d)):'';
+      last=g.d;
+      return title+format(g,index);
+    }).join('');
+  }
+  const empty = (msg,cmd='go:all',label='Все игры') => `<div class="empty panel">${icon('calendar',34)}<h3>${msg}</h3>${action(cmd,label,'soft')}</div>`;
+  function personal() {
+    const list=games().filter(g=>g.joined && (state.team==='Все команды'||state.team===g.team));
+    const week=Array.from({length:7},(_,i)=>i+21).map(d=>button('date:'+d,`<small>${shortDay(d)}</small><strong>${d}</strong>`,d===21?'today':'',
+      `aria-label="${weekday(d)}, ${date(d)}" ${list.some(g=>g.d===d)?'data-dot':''}`)).join('');
+    return top('Мои игры',selectTeam())+`<div class="week">${week}</div>`+
+      (conflict()?note('conflict','Две игры в одно время','22 декабря, 19:30 · Показать обе игры'):'')+
+      (list.length?grouped(list,(g,i)=>ticket(g,i===0)):empty('Пока нет записей'));
+  }
+  function compact(g,manage=false) {
+    return `<div class="panel">
+      ${button((manage?'admin:':'game:')+g.id,`<span class="mini-art">${illustration(g.art)}</span>
+        <span class="stack grow"><span class="row small">${manage?date(g.d):team(g.team)} <time>${g.time}</time></span>
+        <b>${fullName(g)}</b><span class="small muted">${manage?g.book:g.where+' · '+g.price}</span></span>`+icon('right',17),'compact')}
+      <div class="row between">${roster(g)}
+      ${manage?`<span class="small muted">Резерв · ${g.reserve.length}</span>`:g.joined?status(g):action('join:'+g.id,joinLabel(g),g.full?'soft':'')}
+      </div></div>`;
+  }
+  function allGames() {
+    const list=games().filter(g=>(state.team==='Все команды'||state.team===g.team) &&
+      (!state.available||!g.full) && (!state.fresh||!g.joined) && (!state.period||(state.period===1?g.d<28:g.d>=28)));
+    return top('Все игры',selectTeam())+`<div class="filters">
+      ${button('period',['Две недели','Эта неделя','Следующая'][state.period]+icon('down',14),'',pressed(state.period))}
+      ${button('available','Есть места','',pressed(state.available))}
+      ${button('fresh','Я не записан','',pressed(state.fresh))}</div>`+
+      (list.length?grouped(list,g=>compact(g)):empty('Таких игр пока нет','clear','Сбросить фильтры'));
+  }
+  function detail(g) {
+    const person = (name,i,wait=false) => `<div class="list-row">${wait?`<span class="small muted">${i+1}</span>`:''}${portrait(name)}
+      <div class="grow">${name}${name==='Дима'?' (ты)':''}</div>${name===g.captain?flag('Капитан','note'):''}</div>`;
+    const cap=g.main.includes(g.captain)?'':`<div class="small muted" style="margin-bottom:10px">Капитан · ${g.captain} (вне состава)</div>`;
+    const admin=state.captain && g.team===firstTeam;
+    return backTop('Об игре')+section(weekday(g.d),date(g.d))+ticket(g,true,false)+
+      (g.position?`<p class="hint">Если место освободится до старта, ты автоматически перейдёшь в состав. Бот отметит тебя в чате.</p>`:'')+
+      (admin?`<div class="panel flush">${row('admin:'+g.id,'crown','Управлять игрой')}</div>`:'')+
+      `<div class="panel"><h3>${g.where}</h3><div class="muted small" style="margin:5px 0 12px">Санкт-Петербург, ${g.street}</div>
+        ${action('route',icon('map',17)+'Маршрут','soft')}</div>
+      ${g.extra?`<div class="panel"><b>${g.price}</b><p class="hint" style="margin:5px 0 0">${g.extra}.</p></div>`:''}
+      ${section('Состав',g.main.length+' из '+g.max)}${cap}
+      ${g.main.length?`<div class="panel flush">${g.main.map((n,i)=>person(n,i)).join('')}</div>`:'<p class="hint">Пока никто не записался.</p>'}
+      ${section('Резерв',g.reserve.length)}
+      ${g.reserve.length?`<div class="panel flush">${g.reserve.map((n,i)=>person(n,i,true)).join('')}</div>`:'<p class="hint">В очереди пока никого нет.</p>'}`;
+  }
+function manage() {
+    const list=games().filter(g=>g.team===firstTeam && (state.week?g.d>=28:g.d<28));
+    return top('Управление',team(firstTeam))+`<div class="switch">${[0,1].map(i=>button('week:'+i,i?'28 дек. – 3 янв.':'21–27 декабря','',pressed(state.week===i))).join('')}</div>`+
+      (pending()?section('Требует внимания')+note('admin:2','Пора бронировать','60 секунд · 22 декабря · '+example(2).main.length+' из 6 игроков'):'')+
+      action('go:catalog',icon('search',19)+'Найти игры на неделю')+section('Расписание')+
+      (list.length?list.map(g=>compact(g,true)).join(''):'<p class="hint">На эту неделю пока ничего не запланировано.</p>');
+  }
+  function admin(g) {
+    return backTop('Управление игрой','go:manage')+`<div class="row between">${team(firstTeam)}<span class="muted small">${date(g.d)} · ${g.time}</span></div>
+      ${section(fullName(g))}<div class="panel"><div class="row between">${roster(g)}${flag(g.book,g.book==='Бронь подтверждена'?'':'wait')}</div>
+      <p class="hint">Капитан · ${g.captain}<br>Минимум для заявки · 4 игрока<br>Лимит команды · ${g.max} мест${g.art==='bulb'?'<br>Лимит организатора · 10 мест':''}</p>
+      ${action('game:'+g.id,'Состав и резерв','soft')}</div>
+      ${section('Бронь у организатора')}
+      <div class="panel"><h3>${g.where}</h3>
+      <p class="hint">Подай заявку у организатора и отметь результат здесь. Сам переход на сайт статус не меняет.</p>
+      ${action('organizer','Открыть регистрацию '+icon('arrow',17),'soft')}
+      ${g.id===2?action('booking','Отметить статус брони'):'<p class="hint" style="margin-bottom:0">'+g.book+'</p>'}</div>`;
+  }
+  function catalog() {
+    const choices=[5,6,7].filter(id=>!state.published.includes(id));
+    return backTop('Найти игры','go:manage')+`<div class="row between">${team(firstTeam)}<span class="muted small">28 декабря – 3 января</span></div>`+
+      section('На следующей неделе')+
+      choices.map(id=>{
+        const g=example(id), on=state.selected.includes(id);
+        return button('pick:'+id,`<span class="mini-art">${illustration(g.art)}</span><span class="stack grow"><span class="brand small">${shortDay(g.d)}, ${date(g.d)} · ${g.time}</span>
+          <b>${fullName(g)}</b><span class="muted small">${g.where} · ${g.price}</span>
+          <span class="small muted">${id===6?'60 секунд':'FindQuiz'} · 4–${g.max} игроков</span></span><span class="tick">${on?icon('check',16):''}</span>`,'compact choice',pressed(on));
+      }).join('')+
+      (state.published.length?section('Уже в расписании')+state.published.map(id=>compact(example(id),true)).join(''):'')+
+      `<p class="hint">Капитан · Дима. Назначение капитаном не занимает место в составе.</p>`;
+  }
+  function settings() {
+    return top('Настройки',team(firstTeam))+section('Команда')+`<div class="panel flush">
+      ${row('rules','people','Состав и резерв','4–8')}
+      ${row('reminders','bell','Напоминания','12:00')}
+      ${row('sources','calendar','Источники игр','2')}
+      ${row('pin','pin','Закреп в чате','Обновлён')}
+    </div><p class="hint">Санкт-Петербург · Москва, UTC+3. Изменения по умолчанию применяются к новым играм.</p>
+    ${section('Прототип')}<div class="panel flush">${row('role:player','user','Посмотреть как игрок')+row('theme','moon','Сменить тему')+row('reset','reset','Сбросить пример')}</div>`;
+  }
+  function message(list,preview=false) {
+    const btn=(cmd,label)=>preview?`<span>${label}</span>`:button(cmd,label);
+    return `<div class="bubble"><div class="author">Quizzy <span>бот</span></div>
+      <div class="tg-title">Квизы · ${list.some(g=>g.d>27)?'21–30':'21–27'} декабря</div>
+      ${list.map(g=>`<div class="tg-block">
+        <div class="tg-time">${shortDay(g.d)}, ${g.d}.12 · ${g.time}</div>
+        <h3>${fullName(g)}</h3>
+        <p>${g.where} · ${g.street}</p>
+        <p>${g.price}${g.extra?' + 500 ₽/чел. в баре':''}</p>
+        <p class="muted">Капитан ${g.captain} · ${g.book}</p>
+        <p><b>${g.main.length}/${g.max}</b> · ${g.main.join(', ')||'Запись открыта'}</p>
+        ${g.reserve.length?`<p>Резерв · ${g.reserve.join(', ')}</p>`:''}
+        <div class="tg-actions">${btn('join:'+g.id,joinLabel(g))}${btn('leave:'+g.id,'Выписаться')}</div>
+      </div>`).join('')}
+      <div class="tg-actions">${preview?'<span>Мои игры ↗</span>':button('open','Мои игры '+icon('arrow',16),'tg-open')}</div>
+      <div class="stamp">изменено 10:24</div></div>`;
+  }
+  function chatView() {
+    const t=state.chatTeam;
+    const posts=games().filter(g=>g.team===t);
+    const group=`<span class="group-pic ${t===firstTeam?'':'bridges'}">${icon(t===firstTeam?'north':'bridges',26)}</span>
+      <span class="stack"><span class="tg-name">${t}${icon('down',15)}</span><small>${t===firstTeam?'12 участников':'10 участников'}</small></span>`;
+    return wallpaper()+`<div class="tg-top">${button('chatTeams',group,'group')}<div class="tg-logo">${telegram}<span>Telegram</span></div></div>
+      ${button('toPin',`<span class="stack"><b>Закреплённое сообщение</b><span>Квизы · 21–${posts.some(g=>g.d>27)?30:27} декабря</span></span>`+icon('pin',20),'pinned')}
+      <div class="chat-scroll"><div class="tg-date">Сегодня</div>${message(posts)}
+      ${state.promoted&&t===firstTeam?`<div class="bubble"><div class="author">Quizzy <span>бот</span></div><b style="color:var(--tg)">Саша</b>, ты в составе! Визуальный свояк №49 · сегодня в 19:30, BarBQ.<div class="stamp">10:25</div></div>`:''}</div>`;
+  }
+  function preview() {
+    const list=[...games().filter(g=>g.team===firstTeam),...state.selected.map(example)].sort((a,b)=>a.d-b.d);
+    return backTop('Предпросмотр','go:catalog')+`<div class="row between">${team(firstTeam)}<span class="small muted">Новых игр · ${state.selected.length}</span></div>
+      <p class="hint">В закрепе останутся текущие игры и составы. Новые игры появятся в конце списка.</p>
+      <div class="preview">${message(list,true)}</div>`;
+  }
+  function render() {
+    const g=example(state.game);
+    let footer=navigation(), content='';
+    switch(state.page) {
+      case 'mine': content=personal();break;
+      case 'all': content=allGames();break;
+      case 'manage': content=manage();break;
+      case 'settings': content=settings();break;
+      case 'game':
+        content=detail(g);
+        footer=g.joined?action('leave:'+g.id,leaveLabel(g),'danger'):action('join:'+g.id,joinLabel(g));
+        break;
+      case 'admin': content=admin(g);footer='';break;
+      case 'catalog':
+        content=catalog();
+        footer=action('go:preview','Предпросмотр · '+state.selected.length+' '+icon('next',17),'',state.selected.length?'':'disabled');
+        break;
+      case 'preview':
+        content=preview();
+        footer=action('publish','Опубликовать '+state.selected.length+(state.selected.length===1?' игру':' игры')+' в чат «'+firstTeam+'»');
+        break;
+    }
+    app.querySelector('.overlay')?.remove();
+    app.querySelector('.toast')?.remove();
+    toolbar();
+    scroll.innerHTML=content;
+    get('.app-bottom').innerHTML=footer.startsWith('<button')?`<div class="dock">${footer}</div>`:footer;
+    chat.innerHTML=chatView();
+  }
+  let source=app, focusBefore;
+  function dismiss() {
+    const overlay=get('.overlay');
+    if (!overlay) return;
+    overlay.remove();
+    root.querySelectorAll('[inert]').forEach(x=>x.inert=false);
+    focusBefore?.focus({preventScroll:true});
+  }
+  function sheet(title,content) {
+    dismiss();
+    source.querySelector('.toast')?.remove();
+    focusBefore=document.activeElement;
+    source.insertAdjacentHTML('beforeend',`<div class="overlay"><div class="sheet" role="dialog" aria-modal="true" aria-label="${title}">
+      <div class="row between"><h2>${title}</h2>${round('dismiss',icon('close'),'Закрыть')}</div>${content}</div></div>`);
+    Array.from(source.children).filter(el=>!el.classList.contains('overlay')).forEach(el=>el.inert=true);
+    get('.overlay button').focus({preventScroll:true});
+  }
+  function say(text,target=source) {
+    target.querySelector('.toast')?.remove();
+    const el=document.createElement('div');
+    el.className='toast';
+    el.textContent=text;
+    target.appendChild(el);
+    get('.q-sr').textContent=text;
+    setTimeout(()=>el.remove(),3500);
+  }
+  const hint = text => `<p class="hint">${text}</p>`;
+  const choose=(title,values,current,cmd)=>sheet(title,values.map((text,i)=>button(cmd+':'+i,`<span class="grow">${text}</span>`+(current===text?icon('check'):''),'list-row'+(current===text?' brand':''))).join(''));
+  const bookings=['Пора бронировать','Заявка отправлена','Бронь подтверждена'];
+  const periods=['Две недели','Эта неделя','Следующая неделя'];
+  const teams=['Все команды',firstTeam,secondTeam];
+  function openSheet(cmd,id) {
+    const g=example(state.game);
+    switch(cmd) {
+      case 'teams': choose('Мои команды',teams,state.team,'filterTeam');break;
+      case 'chatTeams': choose('Чат команды',[firstTeam,secondTeam],state.chatTeam,'chatTeam');break;
+      case 'period': choose('Период',periods,periods[state.period],'setPeriod');break;
+      case 'booking': choose('Бронь · '+firstTeam,bookings,state.booking,'setBooking');break;
+      case 'date': {
+        const list=games().filter(game=>game.d===id&&game.joined&&(state.team==='Все команды'||state.team===game.team));
+        sheet(weekday(id)+', '+date(id),list.length?list.map(game=>compact(game)).join(''):hint('На этот день у тебя нет записей.')+action('go:all','Посмотреть все игры'));
+        break;
+      }
+      case 'conflict':
+        sheet('Игры совпадают по времени',hint('22 декабря в 19:30. Предупреждение видишь только ты. Если у команды «'+secondTeam+'» освободится место, ты попадёшь в оба состава.')+compact(example(1))+compact(example(2)));
+        break;
+      case 'leave': {
+        const game=example(id);
+        if (!game.joined) { say('Тебя нет в списке этой игры');break; }
+        const warning=id===0&&!state.promoted?'Твоё место сразу займёт Саша из резерва. При повторной записи ты попадёшь в конец очереди.':game.position?'Ты потеряешь своё место в очереди.':'Место освободится для другого игрока. Бронь команды сохранится.';
+        sheet(leaveLabel(game)+'?',team(game.team)+hint(`${fullName(game)} · ${date(game.d)}, ${game.time}`)+hint(warning)+action('confirm:'+id,leaveLabel(game),'remove')+action('dismiss','Остаться','neutral'));
+        break;
+      }
+      case 'route':sheet('Маршрут',hint(`${g.where} · Санкт-Петербург, ${g.street}`)+hint('В приложении здесь откроется карта с адресом игры.')+action('dismiss','Понятно'));break;
+      case 'organizer':sheet('Регистрация · '+firstTeam,hint(fullName(g))+hint(`В приложении откроется сайт ${g.art==='timer'?'club60sec.ru':'spb.findquiz.ru'}. В прототипе заявка не отправляется.`)+action('dismiss','Вернуться к игре'));break;
+      case 'rules':sheet('Состав · '+firstTeam,hint('Для заявки нужны 4 игрока. Лимит команды — 8. У конкретной игры могут быть свои условия.')+hint('Резерв включён. Когда освобождается место, его получает первый в очереди.'));break;
+      case 'reminders':sheet('Напоминания · '+firstTeam,hint('В 12:00 по Москве в день игры. Бот отметит игроков основного состава в чате команды.'));break;
+      case 'sources':sheet('Источники · '+firstTeam,hint('«60 секунд» · Первая лига')+hint('FindQuiz · Jack Quiz')+action('go:catalog','Посмотреть подборку'));break;
+    }
+  }
+function handle(cmd,arg) {
+    const id=Number(arg), keep=scroll.scrollTop, chatKeep=get('.chat-scroll').scrollTop;
+    let message='', resetScroll=false, showLatest=false, chatTop=false;
+    const go=page=>{state.page=page; state.view='app'; resetScroll=true; source=app;};
+    dismiss();
+    switch(cmd) {
+      case 'dismiss':return;
+      case 'go':go(arg);break;
+      case 'back':go(state.back);break;
+      case 'game':state.game=id;state.back=state.page;go('game');break;
+      case 'admin':state.game=id;go('admin');break;
+      case 'role':
+        state.captain=arg==='captain';
+        if (!state.captain && state.page!=='all') go('mine');
+        state.view='app';
+        break;
+      case 'reset':state={...start(),theme:state.theme};go('mine');chatTop=true;message='Исходный пример восстановлен';break;
+      case 'view':state.view=state.view==='app'?'chat':'app';break;
+      case 'theme':
+        state.theme=(state.theme?state.theme==='dark':matchMedia('(prefers-color-scheme: dark)').matches)?'light':'dark';
+        break;
+      case 'available':case 'fresh':state[cmd]=!state[cmd];resetScroll=true;break;
+      case 'filterTeam':state.team=teams[id];resetScroll=true;break;
+      case 'setPeriod':state.period=id;resetScroll=true;break;
+      case 'clear':Object.assign(state,{team:teams[0],available:false,fresh:false,period:0});break;
+      case 'chatTeam':state.chatTeam=[firstTeam,secondTeam][id];chatTop=true;break;
+      case 'pin':state.chatTeam=firstTeam;state.view='chat';chatTop=true;source=chat;message='Закреп команды «'+firstTeam+'»';break;
+      case 'toPin':get('.chat-scroll').scrollTop=0;return;
+      case 'open':state.team=teams[0];go('mine');message='Мои игры · обе команды';break;
+      case 'join': {
+        const g=example(id);
+        if (g.joined) {say(g.position?'Ты уже в резерве №'+g.position:'Ты уже в составе');return;}
+        state.choice[id]=g.full?'wait':'main';
+        message=g.full?'Ты в резерве №1. Если место освободится, ты попадёшь в состав.':'Ты в составе · '+g.team+' · '+date(g.d)+', '+g.time;
+        if (conflict()&&[1,2].includes(id)) message+=' · Есть пересечение по времени';
+        break;
+      }
+      case 'confirm': {
+        const promotion=id===0&&!state.promoted;
+        state.choice[id]='left';
+        if (promotion) {state.promoted=true; showLatest=true;}
+        if (state.page==='game'&&state.game===id) {state.page=state.back;resetScroll=true;}
+        message=promotion?'Ты выписался. Саша теперь в составе команды «'+firstTeam+'».':'Ты выписался · '+date(example(id).d);
+        break;
+      }
+      case 'week':state.week=id;break;
+      case 'pick':state.selected=state.selected.includes(id)?state.selected.filter(n=>n!==id):[...state.selected,id].sort();break;
+      case 'publish':
+        state.published=[...state.published,...state.selected].sort();
+        state.selected=[]; state.chatTeam=firstTeam;state.week=1;
+        go('manage');message='В макете обновлён закреп команды «'+firstTeam+'»';showLatest=true;break;
+      case 'setBooking':state.booking=bookings[id];message='Статус изменён в макете';break;
+      default:openSheet(cmd,id);return;
+    }
+    render();
+    scroll.scrollTop=resetScroll?0:keep;
+    const feed=get('.chat-scroll');
+    feed.scrollTop=showLatest?feed.scrollHeight:chatTop?0:chatKeep;
+    if (message) say(message);
+    remember();
+  }
+  root.addEventListener('click',e=>{
+    if (e.target.classList.contains('overlay')) {dismiss();return;}
+    const b=e.target.closest('button[data-do]');
+    if (!b) return;
+    source=chat.contains(b)?chat:app;
+    handle(...b.dataset.do.split(':'));
+  });
+  root.addEventListener('keydown',e=>{if(e.key==='Escape')dismiss();});
+  const opts={radius:22,showArt:true};
+  function appearance() {
+    root.style.setProperty('--radius',opts.radius+'px');
+    root.style.setProperty('--art-display',opts.showArt?'block':'none');
+  }
+  function remember() {
+    window.openai?.setWidgetState?.({modelContent:null,privateContent:{
+      theme:state.theme,captain:state.captain,view:state.view,chatTeam:state.chatTeam
+    }})?.catch(()=>{});
+  }
+  function restore(saved) {
+    const s=saved?.privateContent;
+    if (typeof s?.captain==='boolean'&&['app','chat'].includes(s.view)&&
+        [firstTeam,secondTeam].includes(s.chatTeam)&&['','dark','light'].includes(s.theme)) {
+      if (!s.captain&&state.captain) state.page='mine';
+      Object.assign(state,{theme:s.theme,captain:s.captain,view:s.view,chatTeam:s.chatTeam});
+    }
+    dismiss();
+    render();
+  }
+  restore(window.openai?.widgetState);
+  window.addEventListener('openai:set_globals',e=>{if(e.detail?.globals?.widgetState)restore(e.detail.globals.widgetState);});
+  if (globalThis.Tweak) {
+    const tweak=new Tweak({container:app,onChange:appearance});
+    tweak.addSlider(opts,'radius',{label:'Скругление карточек',min:8,max:32,unit:'px'});
+    tweak.addToggle(opts,'showArt',{label:'Иллюстрации игр'});
+  }
+})();
+</script>
+<!--quizzy-end-->
+</body>
+</html>
