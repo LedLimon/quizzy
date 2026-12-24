@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Проверка Quizzy Mini App</title>
+  <script defer src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script defer src="/app.js"></script>
+  <style>
+    body {
+      max-width: 38rem;
+      margin: 0 auto;
+      padding: 1.5rem;
+      background: var(--tg-theme-bg-color, #fff);
+      color: var(--tg-theme-text-color, #20242a);
+      font: 1rem/1.5 system-ui, sans-serif;
+    }
+    dt { font-weight: 600; margin-top: 0.75rem; }
+    dd { margin: 0; }
+    button { font: inherit; padding: 0.5rem 0.75rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Проверка Quizzy Mini App</h1>
+    <dl>
+      <dt>Клиент</dt><dd id="client">—</dd>
+      <dt>Данные запуска Telegram</dt><dd id="launch">—</dd>
+      <dt>Ключ в start_param</dt><dd id="start">—</dd>
+      <dt>Ключ в tgWebAppStartParam</dt><dd id="query-start">—</dd>
+      <dt>Тестовая cookie</dt><dd id="cookie" role="status">—</dd>
+    </dl>
+    <button id="check-cookie" type="button">Проверить cookie</button>
+  </main>
+</body>
+</html>
