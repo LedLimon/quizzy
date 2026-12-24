@@ -1,0 +1,4 @@
+interface:
+  display_name: "Следующая задача Quizzy"
+  short_description: "Выбор свободной задачи и работа до слияния PR"
+  default_prompt: "Используй $quizzy-next-task, возьми следующую свободную задачу Quizzy и начни её выполнять."

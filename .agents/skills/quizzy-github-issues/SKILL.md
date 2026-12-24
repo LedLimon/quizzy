@@ -15,12 +15,14 @@ description: Ведение GitHub Issues в LedLimon/quizzy. Применяй �
 
 ## Как выбрать работу
 
-Открой [задачи без открытых блокеров](https://github.com/LedLimon/quizzy/issues?q=is:issue%20is:open%20label:mvp%20-is:blocked%20sort:created-asc) или выполни из корня репозитория следующие команды. Для разбора конкретной задачи замени номер 17 в обеих командах.
+Для команды «возьми следующую задачу», реализации конкретной issue и завершения после слияния используй [`$quizzy-next-task`](../quizzy-next-task/SKILL.md). Для обзора очереди достаточно чтения.
+
+Открой [свободные задачи MVP](https://github.com/LedLimon/quizzy/issues?q=is%3Aissue%20is%3Aopen%20label%3Amvp%20-is%3Ablocked%20no%3Aassignee%20%28status%3ABacklog%20OR%20status%3ATodo%29%20sort%3Acreated-asc) или выполни из корня репозитория следующие команды. Для разбора конкретной задачи замени номер 17 в обеих командах.
 
 ```sh
-gh issue list -R LedLimon/quizzy --state open --label mvp --search '-is:blocked sort:created-asc' --limit 100
+gh issue list -R LedLimon/quizzy --state open --label mvp --search '-is:blocked no:assignee (status:Backlog OR status:Todo) sort:created-asc' --limit 100
 gh issue view 17 -R LedLimon/quizzy --comments
-gh api graphql -F n=17 -f 'query=query($n:Int!){ repository(owner:"LedLimon",name:"quizzy"){issue(number:$n){id number state parent{number} blockedBy(first:50){nodes{number state stateReason}} blocking(first:50){nodes{number state}}}}}' --jq '.data.repository.issue'
+gh api graphql -F n=17 -f 'query=query($n:Int!){ repository(owner:"LedLimon",name:"quizzy"){issue(number:$n){id number state status{name} parent{number} assignees(first:1){totalCount} linkedBranches(first:1){totalCount} closedByPullRequestsReferences(first:1,includeClosedPrs:false){totalCount} blockedBy(first:50){nodes{number state stateReason}} blocking(first:50){nodes{number state}}}}}' --jq '.data.repository.issue'
 ```
 
 Фильтр даёт кандидатов. Проверь, свободна ли задача и доступен ли результат каждой предпосылки. Если блокер закрыли без выполнения, выясни, чем заменён его результат. При выборе нескольких задач учитывай общие файлы, контракты и номера миграций Flyway.
@@ -79,4 +81,4 @@ gh api graphql -F n=17 -f 'query=query($n:Int!){ repository(owner:"LedLimon",nam
 
 - Сверь результат с чек-листом и разделом «Как проверить». Для изменения кода воспроизведи исходную проблему, повтори проверку после правки. Интеграцию с БД проверяй на PostgreSQL. По правилам #1 отделяй изменения разных задач по коммитам.
 - Фиксируй команду или сценарий, версию сборки, фактический результат и оставшиеся ограничения. Отделяй заглушки от реальных проверок Telegram и афиш. Используй тестового бота и тестовые чаты, не публикуй секреты и персональные данные.
-- Отмечай только проверенные пункты. Закрывай задачу в рамках поручения после выполнения критериев. Если обязательная проверка недоступна, оставь задачу открытой и укажи причину. После закрытия проверь `Blocking` и сообщи, какие задачи действительно освободились.
+- Отмечай только проверенные пункты. Для задач разработки подтверждай `Done` только после выполнения критериев и слияния итогового PR в `main` по [правилам разработки](../quizzy-next-task/SKILL.md). Если обязательная проверка недоступна, оставь задачу открытой и укажи причину. После закрытия проверь `Blocking` и сообщи, какие задачи действительно освободились.
