@@ -1,0 +1,4 @@
+interface:
+  display_name: "Выбор модели для Quizzy"
+  short_description: "Подбор модели и effort по уровню задачи L1–L4"
+  default_prompt: "Используй $quizzy-model-selection и подбери модель и effort для задачи Quizzy #17 в Codex без изменения GitHub."
