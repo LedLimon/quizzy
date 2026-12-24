@@ -1,0 +1,102 @@
+{
+  "provider": "club60",
+  "organizer": "60 секунд",
+  "city": "Санкт-Петербург",
+  "zone": "Europe/Moscow",
+  "fromInclusive": "2026-12-24",
+  "toExclusive": "2027-01-14",
+  "sources": {
+    "schedule.html": {
+      "url": "https://club60sec.ru/quizgames/schedule/71/",
+      "checkedAt": "2026-12-24T12:03:20Z"
+    },
+    "city.html": {
+      "url": "https://club60sec.ru/city/sankt-peterburg",
+      "checkedAt": "2026-12-24T12:03:38Z"
+    }
+  },
+  "events": [
+    {
+      "externalId": "39167",
+      "eventUrl": "https://club60sec.ru/quizgames/game/39167/",
+      "registrationUrl": "https://club60sec.timepad.ru/event/4357398/",
+      "title": "Киберлига | Игра #4",
+      "league": "Киберлига",
+      "number": 4,
+      "season": "Зима 2027",
+      "startsAt": "2026-12-24T20:00:00+03:00",
+      "endsAt": null,
+      "registrationClosesAt": null,
+      "priceValidUntil": "2026-12-24",
+      "format": "ONLINE",
+      "venue": null,
+      "address": null,
+      "maxPlayers": 6,
+      "price": { "unit": "PER_TEAM", "amountKopecks": 180000 },
+      "surcharge": null,
+      "priceText": { "schedule": "1800 руб. с команды", "city": "1800 ₽ с команды" }
+    },
+    {
+      "externalId": "39571",
+      "eventUrl": "https://club60sec.ru/quizgames/game/39571/",
+      "registrationUrl": "https://club60sec.timepad.ru/event/4370777/",
+      "title": "Открытая лига | Новогодняя игра",
+      "league": "Открытая лига",
+      "number": null,
+      "season": null,
+      "startsAt": "2026-12-28T19:30:00+03:00",
+      "endsAt": null,
+      "registrationClosesAt": null,
+      "priceValidUntil": "2026-12-28",
+      "format": "OFFLINE",
+      "venue": "ЕдаВеда",
+      "address": "Петроградская наб., 20",
+      "maxPlayers": 6,
+      "price": { "unit": "UNKNOWN", "amountKopecks": null },
+      "surcharge": null,
+      "priceText": { "schedule": "550 руб. с человека", "city": "550 ₽ с команды" },
+      "warning": "Расходится единица оплаты"
+    },
+    {
+      "externalId": "39594",
+      "eventUrl": "https://club60sec.ru/quizgames/game/39594/",
+      "registrationUrl": null,
+      "title": "Первая лига | Игра #5",
+      "league": "Первая лига",
+      "number": 5,
+      "season": null,
+      "startsAt": "2027-01-12T19:30:00+03:00",
+      "endsAt": null,
+      "registrationClosesAt": null,
+      "priceValidUntil": "2027-01-12",
+      "format": "OFFLINE",
+      "venue": "Дворец «Олимпия»",
+      "address": "Литейный пр., д. 14",
+      "maxPlayers": null,
+      "price": { "unit": "PER_TEAM", "amountKopecks": 210000 },
+      "surcharge": { "kind": "DEPOSIT", "amountKopecks": null, "unit": null },
+      "priceText": { "schedule": "2100 руб. с команды + депозит" }
+    },
+    {
+      "externalId": "39607",
+      "eventUrl": "https://club60sec.ru/quizgames/game/39607/",
+      "registrationUrl": null,
+      "title": "Высшая лига | Игра #5",
+      "league": "Высшая лига",
+      "number": 5,
+      "season": null,
+      "startsAt": "2027-01-13T19:30:00+03:00",
+      "endsAt": null,
+      "registrationClosesAt": null,
+      "priceValidUntil": "2027-01-13",
+      "format": null,
+      "venue": null,
+      "address": null,
+      "maxPlayers": null,
+      "price": { "unit": "PER_TEAM", "amountKopecks": 180000 },
+      "surcharge": { "kind": "DEPOSIT", "amountKopecks": null, "unit": null },
+      "priceText": { "schedule": "1800 руб. с команды + депозит" },
+      "warning": "Нет площадки и явного формата"
+    }
+  ]
+}
