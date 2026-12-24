@@ -1,5 +1,7 @@
 # Quizzy
 
+Бэкенд разрабатываем на Go в `backend/`. Структура пакетов, миграции PostgreSQL и команды проверок описаны в [плане MVP](docs/QuizBot_MVP.md#architecture) и [инструкции запуска](docs/QuizBot_MVP.md#ops).
+
 Для работы с GitHub Issues в `LedLimon/quizzy` применяй правила проекта. Если среда не загружает скиллы автоматически, прочитай соответствующие файлы по ссылкам.
 
 - **Планирование и ведение задач** — [`$quizzy-github-issues`](.agents/skills/quizzy-github-issues/SKILL.md). Общий план MVP ведём в [issue #1](https://github.com/LedLimon/quizzy/issues/1).
