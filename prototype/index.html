@@ -186,8 +186,12 @@ body.quizzy-standalone #quizzy[data-theme="light"], #quizzy[data-theme="light"] 
 #quizzy .archive-details .day {flex-wrap:wrap; row-gap:3px}
 #quizzy .archive-details .hint {margin:7px 0 0}
 #quizzy .result-line {display:flex; align-items:center; flex-wrap:wrap; gap:6px; font-size:14px; color:var(--brand); font-weight:650; overflow-wrap:anywhere}
+#quizzy .result-line .placing {display:flex; align-items:center; gap:6px}
+#quizzy .result-line .placing + span {font-size:14px; color:var(--muted); font-weight:550}
+#quizzy .archive-item .result-line {justify-content:space-between}
 #quizzy .result-card {background:var(--tint); padding:15px; border-radius:var(--radius); margin-bottom:14px}
 #quizzy .result-card .result-line {font-size:18px; letter-spacing:-.3px}
+#quizzy .result-card .placing {width:100%}
 #quizzy .result-card p {font-size:14px; line-height:1.55; margin-top:8px}
 #quizzy .result-card .action {margin-top:12px; min-height:44px; padding:9px; color:var(--brand); background:var(--paper)}
 #quizzy .game-record summary {display:flex; align-items:center; gap:9px; padding:10px 0; font-weight:650; min-height:44px; color:var(--brand); list-style:none}
@@ -197,8 +201,9 @@ body.quizzy-standalone #quizzy[data-theme="light"], #quizzy[data-theme="light"] 
 #quizzy .result-game .mini-art {width:49px}
 #quizzy .result-game .stack {gap:3px}
 #quizzy .result-game .team {font-size:13px}
-#quizzy .score-fields, #quizzy .attendance {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px}
-#quizzy .score-fields label {font-size:14px; font-weight:650}
+#quizzy .attendance {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px}
+#quizzy .score-fields {display:grid; grid-template-columns:1fr .85fr 1.25fr; gap:9px}
+#quizzy .score-fields label {min-width:0; display:flex; flex-direction:column; justify-content:flex-end; font-size:14px; font-weight:650}
 #quizzy .score-fields label span {display:flex; gap:6px; align-items:center}
 #quizzy .score-fields label svg {color:var(--brand)}
 #quizzy .score-fields input {display:block; margin-top:6px; width:100%; min-height:47px; padding:8px 12px; background:var(--paper); color:var(--ink); border:1px solid var(--line); border-radius:14px; font-family:inherit; font-size:20px; font-weight:650; font-variant-numeric:tabular-nums}
@@ -214,6 +219,11 @@ body.quizzy-standalone #quizzy[data-theme="light"], #quizzy[data-theme="light"] 
 #quizzy .attendance input {width:20px; height:20px; margin:0; flex:none; accent-color:var(--primary)}
 #quizzy .attendance label:not(:has(:checked)) .face {filter:grayscale(.85)}
 #quizzy .attendance label:not(:has(:checked)) {color:var(--muted)}
+@container phone (max-width:380px) {
+  #quizzy .score-fields label svg {display:none}
+  #quizzy .score-fields label {font-size:13px}
+  #quizzy .score-fields input {padding-inline:9px}
+}
 @container phone (max-width:365px) {
   #quizzy .attendance label {padding:8px 7px; gap:6px; font-size:14px}
   #quizzy .attendance .face {width:25px; height:25px}
@@ -529,7 +539,7 @@ body.quizzy-standalone #quizzy[data-theme="light"], #quizzy[data-theme="light"] 
     page:'mine', captain:true, view:'app', chatTeam:firstTeam, team:'Все команды', theme:'',
     available:false, fresh:false, week:0, period:0, game:0, back:'mine',
     archive:false, pastGame:0, archiveScroll:0,
-    results:{1:{score:'46,5',place:'2',attended:[0,1,2,3,4,6]}}, draft:null,
+    results:{1:{score:'46,5',place:'3',totalTeams:'25',attended:[0,1,2,3,4,6]}}, draft:null,
     selected:[5,6], published:[], choice:{}, booking:'Пора бронировать', promoted:false
   });
   let state = start();
@@ -640,17 +650,19 @@ body.quizzy-standalone #quizzy[data-theme="light"], #quizzy[data-theme="light"] 
     state.pastGame=g.id;
     const saved=state.results[g.id];
     state.draft=saved ? {...saved,attended:[...saved.attended]} :
-      {score:'',place:'',attended:g.main.map((_,i)=>i)};
+      {score:'',place:'',totalTeams:'',attended:g.main.map((_,i)=>i)};
     state.draft.origin=state.page;
     state.page='results';
   }
   const playersAtStart=g=>[...g.main,...g.reserve];
   const attendees=g=>playersAtStart(g).filter((_,i)=>state.results[g.id].attended.includes(i));
   const plural=new Intl.PluralRules('ru');
-  function resultLine({place,score,attended}) {
+  function resultLine({place,totalTeams,score,attended}) {
     const suffix={one:'балл',few:'балла',many:'баллов',other:'балла'};
-    const values=[place&&place+'-е место',score&&score+' '+suffix[plural.select(Number(score.replace(',','.')))],attended.length+' чел.'];
-    return `<span class="result-line">${icon('cup',18)}${values.filter(Boolean).join(' · ')}</span>`;
+    const placing=place ? place+'-е место'+(totalTeams?' из '+totalTeams:'') : totalTeams&&'Всего команд — '+totalTeams;
+    const values=[score&&score+' '+suffix[plural.select(Number(score.replace(',','.')))],attended.length+' чел.'];
+    return `<span class="result-line">${placing?`<span class="placing">${icon(place?'cup':'people',18)}${placing}</span>`:''}
+      <span>${values.filter(Boolean).join(' · ')}</span></span>`;
   }
   function resultInfo(g) {
     if (g.cancelled) return '';
@@ -676,12 +688,14 @@ body.quizzy-standalone #quizzy[data-theme="light"], #quizzy[data-theme="light"] 
       </div>
       <div class="score-fields">
         <label><span>${icon('points',17)}Баллы</span>
-          <input name="score" inputmode="decimal" placeholder="Напр. 48,5" aria-describedby="score-error"></label>
+          <input name="score" inputmode="decimal" placeholder="48,5" aria-describedby="score-error"></label>
         <label><span>${icon('cup',17)}Место</span>
-          <input name="place" inputmode="numeric" placeholder="Напр. 3" aria-describedby="score-error"></label>
+          <input name="place" inputmode="numeric" placeholder="3" aria-describedby="score-error"></label>
+        <label><span>${icon('people',17)}Всего команд</span>
+          <input name="totalTeams" inputmode="numeric" placeholder="25" aria-describedby="score-error"></label>
       </div>
       <p class="error" id="score-error" role="alert"></p>
-      <p class="muted small" style="margin-top:6px">Баллы и место можно добавить позже.</p>
+      <p class="muted small" style="margin-top:6px">Эти поля можно заполнить позже.</p>
       <div class="day"><h2>Кто пришёл</h2><span aria-live="polite" class="headcount">${draft.attended.length} чел.</span></div>
       <p class="hint">Сними галочки у тех, кто не пришёл.</p>
       ${group(g.main,0)}
@@ -693,6 +707,8 @@ body.quizzy-standalone #quizzy[data-theme="light"], #quizzy[data-theme="light"] 
     if (!canScore(g)||state.page!=='results') return;
     const score=form.elements.score.value.trim().replace('.',',');
     const place=form.elements.place.value.trim();
+    const totalTeams=form.elements.totalTeams.value.trim();
+    const positiveInteger=value=>/^\d+$/.test(value)&&Number.isSafeInteger(Number(value))&&Number(value)>=1;
     function invalid(field,text) {
       get('#score-error').textContent=text;
       field.setAttribute('aria-invalid','true');
@@ -700,9 +716,14 @@ body.quizzy-standalone #quizzy[data-theme="light"], #quizzy[data-theme="light"] 
     }
     if (score && (!/^\d+(,\d+)?$/.test(score)||!Number.isFinite(Number(score.replace(',','.')))))
       return invalid(form.elements.score,'Укажи баллы числом от нуля, например 48,5.');
-    if (place && (!/^\d+$/.test(place)||!Number.isSafeInteger(Number(place))||Number(place)<1))
+    if (place && !positiveInteger(place))
       return invalid(form.elements.place,'Место должно быть целым числом от 1.');
-    state.results[g.id]={score:score.replace(/^0+(?=\d)/,''),place:place&&String(Number(place)),attended:[...state.draft.attended]};
+    if (totalTeams && !positiveInteger(totalTeams))
+      return invalid(form.elements.totalTeams,'Количество команд должно быть целым числом от 1.');
+    if (place && totalTeams && Number(place)>Number(totalTeams))
+      return invalid(form.elements.totalTeams,'Место не может быть больше числа команд.');
+    state.results[g.id]={score:score.replace(/^0+(?=\d)/,''),place:place&&String(Number(place)),
+      totalTeams:totalTeams&&String(Number(totalTeams)),attended:[...state.draft.attended]};
     handle('savedResults');
   }
   function archiveList() {
@@ -907,6 +928,7 @@ function manage() {
       const form=get('#quizzy-results');
       form.elements.score.value=state.draft.score;
       form.elements.place.value=state.draft.place;
+      form.elements.totalTeams.value=state.draft.totalTeams||'';
     }
     get('.app-bottom').innerHTML=footer.startsWith('<button')?`<div class="dock">${footer}</div>`:footer;
     chat.innerHTML=chatView();
@@ -1063,7 +1085,7 @@ function manage() {
       get('.headcount').textContent=state.draft.attended.length+' чел.';
     } else {
       state.draft[field.name]=field.value;
-      field.removeAttribute('aria-invalid');
+      field.form.querySelector('[aria-invalid]')?.removeAttribute('aria-invalid');
       get('#score-error').textContent='';
     }
   });
