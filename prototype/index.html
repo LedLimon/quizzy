@@ -171,7 +171,10 @@ body.quizzy-standalone #quizzy[data-theme="light"], #quizzy[data-theme="light"] 
 #quizzy .filters [aria-pressed=true], #quizzy .switch [aria-pressed=true] {background:var(--tint); color:var(--brand); box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--brand) 24%,transparent)}
 #quizzy .switch {display:flex; align-items:center; margin-bottom:14px; gap:7px; background:var(--paper); border-radius:16px; padding:4px}
 #quizzy .switch button {font-size:14px; flex:1}
-#quizzy .archive-item {display:flex; flex-direction:column; align-items:stretch; width:100%; gap:12px; margin-bottom:12px; padding:15px; border-radius:var(--radius); background:var(--paper); box-shadow:0 1px 5px #29204b07}
+#quizzy .archive-card {margin-bottom:12px; background:var(--paper); border-radius:var(--radius); box-shadow:0 1px 5px #29204b07}
+#quizzy .archive-item {display:flex; flex-direction:column; align-items:stretch; width:100%; gap:12px; padding:15px; border-radius:var(--radius)}
+#quizzy .archive-card .action {width:calc(100% - 30px); margin:0 15px 15px; min-height:44px; padding:9px}
+#quizzy .archive-item .compact+.row {margin-top:0}
 #quizzy .archive-item .row {flex-wrap:wrap; gap:6px}
 #quizzy .archive-item .compact {gap:10px}
 #quizzy .archive-item .mini-art {width:52px}
@@ -182,6 +185,39 @@ body.quizzy-standalone #quizzy[data-theme="light"], #quizzy[data-theme="light"] 
 #quizzy .archive-date {font-size:13px; color:var(--muted); font-weight:550}
 #quizzy .archive-details .day {flex-wrap:wrap; row-gap:3px}
 #quizzy .archive-details .hint {margin:7px 0 0}
+#quizzy .result-line {display:flex; align-items:center; flex-wrap:wrap; gap:6px; font-size:14px; color:var(--brand); font-weight:650; overflow-wrap:anywhere}
+#quizzy .result-card {background:var(--tint); padding:15px; border-radius:var(--radius); margin-bottom:14px}
+#quizzy .result-card .result-line {font-size:18px; letter-spacing:-.3px}
+#quizzy .result-card p {font-size:14px; line-height:1.55; margin-top:8px}
+#quizzy .result-card .action {margin-top:12px; min-height:44px; padding:9px; color:var(--brand); background:var(--paper)}
+#quizzy .game-record summary {display:flex; align-items:center; gap:9px; padding:10px 0; font-weight:650; min-height:44px; color:var(--brand); list-style:none}
+#quizzy .game-record summary::-webkit-details-marker {display:none}
+#quizzy .game-record[open] summary svg {transform:rotate(180deg)}
+#quizzy .result-game {display:flex; align-items:center; gap:12px; margin:0 0 15px}
+#quizzy .result-game .mini-art {width:49px}
+#quizzy .result-game .stack {gap:3px}
+#quizzy .result-game .team {font-size:13px}
+#quizzy .score-fields, #quizzy .attendance {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px}
+#quizzy .score-fields label {font-size:14px; font-weight:650}
+#quizzy .score-fields label span {display:flex; gap:6px; align-items:center}
+#quizzy .score-fields label svg {color:var(--brand)}
+#quizzy .score-fields input {display:block; margin-top:6px; width:100%; min-height:47px; padding:8px 12px; background:var(--paper); color:var(--ink); border:1px solid var(--line); border-radius:14px; font-family:inherit; font-size:20px; font-weight:650; font-variant-numeric:tabular-nums}
+#quizzy .score-fields input::placeholder {font-weight:450; color:var(--muted); font-size:16px}
+#quizzy .score-fields input[aria-invalid] {border-color:var(--danger)}
+#quizzy .result-editor .error {color:var(--danger); font-size:14px; margin:5px 0}
+#quizzy .result-editor .error:empty {display:none}
+#quizzy .result-editor .day {margin:18px 0 4px; justify-content:space-between; align-items:center}
+#quizzy .result-editor .hint {margin:0 0 10px; font-size:13px}
+#quizzy .attendance label {display:flex; align-items:center; gap:8px; padding:9px 10px; min-height:51px; background:var(--paper); border:1px solid var(--line); border-radius:15px; font-size:15px; font-weight:600; overflow-wrap:anywhere; touch-action:manipulation}
+#quizzy .attendance label:has(:checked) {background:var(--tint); border-color:color-mix(in srgb,var(--brand) 24%,transparent)}
+#quizzy .attendance .face {width:30px; height:30px}
+#quizzy .attendance input {width:20px; height:20px; margin:0; flex:none; accent-color:var(--primary)}
+#quizzy .attendance label:not(:has(:checked)) .face {filter:grayscale(.85)}
+#quizzy .attendance label:not(:has(:checked)) {color:var(--muted)}
+@container phone (max-width:365px) {
+  #quizzy .attendance label {padding:8px 7px; gap:6px; font-size:14px}
+  #quizzy .attendance .face {width:25px; height:25px}
+}
 #quizzy .notice {background:var(--cream); color:var(--amber); width:100%; padding:14px; border-radius:16px; text-align:left; font-size:14px; justify-content:flex-start; gap:10px; margin-bottom:12px}
 #quizzy .notice small {font-size:13px; display:block; font-weight:470; margin-top:3px}
 #quizzy .hint {color:var(--muted); line-height:1.45; font-size:14px; margin:10px 0 16px}
@@ -341,6 +377,8 @@ body.quizzy-standalone #quizzy[data-theme="light"], #quizzy[data-theme="light"] 
   const get = selector => root.querySelector(selector);
   const app = get('.app'), scroll = get('.app-scroll'), chat = get('.chat');
   const icons = {
+    cup:'M7 3h10v6a5 5 0 0 1-10 0zM7 5H3v2a5 5 0 0 0 5 5m9-7h4v2a5 5 0 0 1-5 5m-4 2v4m-4 3h8m-6-3h4l1 3H9z',
+    points:'M4 20V10m8 10V4m8 16v-7',
     archive:'M3 4h18v5H3zM5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4',
     user:'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1',
     people:'M13.5 8a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 1 1 7.5 0ZM2 20.5v-1a5.5 5.5 0 0 1 5.5-5.3H12a5.5 5.5 0 0 1 5.5 5.3v1M17 4.5a3.8 3.8 0 0 1 0 7.25m2 3a5 5 0 0 1 3 4.75v1',
@@ -474,7 +512,7 @@ body.quizzy-standalone #quizzy[data-theme="light"], #quizzy[data-theme="light"] 
   ].map((g,id)=>({...common,...g,id}));
   // Примеры сохранённых составов, независимые от действий в текущем расписании.
   const historyGames = [
-    {...venue1, day:'2026-12-19', art:'film', title:'Кино и сериалы', captain:'Гера',
+    {...venue1, day:'2026-12-19', art:'film', title:'Кино и сериалы', captain:'Дима',
       main:['Юля','Гера','Дима','Саша','Петя','Рома','Надя','Аня'], reserve:['Олег','Лена']},
     {...league, day:'2026-12-15', series:'Первая лига №3', team:secondTeam, captain:'Таня',
       main:['Таня','Рома','Ева','Саша','Лена','Олег'], reserve:['Аня','Дима']},
@@ -491,10 +529,13 @@ body.quizzy-standalone #quizzy[data-theme="light"], #quizzy[data-theme="light"] 
     page:'mine', captain:true, view:'app', chatTeam:firstTeam, team:'Все команды', theme:'',
     available:false, fresh:false, week:0, period:0, game:0, back:'mine',
     archive:false, pastGame:0, archiveScroll:0,
+    results:{1:{score:'46,5',place:'2',attended:[0,1,2,3,4,6]}}, draft:null,
     selected:[5,6], published:[], choice:{}, booking:'Пора бронировать', promoted:false
   });
   let state = start();
-  state.archive = root.dataset.initial==='archive' || location.hash==='#archive';
+  const initial=root.dataset.initial||location.hash.slice(1);
+  state.archive = initial==='archive'||initial==='results';
+  if (initial==='results') openResults(historyGames[0]);
   function example(id) {
     const g=fixed[id];
     let main=g.main, reserve=g.reserve;
@@ -528,7 +569,8 @@ body.quizzy-standalone #quizzy[data-theme="light"], #quizzy[data-theme="light"] 
   const info = (i,v) => `<span class="info">${icon(i,16)}${v}</span>`;
   const note = (cmd,title,sub) => button(cmd,icon('alert',22)+`<span class="grow"><b>${title}</b><small>${sub}</small></span>`+icon('right',17),'notice');
   const row = (cmd,i,label,value='') => button(cmd,icon(i)+`<span class="grow">${label}</span><span class="muted small">${value}</span>`+icon('right',16),'list-row');
-  const roster = g => `<span class="roster"><span class="faces">${g.main.slice(0,3).map(portrait).join('')}${g.main.length>3?`<span class="face plus">+${g.main.length-3}</span>`:''}</span>${g.main.length}/${g.max}</span>`;
+  const faces = people => `<span class="faces">${people.slice(0,3).map(portrait).join('')}${people.length>3?`<span class="face plus">+${people.length-3}</span>`:''}</span>`;
+  const roster = g => `<span class="roster">${faces(g.main)}${g.main.length}/${g.max}</span>`;
   const status = g => g.position ? `<span class="status wait">${icon('clock',16)}В резерве №${g.position}</span>` : `<span class="status">${icon('ok',16)}В составе</span>`;
   const joinLabel = g => g.full?'В резерв':'Записаться';
   const leaveLabel = g => g.position?'Выйти из резерва':'Выписаться';
@@ -590,6 +632,79 @@ body.quizzy-standalone #quizzy[data-theme="light"], #quizzy[data-theme="light"] 
   function historyDate(g,fields) {
     return new Date(g.day).toLocaleDateString('ru-RU',{timeZone:'UTC',...fields});
   }
+  // В макете Дима управляет только первой командой. Индексы относятся к неизменному снимку этой игры.
+  function canScore(g) {
+    return !!g && !g.cancelled && state.captain && g.team===firstTeam;
+  }
+  function openResults(g) {
+    state.pastGame=g.id;
+    const saved=state.results[g.id];
+    state.draft=saved ? {...saved,attended:[...saved.attended]} :
+      {score:'',place:'',attended:g.main.map((_,i)=>i)};
+    state.draft.origin=state.page;
+    state.page='results';
+  }
+  const playersAtStart=g=>[...g.main,...g.reserve];
+  const attendees=g=>playersAtStart(g).filter((_,i)=>state.results[g.id].attended.includes(i));
+  const plural=new Intl.PluralRules('ru');
+  function resultLine({place,score,attended}) {
+    const suffix={one:'балл',few:'балла',many:'баллов',other:'балла'};
+    const values=[place&&place+'-е место',score&&score+' '+suffix[plural.select(Number(score.replace(',','.')))],attended.length+' чел.'];
+    return `<span class="result-line">${icon('cup',18)}${values.filter(Boolean).join(' · ')}</span>`;
+  }
+  function resultInfo(g) {
+    if (g.cancelled) return '';
+    const result=state.results[g.id];
+    const edit=canScore(g)?action('results:'+g.id,result?'Изменить итоги':icon('cup',19)+'Внести итоги'):'';
+    if (!result) return edit||hint('Капитан пока не внёс итоги.');
+    const names=attendees(g);
+    return `<div class="result-card">${resultLine(result)}
+      <p>${names.length?'<b>На игре</b> · '+names.join(', '):'Никто не пришёл'}</p>${edit}</div>`;
+  }
+  function resultEditor(g) {
+    const draft=state.draft;
+    const group=(names,offset)=>`<div class="attendance">${names.map((name,i)=>`
+      <label class="cursor-interaction">${portrait(name)}<span class="grow">${name}</span>
+        <input type="checkbox" name="attended" value="${i+offset}" class="cursor-interaction" ${draft.attended.includes(i+offset)?'checked':''}>
+      </label>`).join('')}</div>`;
+    return backTop('Итоги игры','cancelResults')+`<form id="quizzy-results" class="result-editor" autocomplete="off">
+      <div class="result-game">
+        <span class="mini-art">${illustration(g.art)}</span>
+        <div class="stack grow">${team(g.team)}<h2>${fullName(g)}</h2>
+          <span class="small muted">${historyDate(g,{day:'numeric',month:'long',year:'numeric'})} · ${g.where}</span>
+        </div>
+      </div>
+      <div class="score-fields">
+        <label><span>${icon('points',17)}Баллы</span>
+          <input name="score" inputmode="decimal" placeholder="Напр. 48,5" aria-describedby="score-error"></label>
+        <label><span>${icon('cup',17)}Место</span>
+          <input name="place" inputmode="numeric" placeholder="Напр. 3" aria-describedby="score-error"></label>
+      </div>
+      <p class="error" id="score-error" role="alert"></p>
+      <p class="muted small" style="margin-top:6px">Баллы и место можно добавить позже.</p>
+      <div class="day"><h2>Кто пришёл</h2><span aria-live="polite" class="headcount">${draft.attended.length} чел.</span></div>
+      <p class="hint">Сними галочки у тех, кто не пришёл.</p>
+      ${group(g.main,0)}
+      ${g.reserve.length?section('Из резерва')+hint('Отметь тех, кто сыграл на замене.')+group(g.reserve,g.main.length):''}
+    </form>`;
+  }
+  function saveResults(form) {
+    const g=historyGames[state.pastGame];
+    if (!canScore(g)||state.page!=='results') return;
+    const score=form.elements.score.value.trim().replace('.',',');
+    const place=form.elements.place.value.trim();
+    function invalid(field,text) {
+      get('#score-error').textContent=text;
+      field.setAttribute('aria-invalid','true');
+      field.focus();
+    }
+    if (score && (!/^\d+(,\d+)?$/.test(score)||!Number.isFinite(Number(score.replace(',','.')))))
+      return invalid(form.elements.score,'Укажи баллы числом от нуля, например 48,5.');
+    if (place && (!/^\d+$/.test(place)||!Number.isSafeInteger(Number(place))||Number(place)<1))
+      return invalid(form.elements.place,'Место должно быть целым числом от 1.');
+    state.results[g.id]={score:score.replace(/^0+(?=\d)/,''),place:place&&String(Number(place)),attended:[...state.draft.attended]};
+    handle('savedResults');
+  }
   function archiveList() {
     const list=historyGames.filter(g=>(state.team===teams[0]||g.team===state.team) &&
       (state.page==='all'||historyPosition(g)));
@@ -599,20 +714,29 @@ body.quizzy-standalone #quizzy[data-theme="light"], #quizzy[data-theme="light"] 
       const next=historyDate(g,{month:'long',year:'numeric'}).replace(/ г\.$/,'');
       const heading=next===month?'':section(next[0].toUpperCase()+next.slice(1));
       month=next;
-      const position=historyPosition(g);
-      return heading+button('history:'+g.id,`
+      const result=state.results[g.id];
+      const played=result&&attendees(g);
+      const position=played?.includes('Дима')?'Был на игре':
+        result&&g.main.includes('Дима')?'Не пришёл':historyPosition(g)||'Без записи';
+      const entry=button('history:'+g.id,`
         <span class="row between"><time class="archive-date">${historyDate(g,{day:'numeric',month:'long'})} · ${g.time}</time>${historyStatus(g)}</span>
         <span class="compact"><span class="mini-art">${illustration(g.art)}</span>
           <span class="stack grow">${team(g.team)}<b>${fullName(g)}</b><span class="muted small">${g.where}</span></span>${icon('right',17)}
         </span>
-        <span class="row between summary">${roster(g)}<span class="small muted">${position||'Без записи'}</span></span>`,'archive-item');
+        <span class="row between summary">${played?faces(played):roster(g)}<span class="small muted">${position}</span></span>
+        ${result?resultLine(result):''}`,'archive-item');
+      const quick=canScore(g)&&!result?action('results:'+g.id,icon('cup',17)+'Внести итоги','soft','aria-label="Внести итоги · '+fullName(g)+'"'):'';
+      return heading+`<div class="archive-card">${entry}${quick}</div>`;
     }).join('');
   }
   function historyDetail(g) {
     const position=historyPosition(g);
+    const saved=state.results[g.id];
+    const record=participants(g,true);
     return backTop('Архив игр','historyBack')+`<div class="archive-details">
       <div class="row between">${team(g.team)}${historyStatus(g)}</div>
       ${section(fullName(g))}
+      ${saved?resultInfo(g):''}
       <div class="panel">
         ${info('calendar',historyDate(g,{day:'numeric',month:'long',year:'numeric'})+' · '+g.time)}
         ${info('map',g.where+' · '+g.street)}
@@ -623,8 +747,9 @@ body.quizzy-standalone #quizzy[data-theme="light"], #quizzy[data-theme="light"] 
         ${position?info('user','Твоя запись · '+position):''}
         ${g.cancelled?hint(g.cancelled):''}
       </div>
-      <p class="hint">${g.cancelled?'Списки на момент отмены.':'Списки на момент старта. Фактическую явку не отмечали.'}</p>
-      ${participants(g,true)}</div>`;
+      ${saved?`<details class="game-record"><summary class="cursor-interaction">${icon('down',17)}Запись на момент старта</summary>${record}</details>`:
+        resultInfo(g)+hint(g.cancelled?'Списки на момент отмены.':'Списки на момент старта. Явка пока не подтверждена.')+record}
+      </div>`;
   }
   function personal() {
     const list=games().filter(g=>g.joined && (state.team==='Все команды'||state.team===g.team));
@@ -754,6 +879,10 @@ function manage() {
           (state.archive?archiveList():state.page==='mine'?personal():allGames());
         break;
       case 'history': content=historyDetail(historyGames[state.pastGame]);footer='';break;
+      case 'results':
+        content=resultEditor(historyGames[state.pastGame]);
+        footer=`<button class="action cursor-interaction" type="submit" form="quizzy-results">${icon('check',19)}Сохранить итоги</button>`;
+        break;
       case 'manage': content=manage();break;
       case 'settings': content=settings();break;
       case 'game':
@@ -774,6 +903,11 @@ function manage() {
     app.querySelector('.toast')?.remove();
     toolbar();
     scroll.innerHTML=content;
+    if (state.page==='results') {
+      const form=get('#quizzy-results');
+      form.elements.score.value=state.draft.score;
+      form.elements.place.value=state.draft.place;
+    }
     get('.app-bottom').innerHTML=footer.startsWith('<button')?`<div class="dock">${footer}</div>`:footer;
     chat.innerHTML=chatView();
   }
@@ -837,7 +971,7 @@ function manage() {
       case 'sources':sheet('Источники · '+firstTeam,hint('«60 секунд» · Первая лига')+hint('FindQuiz · Jack Quiz')+action('go:catalog','Посмотреть подборку'));break;
     }
   }
-function handle(cmd,arg) {
+  function handle(cmd,arg) {
     const id=Number(arg), keep=scroll.scrollTop, chatKeep=get('.chat-scroll').scrollTop;
     let message='', resetScroll=false, showLatest=false, chatTop=false;
     const go=page=>{state.page=page; state.view='app'; resetScroll=true; source=app;};
@@ -851,12 +985,28 @@ function handle(cmd,arg) {
       case 'history':
         state.archiveScroll=keep;state.pastGame=id;state.back=state.page;go('history');break;
       case 'historyBack':go(state.back);break;
+      case 'results':
+        if (!canScore(historyGames[id])) return;
+        if (state.page!=='history') {state.archiveScroll=keep;state.back=state.page;}
+        openResults(historyGames[id]);resetScroll=true;break;
+      case 'cancelResults': {
+        const origin=state.draft.origin;
+        state.draft=null;
+        go(origin);
+        break;
+      }
+      case 'savedResults':
+        state.draft=null;
+        go('history');
+        get('.q-sr').textContent='Итоги сохранены в прототипе';
+        break;
       case 'back':go(state.back);break;
       case 'game':state.game=id;state.back=state.page;go('game');break;
       case 'admin':state.game=id;go('admin');break;
       case 'role':
         state.captain=arg==='captain';
-        if (!state.captain && state.page!=='all') go('mine');
+        if (!state.captain && state.page==='results') {state.draft=null;go('history');}
+        else if (!state.captain && !['all','history'].includes(state.page)) go('mine');
         state.view='app';
         break;
       case 'reset':state={...start(),theme:state.theme};go('mine');chatTop=true;message='Исходный пример восстановлен';break;
@@ -898,12 +1048,30 @@ function handle(cmd,arg) {
       default:openSheet(cmd,id);return;
     }
     render();
-    scroll.scrollTop=cmd==='historyBack'?state.archiveScroll:resetScroll?0:keep;
+    const returnToList=cmd==='historyBack'||(cmd==='cancelResults'&&state.page!=='history');
+    scroll.scrollTop=returnToList?state.archiveScroll:resetScroll?0:keep;
     const feed=get('.chat-scroll');
     feed.scrollTop=showLatest?feed.scrollHeight:chatTop?0:chatKeep;
     if (message) say(message);
     remember();
   }
+  root.addEventListener('input',e=>{
+    const field=e.target;
+    if (field.form?.id!=='quizzy-results') return;
+    if (field.name==='attended') {
+      state.draft.attended=Array.from(field.form.querySelectorAll('[name=attended]:checked'),el=>Number(el.value));
+      get('.headcount').textContent=state.draft.attended.length+' чел.';
+    } else {
+      state.draft[field.name]=field.value;
+      field.removeAttribute('aria-invalid');
+      get('#score-error').textContent='';
+    }
+  });
+  root.addEventListener('submit',e=>{
+    if (e.target.id!=='quizzy-results') return;
+    e.preventDefault();
+    saveResults(e.target);
+  });
   root.addEventListener('click',e=>{
     if (e.target.classList.contains('overlay')) {dismiss();return;}
     const b=e.target.closest('button[data-do]');
@@ -933,6 +1101,14 @@ function handle(cmd,arg) {
     render();
   }
   restore(window.openai?.widgetState);
+  window.addEventListener('hashchange',()=>{
+    if (root.dataset.initial || !['#results','#archive',''].includes(location.hash)) return;
+    dismiss();
+    Object.assign(state,{page:'mine',back:'mine',archive:!!location.hash,team:teams[0],archiveScroll:0,view:'app',draft:null});
+    if (location.hash==='#results'&&canScore(historyGames[0])) openResults(historyGames[0]);
+    render();
+    scroll.scrollTop=0;
+  });
   window.addEventListener('openai:set_globals',e=>{if(e.detail?.globals?.widgetState)restore(e.detail.globals.widgetState);});
   if (globalThis.Tweak) {
     const tweak=new Tweak({container:app,onChange:appearance});
