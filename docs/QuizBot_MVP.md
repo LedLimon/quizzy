@@ -1,10 +1,10 @@
 # QuizBot · План разработки MVP
 
-**Версия 1.4 · Бэкенд на Go · Санкт-Петербург**
+**Версия 1.5 · Бэкенд на Go · Санкт-Петербург**
 
 К плану от 23 декабря 2026 года добавлены [архив игр](#archive) в версии 1.1 и [итоги игры](#results) в версии 1.2. С версии 1.3 рядом с местом команды можно указать, сколько команд играло. Учёт сертификатов отложен до следующего этапа.
 
-В версии 1.4 бэкенд переходит на Go. Состав MVP, правила записи и HTTP-контракт Mini App сохраняются. [План в GitHub](https://github.com/LedLimon/quizzy/issues/1) показывает зависимости и параллельные задачи.
+С версии 1.4 бэкенд разрабатываем на Go. В версии 1.5 [задачи разделены по исполнителям](#owners). Состав MVP, правила записи и HTTP-контракт Mini App сохраняются. [План в GitHub](https://github.com/LedLimon/quizzy/issues/1) показывает зависимости и параллельные задачи.
 
 **Результат разработки** — один Telegram-бот и одно Mini App для нескольких независимых команд. Документ объединяет продуктовую спецификацию, технический проект, задачи разработки и сценарии приёмки. Он рассчитан на новый репозиторий. Название QuizBot рабочее.
 
@@ -335,7 +335,7 @@
 
 Основной вариант — `sendRichMessage` с блоками текста и `InputRichBlockButtons` после каждой игры. Изменение через `editMessageText` с `rich_message`. Закреплять собственное сообщение через `pinChatMessage` один раз. Внизу ссылка `https://t.me/<bot>/<app>?startapp=<teamKey>`. Ключ контекста не предоставляет доступ.
 
-До основной разработки вручную проверить на Android, iOS и Desktop отправку, закрепление, редактирование и обработку кнопок. Вызывать Bot API через `net/http` с таймаутами и структурами JSON для используемых методов. Для несовместимых клиентов или чатов предусмотреть переключаемый обычный текстовый закреп с `InlineKeyboardMarkup` под списком.
+Владелец проверяет отправку, закрепление, редактирование и обработку кнопок на Android, iOS и Desktop в [#58](https://github.com/LedLimon/quizzy/issues/58). Недоступные клиенты нужно проверить в [#63](https://github.com/LedLimon/quizzy/issues/63) до допуска к пилоту. Параллельно агент проверяет оба формата локально. Вызывать Bot API через `net/http` с таймаутами и структурами JSON для используемых методов. Для несовместимых клиентов или чатов предусмотреть переключаемый обычный текстовый закреп с `InlineKeyboardMarkup` под списком.
 
 - В текстовом режиме максимум 4 096 символов после разбора форматирования. На строку кнопок по игре вынести короткую дату, название и действия «+» и «−». Сохранить возможность прямой записи без меню.
 - Для 7 и 14 игр проверить размер обоих форматов. Сначала сократить имена и второстепенные поля, затем оставить дату, время, краткое название и число мест для каждой игры. Состав и адрес доступны в Mini App. Не терять уже опубликованные игры при переполнении.
@@ -397,7 +397,7 @@ PostgreSQL хранит фактические данные. Закреп — о
 | 2 | [Jack Quiz на FindQuiz](https://spb.findquiz.ru/quiz/jack-quiz-spb) | Находить события организатора в афише, открывать страницы конкретных игр, отличать «Визуальный Свояк» от других серий |
 | Пример для теста | [Визуальный Свояк №49](https://spb.findquiz.ru/event/jack-quiz-spb/362658-vizualnyy-svoyak-49) | Историческая карточка 21.12.2026, 19:30, BarBQ, 700 ₽ на человека. Ограничение организатора отделить от выбранных командой 8 мест |
 
-Публичные страницы проверены как кандидаты. Стабильность извлечения, наличие документированного API, доступность из окружения сервера и допустимую частоту запросов нужно проверить в первой технической задаче. Не обещать поддержку источника до прохода тестов. Если афиша агрегатора не даёт устойчивого результата, проверить официальную афишу организатора и сохранить ручной сценарий.
+Публичные страницы проверены как кандидаты. В [#3](https://github.com/LedLimon/quizzy/issues/3) и [#4](https://github.com/LedLimon/quizzy/issues/4) агент проверяет стабильность извлечения, наличие документированного API и допустимую частоту запросов из среды разработки. Доступ к обеим афишам с выбранного VPS проверяет владелец в [#52](https://github.com/LedLimon/quizzy/issues/52). Не обещать поддержку источника до прохода тестов. Если афиша агрегатора не даёт устойчивого результата, проверить официальную афишу организатора и сохранить ручной сценарий.
 
 ### 7.2. Контракт адаптера
 
@@ -615,7 +615,47 @@ CREATE INDEX ix_delivery_due ON delivery_job (run_at) WHERE status = 'PENDING';
 | M09–M10 · Уведомления, сроки и архив | 03, 05, 07, 08, 11, 12 | A11, A12, A16, A26, A28–A33 |
 | M11 · Надёжность | 01, 04–06, 12–13 | A03, A04, A13, A15, A18, A20 |
 
-**Как использовать раздел.** Начать с задачи 00. Для каждого шага сначала зафиксировать ожидаемый результат тестом и увидеть исходную ошибку, затем реализовать минимальное изменение и запустить проверку повторно. После успешной проверки отметить пункты, сохранить отдельный небольшой коммит только по затронутым путям. Команды `go` этого раздела запускать из `backend/`, если не указано иное. При выборочном запуске проверять по выводу `-v`, что нужные тесты действительно выполнены. Интеграционные тесты с БД всегда выполняются на PostgreSQL.
+**Как использовать раздел.** Исследования шага 00, подготовку окружения и согласование контракта можно вести параллельно. Для каждого изменения кода сначала зафиксировать ожидаемый результат тестом и увидеть исходную ошибку, затем реализовать минимальное изменение и запустить проверку повторно. После успешной проверки отметить пункты, сохранить отдельный небольшой коммит только по затронутым путям. Команды `go` этого раздела запускать из `backend/`, если не указано иное. При выборочном запуске проверять по выводу `-v`, что нужные тесты действительно выполнены. Интеграционные тесты с БД всегда выполняются на PostgreSQL.
+
+<a id="owners"></a>
+### Кто за что отвечает
+
+У каждой подзадачи [плана MVP](https://github.com/LedLimon/quizzy/issues/1) одна метка исполнителя. Номера со знаком # ведут в GitHub. Номера 00–13 обозначают шаги этого документа. Для старта проверьте связи **Blocked by** в самой задаче. В **Blocking** видно, кто ждёт её результата.
+
+**[Человеку · можно начать](https://github.com/LedLimon/quizzy/issues?q=is:issue%20is:open%20label:mvp%20label:human%20-label:agent%20-is:blocked%20%28status:Backlog%20OR%20status:Todo%29%20sort:created-asc)** · [Все открытые задачи человека](https://github.com/LedLimon/quizzy/issues?q=is:issue%20is:open%20label:mvp%20label:human%20sort:created-asc)
+
+**[Агенту · можно взять](https://github.com/LedLimon/quizzy/issues?q=is:issue%20is:open%20label:mvp%20label:agent%20-label:human%20-is:blocked%20no:assignee%20%28status:Backlog%20OR%20status:Todo%29%20sort:created-asc)** · [Все открытые задачи агентов](https://github.com/LedLimon/quizzy/issues?q=is:issue%20is:open%20label:mvp%20label:agent%20sort:created-asc)
+
+[Ждут зависимостей](https://github.com/LedLimon/quizzy/issues?q=is:issue%20is:open%20label:mvp%20is:blocked) · [Все открытые задачи](https://github.com/LedLimon/quizzy/issues?q=is:issue%20is:open%20label:mvp%20sort:created-asc)
+
+**Агент** (`agent`) готовит код, тесты, инструкции и локальные проверки. Ветки разработки могут идти параллельно с регистрацией ботов, арендой сервера и проверками на устройствах. Для `Done` нужны выполненные критерии и слияние итогового PR в `main`.
+
+Друг от друга не зависят подготовка сценария Telegram [#2](https://github.com/LedLimon/quizzy/issues/2), проверка афиш [#3](https://github.com/LedLimon/quizzy/issues/3) и [#4](https://github.com/LedLimon/quizzy/issues/4), настройка локальной базы [#5](https://github.com/LedLimon/quizzy/issues/5), создание каркасов Go [#6](https://github.com/LedLimon/quizzy/issues/6) и Mini App [#7](https://github.com/LedLimon/quizzy/issues/7) и описание контракта [#8](https://github.com/LedLimon/quizzy/issues/8). Примеры ответов из [#8](https://github.com/LedLimon/quizzy/issues/8) позволяют разрабатывать интерфейс до подключения реального API. Полная схема параллельных работ есть в [#1](https://github.com/LedLimon/quizzy/issues/1).
+
+### Что сделать владельцу
+
+Начните с тестового бота [#51](https://github.com/LedLimon/quizzy/issues/51) и обсуждения пилота с капитанами [#55](https://github.com/LedLimon/quizzy/issues/55). После [#51](https://github.com/LedLimon/quizzy/issues/51) подготовьте чаты [#56](https://github.com/LedLimon/quizzy/issues/56). Для ранней проверки [#58](https://github.com/LedLimon/quizzy/issues/58) используйте HTTPS-страницу из [#2](https://github.com/LedLimon/quizzy/issues/2). **Можно не платить за VPS до готовности [#44](https://github.com/LedLimon/quizzy/issues/44).** Хранилище [#53](https://github.com/LedLimon/quizzy/issues/53) понадобится к проверке [#61](https://github.com/LedLimon/quizzy/issues/61), рабочий бот [#54](https://github.com/LedLimon/quizzy/issues/54) — к развёртыванию [#64](https://github.com/LedLimon/quizzy/issues/64).
+
+| Задача | Действие человека | Сначала завершить | Что зависит от результата |
+|---|---|---|---|
+| [#51](https://github.com/LedLimon/quizzy/issues/51) | Владелец создаёт тестового бота через BotFather | — | [#56](https://github.com/LedLimon/quizzy/issues/56) |
+| [#56](https://github.com/LedLimon/quizzy/issues/56) | Подготовить две закрытые группы, права и два аккаунта | [#51](https://github.com/LedLimon/quizzy/issues/51) | [#58](https://github.com/LedLimon/quizzy/issues/58), [#59](https://github.com/LedLimon/quizzy/issues/59) |
+| [#58](https://github.com/LedLimon/quizzy/issues/58) | Привязать Mini App и проверить Telegram на устройствах | [#2](https://github.com/LedLimon/quizzy/issues/2), [#56](https://github.com/LedLimon/quizzy/issues/56) | [#60](https://github.com/LedLimon/quizzy/issues/60) |
+| [#52](https://github.com/LedLimon/quizzy/issues/52) | Выбрать или арендовать VPS и проверить доступность сервисов | — | [#57](https://github.com/LedLimon/quizzy/issues/57) |
+| [#57](https://github.com/LedLimon/quizzy/issues/57) | Подготовить домен, адреса стенда и пилота, настроить DNS | [#52](https://github.com/LedLimon/quizzy/issues/52) | [#59](https://github.com/LedLimon/quizzy/issues/59) |
+| [#59](https://github.com/LedLimon/quizzy/issues/59) | Запустить HTTPS-стенд с тестовыми секретами | [#44](https://github.com/LedLimon/quizzy/issues/44), [#56](https://github.com/LedLimon/quizzy/issues/56), [#57](https://github.com/LedLimon/quizzy/issues/57) | [#60](https://github.com/LedLimon/quizzy/issues/60), [#61](https://github.com/LedLimon/quizzy/issues/61) |
+| [#60](https://github.com/LedLimon/quizzy/issues/60) | Проверить последнее место с двух настоящих аккаунтов | [#24](https://github.com/LedLimon/quizzy/issues/24), [#58](https://github.com/LedLimon/quizzy/issues/58), [#59](https://github.com/LedLimon/quizzy/issues/59) | [#62](https://github.com/LedLimon/quizzy/issues/62) |
+| [#62](https://github.com/LedLimon/quizzy/issues/62) | Провести ручную неделю с капитаном в тестовых чатах | [#42](https://github.com/LedLimon/quizzy/issues/42), [#60](https://github.com/LedLimon/quizzy/issues/60) | [#63](https://github.com/LedLimon/quizzy/issues/63) |
+| [#53](https://github.com/LedLimon/quizzy/issues/53) | Выделить внешнее хранилище и утвердить срок хранения копий | — | [#61](https://github.com/LedLimon/quizzy/issues/61) |
+| [#61](https://github.com/LedLimon/quizzy/issues/61) | Провести пробное восстановление из внешней копии | [#46](https://github.com/LedLimon/quizzy/issues/46), [#53](https://github.com/LedLimon/quizzy/issues/53), [#59](https://github.com/LedLimon/quizzy/issues/59) | [#63](https://github.com/LedLimon/quizzy/issues/63) |
+| [#54](https://github.com/LedLimon/quizzy/issues/54) | Зарегистрировать отдельного рабочего бота в BotFather | — | [#64](https://github.com/LedLimon/quizzy/issues/64) |
+| [#55](https://github.com/LedLimon/quizzy/issues/55) | Согласовать с капитанами правила и переход команд | — | [#48](https://github.com/LedLimon/quizzy/issues/48) |
+| [#63](https://github.com/LedLimon/quizzy/issues/63) | Пройти приёмку на устройствах и разрешить запуск | [#47](https://github.com/LedLimon/quizzy/issues/47), [#61](https://github.com/LedLimon/quizzy/issues/61), [#62](https://github.com/LedLimon/quizzy/issues/62) | [#64](https://github.com/LedLimon/quizzy/issues/64) |
+| [#64](https://github.com/LedLimon/quizzy/issues/64) | Развернуть принятую сборку и привязать рабочего бота | [#54](https://github.com/LedLimon/quizzy/issues/54), [#63](https://github.com/LedLimon/quizzy/issues/63) | [#48](https://github.com/LedLimon/quizzy/issues/48) |
+| [#48](https://github.com/LedLimon/quizzy/issues/48) | Подключить первую команду и пройти игровой цикл | [#55](https://github.com/LedLimon/quizzy/issues/55), [#64](https://github.com/LedLimon/quizzy/issues/64) | [#49](https://github.com/LedLimon/quizzy/issues/49) |
+| [#49](https://github.com/LedLimon/quizzy/issues/49) | Подключить вторую команду и проверить изоляцию | [#48](https://github.com/LedLimon/quizzy/issues/48) | — |
+
+В таблице указаны прямые связи. Если результат нужен нескольким задачам, каждая ждёт и остальные свои предпосылки. Метка `human` означает действие владельца, администратора группы или испытателя. После проверки владелец закрывает такую карточку как Done без PR. В публичных задачах достаточно обезличенного результата. Не публикуйте токены, ключи, личные данные и ссылки-приглашения.
 
 ### Контрольные точки
 
@@ -627,9 +667,9 @@ CREATE INDEX ix_delivery_due ON delivery_job (run_at) WHERE status = 'PENDING';
 | D. Автоматизация | 09–11 | Импорт, недельная публикация, задача по брони, напоминания |
 | E. Пилот | 12–13 | Устойчивость после сбоев, ручная приёмка и запуск двух независимых чатов |
 
-### 00. Проверить Telegram и источники до проектирования экранов
+### 00. Проверить Telegram и источники
 
-**Создать** `docs/compatibility.md`, `docs/providers.md`, `backend/internal/catalog/providers/testdata/`. Реальные тесты проводить с отдельным ботом и тестовыми чатами.
+**Создать** `docs/compatibility.md`, `docs/providers.md`, `backend/internal/catalog/providers/testdata/`. В [#2](https://github.com/LedLimon/quizzy/issues/2) агент готовит страницу, локальную имитацию Bot API и инструкцию. Примеры афиш проверяет в [#3](https://github.com/LedLimon/quizzy/issues/3) и [#4](https://github.com/LedLimon/quizzy/issues/4). Владелец готовит бота и чаты в [#51](https://github.com/LedLimon/quizzy/issues/51) и [#56](https://github.com/LedLimon/quizzy/issues/56), затем выполняет [#58](https://github.com/LedLimon/quizzy/issues/58) на устройствах.
 
 Готовые образцы «60 секунд» из [#3](https://github.com/LedLimon/quizzy/issues/3) использовать повторно. Если они сохранены по прежнему пути, в [#36](https://github.com/LedLimon/quizzy/issues/36) перенести их в `backend/internal/catalog/providers/testdata/club60/` и обновить ссылки в `docs/providers.md`.
 
@@ -692,7 +732,8 @@ CREATE INDEX ix_delivery_due ON delivery_job (run_at) WHERE status = 'PENDING';
 - [ ] Проверить старый callback, неправильный чат, удалённое сообщение, дублирующий update и повтор после потери HTTP-ответа.
 - [ ] Реализовать разбор компактного ID, проверку членства, вызов `roster.Service` и личное подтверждение. Подключить PUT и DELETE для собственных записей.
 - [ ] Смешать одновременные действия через HTTP и Telegram. У входящих обновлений надёжно фиксировать обработку и восстанавливать зависшие после рестарта.
-- [ ] Выполнить `go test -count=1 -v -run 'TestCallback|TestRegistrationAPI' ./internal/telegram ./internal/api` и нажать кнопки с двух аккаунтов. Получить первую демонстрацию из начала документа, используя HTTP для выхода до готовности UI.
+- [ ] Агент выполняет `go test -count=1 -v -run 'TestCallback|TestRegistrationAPI' ./internal/telegram ./internal/api`. В [#24](https://github.com/LedLimon/quizzy/issues/24) проверяет одновременную запись на последнее место через HTTP и имитацию Telegram с настоящей БД.
+- [ ] В [#60](https://github.com/LedLimon/quizzy/issues/60) владелец с тестировщиком повторяет демонстрацию с двух аккаунтов на стенде [#59](https://github.com/LedLimon/quizzy/issues/59) после проверки клиентов [#58](https://github.com/LedLimon/quizzy/issues/58).
 
 ### 07. Собрать два экрана игрока
 
@@ -743,14 +784,19 @@ CREATE INDEX ix_delivery_due ON delivery_job (run_at) WHERE status = 'PENDING';
 
 ### 12. Устойчивость и выпуск
 
+Агент проверяет установку [#44](https://github.com/LedLimon/quizzy/issues/44), резервные копии [#45](https://github.com/LedLimon/quizzy/issues/45) и восстановление [#46](https://github.com/LedLimon/quizzy/issues/46) в изолированном окружении. Владелец поднимает стенд [#59](https://github.com/LedLimon/quizzy/issues/59) и проверяет восстановление из внешней копии [#61](https://github.com/LedLimon/quizzy/issues/61). Параллельно с проверкой афиш [#43](https://github.com/LedLimon/quizzy/issues/43) можно провести неделю с ручным вводом игр. Агент проверяет её в [#42](https://github.com/LedLimon/quizzy/issues/42), капитан и владелец повторяют на стенде в [#62](https://github.com/LedLimon/quizzy/issues/62) после [#60](https://github.com/LedLimon/quizzy/issues/60).
+
 **Создать** `B/recovery/recovery_test.go`, `web/e2e/two-teams.spec.ts`, `backend/Dockerfile`, `infra/nginx.conf`, `docs/runbook.md`, процедуры бэкапа и восстановления.
 
 - [ ] Принудительно остановить обработчик между фиксацией записи и обновлением закрепа. После перезапуска актуальный состав восстанавливается без ручной правки.
 - [ ] Проверить потерю прав, выход игрока из группы, миграцию chat ID, повторные webhook, истёкшую сессию, недоступность источника, неопределённый ответ Bot API.
 - [ ] Проверить сборку из чистого репозитория, выполнение всех миграций и восстановление тестовой копии БД при отключённых внешних отправках. Выполнить `go test -count=1 -v -run TestRecovery ./internal/recovery` и проверить восстановление закрепа.
-- [ ] Пройти все сценарии раздела 12. Записать результаты в `docs/acceptance.md` с версией сборки. Не отмечать непройденные проверки как успешные.
+- [ ] В [#47](https://github.com/LedLimon/quizzy/issues/47) агент готовит `docs/acceptance.md` для A01–A33 и M01–M11, указывает версию сборки, результаты автоматических тестов и оставшиеся ручные проверки.
+- [ ] В [#63](https://github.com/LedLimon/quizzy/issues/63) владелец после [#47](https://github.com/LedLimon/quizzy/issues/47), [#61](https://github.com/LedLimon/quizzy/issues/61) и [#62](https://github.com/LedLimon/quizzy/issues/62) проверяет все сценарии раздела 12 на выбранной сборке и принимает решение о пилоте. При пропусках или ошибках задача остаётся открытой.
 
 ### 13. Перенести команды с ручного списка
+
+После разрешения пилота [#63](https://github.com/LedLimon/quizzy/issues/63) и регистрации рабочего бота [#54](https://github.com/LedLimon/quizzy/issues/54) владелец разворачивает принятую сборку в [#64](https://github.com/LedLimon/quizzy/issues/64). Первая команда [#48](https://github.com/LedLimon/quizzy/issues/48) ждёт [#64](https://github.com/LedLimon/quizzy/issues/64) и договорённостей с капитанами [#55](https://github.com/LedLimon/quizzy/issues/55). К подключению второй команды [#49](https://github.com/LedLimon/quizzy/issues/49) переходят после [#48](https://github.com/LedLimon/quizzy/issues/48).
 
 - [ ] Сначала пройти полный сценарий в двух тестовых чатах. Затем пилот в одной реальной команде, после проверки одного игрового цикла — во второй.
 - [ ] Согласовать с капитаном момент перехода. Проще открыть запись ботом с новой недели. Для существующих игр импортировать только проверенные имена и порядок очереди. Не связывать Telegram-профиль по совпадению имени.
@@ -890,7 +936,7 @@ cd web
 npm run e2e
 ```
 
-Для ручной проверки в Telegram нужен внешний HTTPS-адрес. Локальный dev-сервер сам по себе недоступен с телефона вне сети. Разместить стенд на отдельном поддомене, настроить Mini App через BotFather, использовать собственные секреты и тестовые группы. CI должен работать с локальными HTTP-заглушками.
+Для ранней проверки [#58](https://github.com/LedLimon/quizzy/issues/58) достаточно временной HTTPS-страницы из [#2](https://github.com/LedLimon/quizzy/issues/2). Для проверки приложения вместе с API в [#60](https://github.com/LedLimon/quizzy/issues/60) владелец поднимает стенд [#59](https://github.com/LedLimon/quizzy/issues/59). Локальный dev-сервер сам по себе недоступен с телефона вне сети. Разместить стенд на отдельном поддомене, настроить Mini App через BotFather, использовать собственные секреты и тестовые группы. CI должен работать с локальными HTTP-заглушками.
 
 ### 13.3. Что наблюдать
 
