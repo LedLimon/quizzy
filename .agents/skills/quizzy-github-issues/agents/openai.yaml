@@ -1,0 +1,4 @@
+interface:
+  display_name: "Задачи Quizzy в GitHub"
+  short_description: "План MVP, метки, зависимости и приёмка задач Quizzy"
+  default_prompt: "Используй $quizzy-github-issues и покажи, какие задачи Quizzy сейчас можно делать параллельно."
