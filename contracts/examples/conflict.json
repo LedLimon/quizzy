@@ -1,0 +1,6 @@
+{
+  "code": "VERSION_CONFLICT",
+  "message": "Данные изменились. Загрузи актуальную версию",
+  "fieldErrors": [],
+  "requestId": "req-42"
+}

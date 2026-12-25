@@ -1,0 +1,47 @@
+{
+  "items": [
+    {
+      "taskId": "00000000-0000-4000-8000-000000000060",
+      "teamId": "00000000-0000-4000-8000-000000000001",
+      "gameId": "00000000-0000-4000-8000-000000000011",
+      "assigneeId": "00000000-0000-4000-8000-000000000021",
+      "kind": "SOURCE_CHANGED",
+      "status": "OPEN",
+      "version": 2,
+      "message": "Изменилось время начала",
+      "urgent": false,
+      "dueAt": null,
+      "decisions": [
+        "ACCEPT_SOURCE",
+        "REJECT_SOURCE"
+      ],
+      "sourceChange": {
+        "catalogEventId": "00000000-0000-4000-8000-000000000050",
+        "catalogVersion": 3,
+        "gameVersion": 4,
+        "changes": [
+          {
+            "field": "startsAt",
+            "before": "2026-12-22T16:30:00Z",
+            "after": "2026-12-22T17:00:00Z",
+            "overridden": false
+          }
+        ]
+      }
+    },
+    {
+      "taskId": "00000000-0000-4000-8000-000000000061",
+      "teamId": "00000000-0000-4000-8000-000000000001",
+      "gameId": "00000000-0000-4000-8000-000000000015",
+      "assigneeId": "00000000-0000-4000-8000-000000000021",
+      "kind": "BOOK_NOW",
+      "status": "OPEN",
+      "version": 1,
+      "message": "В составе четверо. Пора бронировать",
+      "urgent": true,
+      "dueAt": "2026-12-21T15:00:00Z",
+      "decisions": [],
+      "sourceChange": null
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "code": "VALIDATION_ERROR",
+  "message": "Проверь поля",
+  "fieldErrors": [
+    {
+      "field": "place",
+      "message": "Место больше числа команд"
+    }
+  ],
+  "requestId": "req-42"
+}
