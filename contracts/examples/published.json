@@ -1,0 +1,13 @@
+{
+  "teamId": "00000000-0000-4000-8000-000000000001",
+  "gameIds": [
+    "00000000-0000-4000-8000-000000000016"
+  ],
+  "pin": {
+    "status": "PENDING",
+    "canPin": true,
+    "lastSuccessAt": "2026-12-21T08:30:00Z",
+    "scheduleRevision": 22,
+    "renderedRevision": 21
+  }
+}

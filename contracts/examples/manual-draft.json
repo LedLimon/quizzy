@@ -1,0 +1,16 @@
+{
+  "fields": {
+    "title": "Кино",
+    "startsAt": "2026-12-24T17:00:00Z",
+    "format": "OFFLINE",
+    "venue": "Кафе",
+    "address": "Санкт-Петербург, улица Примерная, 1",
+    "price": {
+      "unit": "UNKNOWN",
+      "amountKopecks": null,
+      "extra": null,
+      "sourceText": null
+    }
+  },
+  "joinCreator": true
+}

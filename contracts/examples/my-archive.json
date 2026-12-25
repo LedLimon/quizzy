@@ -1,0 +1,168 @@
+{
+  "items": [
+    {
+      "game": {
+        "teamId": "00000000-0000-4000-8000-000000000001",
+        "teamName": "Север",
+        "gameId": "00000000-0000-4000-8000-000000000013",
+        "timeZone": "Europe/Moscow",
+        "status": "FINISHED",
+        "conditions": {
+          "title": "60 секунд",
+          "organizer": "Клуб",
+          "series": "Классика",
+          "league": "Лига 1",
+          "number": "4",
+          "season": "Зима 2027",
+          "startsAt": "2026-12-15T16:30:00Z",
+          "endsAt": null,
+          "format": "OFFLINE",
+          "venue": "Кафе",
+          "address": "Санкт-Петербург, улица Примерная, 1",
+          "instructions": null,
+          "price": {
+            "unit": "PER_TEAM",
+            "amountKopecks": 210000,
+            "extra": {
+              "kind": "MIN_ORDER",
+              "unit": "PER_PERSON",
+              "amountKopecks": 50000,
+              "description": "Минимальный заказ"
+            },
+            "sourceText": "2 100 ₽ с команды, минимальный заказ 500 ₽ с человека"
+          },
+          "organizerLimit": 8,
+          "organizerUrl": null
+        },
+        "captain": {
+          "memberId": "00000000-0000-4000-8000-000000000021",
+          "displayName": "Дима"
+        },
+        "bookingStatus": "CONFIRMED",
+        "confirmedSeats": 8,
+        "bookingAtRisk": false,
+        "roster": {
+          "mainCount": 8,
+          "capacity": 8,
+          "waitingCount": 2
+        },
+        "rosterVersion": 19,
+        "minToBook": 4,
+        "waitlistEnabled": true,
+        "estimate": {
+          "gamePerPersonKopecks": 26250,
+          "minimumPerPersonKopecks": 76250
+        },
+        "note": null,
+        "myRegistration": {
+          "registrationId": "00000000-0000-4000-8000-000000000081",
+          "status": "MAIN",
+          "position": null
+        },
+        "actions": {
+          "canJoin": false,
+          "canLeave": false,
+          "canManage": false,
+          "canRemind": false,
+          "canCancel": false,
+          "warnBeforeLeave": false
+        },
+        "version": 4,
+        "archivedAt": "2026-12-15T19:30:00Z",
+        "cancellationReason": null,
+        "result": {
+          "score": 48.5,
+          "place": 3,
+          "totalTeams": 25,
+          "attendedRegistrationIds": [
+            "00000000-0000-4000-8000-000000000081",
+            "00000000-0000-4000-8000-000000000083",
+            "00000000-0000-4000-8000-000000000084",
+            "00000000-0000-4000-8000-000000000085",
+            "00000000-0000-4000-8000-000000000086",
+            "00000000-0000-4000-8000-000000000088",
+            "00000000-0000-4000-8000-000000000089",
+            "00000000-0000-4000-8000-000000000087"
+          ],
+          "version": 2,
+          "updatedAt": "2026-12-16T09:00:00Z"
+        },
+        "canEditResult": true
+      },
+      "overlaps": []
+    },
+    {
+      "game": {
+        "teamId": "00000000-0000-4000-8000-000000000002",
+        "teamName": "Мосты",
+        "gameId": "00000000-0000-4000-8000-000000000014",
+        "timeZone": "Europe/Moscow",
+        "status": "CANCELLED",
+        "conditions": {
+          "title": "60 секунд",
+          "organizer": "Клуб",
+          "series": "Классика",
+          "league": "Лига 1",
+          "number": "3",
+          "season": "Зима 2027",
+          "startsAt": "2026-12-08T16:30:00Z",
+          "endsAt": null,
+          "format": "OFFLINE",
+          "venue": "Кафе",
+          "address": "Санкт-Петербург, улица Примерная, 1",
+          "instructions": null,
+          "price": {
+            "unit": "PER_TEAM",
+            "amountKopecks": 210000,
+            "extra": {
+              "kind": "MIN_ORDER",
+              "unit": "PER_PERSON",
+              "amountKopecks": 50000,
+              "description": "Минимальный заказ"
+            },
+            "sourceText": "2 100 ₽ с команды, минимальный заказ 500 ₽ с человека"
+          },
+          "organizerLimit": 8,
+          "organizerUrl": null
+        },
+        "captain": {
+          "memberId": "00000000-0000-4000-8000-000000000023",
+          "displayName": "Таня"
+        },
+        "bookingStatus": "NOT_REQUESTED",
+        "confirmedSeats": null,
+        "bookingAtRisk": false,
+        "roster": {
+          "mainCount": 0,
+          "capacity": 8,
+          "waitingCount": 0
+        },
+        "rosterVersion": 4,
+        "minToBook": 4,
+        "waitlistEnabled": true,
+        "estimate": null,
+        "note": null,
+        "myRegistration": {
+          "registrationId": "00000000-0000-4000-8000-000000000045",
+          "status": "LEFT",
+          "position": null
+        },
+        "actions": {
+          "canJoin": false,
+          "canLeave": false,
+          "canManage": false,
+          "canRemind": false,
+          "canCancel": false,
+          "warnBeforeLeave": false
+        },
+        "version": 1,
+        "archivedAt": "2026-12-07T11:00:00Z",
+        "cancellationReason": "Площадка закрыта",
+        "result": null,
+        "canEditResult": false
+      },
+      "overlaps": []
+    }
+  ],
+  "nextCursor": null
+}
