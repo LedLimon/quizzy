@@ -1,0 +1,68 @@
+{
+  "provider": "findquiz",
+  "organizer": "Jack Quiz",
+  "organizerSlug": "jack-quiz-spb",
+  "city": "Санкт-Петербург",
+  "zone": "Europe/Moscow",
+  "fromInclusive": "2026-12-21",
+  "toExclusive": "2026-12-24",
+  "sources": {
+    "schedule.json": {
+      "city": {
+        "url": "https://spb.findquiz.ru/quiz/search",
+        "checkedAt": "2026-12-25T07:46:10Z",
+        "capture": "indexed_page_text"
+      },
+      "organizer": {
+        "url": "https://spb.findquiz.ru/quiz/jack-quiz-spb",
+        "checkedAt": "2026-12-25T07:46:10Z",
+        "capture": "indexed_page_text"
+      },
+      "metro": {
+        "url": "https://spb.findquiz.ru/metro/407-zvenigorodskaya-frunzensko-primorskaya",
+        "checkedAt": "2026-12-25T07:46:10Z",
+        "capture": "search_result_excerpt"
+      }
+    },
+    "event-362658.json": {
+      "url": "https://spb.findquiz.ru/event/jack-quiz-spb/362658-vizualnyy-svoyak-49",
+      "checkedAt": "2026-12-25T07:46:10Z",
+      "capture": "indexed_page_text"
+    }
+  },
+  "listing": {
+    "excluded": {
+      "362657": "other_series",
+      "358890": "other_organizer"
+    },
+    "organizerEmpty": true,
+    "candidateWithoutLink": "Визуальный свояк #49"
+  },
+  "events": [
+    {
+      "externalId": "362658",
+      "eventUrl": "https://spb.findquiz.ru/event/jack-quiz-spb/362658-vizualnyy-svoyak-49",
+      "registrationUrl": null,
+      "title": "Визуальный свояк #49",
+      "series": "Визуальный Свояк",
+      "number": 49,
+      "startsAt": "2026-12-21T19:30:00+03:00",
+      "endsAt": null,
+      "durationMinutes": 150,
+      "registrationClosesAt": null,
+      "format": "OFFLINE",
+      "venue": "Гастробар BarBQ Night",
+      "address": "ул. Ломоносова, д. 16",
+      "minPlayers": 4,
+      "maxPlayers": 10,
+      "minAgeYears": 0,
+      "price": { "unit": "PER_PERSON", "amountKopecks": 70000 },
+      "paymentMethod": "CASH_ON_SITE",
+      "surcharge": null
+    }
+  ],
+  "teamExample": {
+    "externalId": "362658",
+    "capacity": 8
+  }
+}

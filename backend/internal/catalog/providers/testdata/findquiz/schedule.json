@@ -1,0 +1,37 @@
+{
+  "city": [
+    {
+      "eventPath": "/event/jack-quiz-spb/362657-blic-13",
+      "organizer": "Jack Quiz",
+      "title": "Блиц #13",
+      "dateText": "23 СР Декабря",
+      "timeText": "19:30",
+      "venue": "Токио-city",
+      "priceText": "700 руб./чел."
+    },
+    {
+      "eventPath": "/event/wow-spb/358890-novogodniy-kvest-kviz",
+      "organizer": "Вау квиз",
+      "title": "Новогодний квест-квиз",
+      "dateText": "23 СР Декабря",
+      "timeText": "19:30",
+      "venue": "Чешская пивница",
+      "priceText": "800 руб./чел."
+    }
+  ],
+  "organizer": {
+    "emptyMessage": "Нет запланированных мероприятий",
+    "events": []
+  },
+  "metro": [
+    {
+      "eventPath": null,
+      "organizer": "Jack Quiz",
+      "title": "Визуальный свояк #49",
+      "dateText": "21 ПН Декабря",
+      "timeText": "19:30",
+      "venue": "Гастробар BarBQ Night",
+      "priceText": "700 руб./чел."
+    }
+  ]
+}
