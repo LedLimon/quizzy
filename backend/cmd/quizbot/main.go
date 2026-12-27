@@ -42,7 +42,7 @@ func run(ctx context.Context, args []string) error {
 	if args[0] == "migrate" {
 		return storage.Migrate(ctx, pool)
 	}
-	return serve(ctx, cfg.HTTPAddr, app.New(pool, time.Now))
+	return serve(ctx, cfg.HTTPAddr, app.New(pool, cfg.TelegramBotToken, time.Now))
 }
 
 func serve(ctx context.Context, addr string, handler http.Handler) error {
