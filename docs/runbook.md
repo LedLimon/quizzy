@@ -1,8 +1,10 @@
-# Локальный PostgreSQL
+# Запуск и проверки Quizzy
+
+## Локальный PostgreSQL
 
 Установите Docker с Compose v2. Команды выполняются из корня репозитория. Для запуска БД достаточно Docker и локального `.env`. PostgreSQL сам создаёт базу и пользователя при первом запуске с пустым томом.
 
-## Настройки окружения
+### Настройки окружения
 
 Скопируйте `.env.example` в `.env` командой `cp .env.example .env` или `Copy-Item .env.example .env` в PowerShell. Задайте локальный пароль в `POSTGRES_PASSWORD` и замените `CHANGE_ME` в `DATABASE_URL` на тот же пароль с URL-кодированием. В `.env` используйте одинарные кавычки вокруг `POSTGRES_PASSWORD`, если пароль содержит `$` или пробелы. Храните реальные значения в локальном `.env` или в настройках окружения деплоя. В Git хранится только шаблон `.env.example`.
 
@@ -21,7 +23,7 @@
 
 `sslmode=disable` в примерах предназначен для локальной разработки. В `production` задайте отдельные секреты и параметры TLS для своего окружения, оставьте PostgreSQL во внутренней сети. Полный список переменных приведён в [§13.1 плана MVP](QuizBot_MVP.md#ops).
 
-## Запуск и проверка соединения
+### Запуск и проверка соединения
 
 ```sh
 docker compose --env-file .env -f infra/compose.yaml up -d --wait db
@@ -30,7 +32,7 @@ docker compose --env-file .env -f infra/compose.yaml exec db psql -h db -U quizb
 
 `up --wait` ждёт готовности PostgreSQL. Введите локальный пароль по запросу `psql`. Ожидаемый результат запроса — `1`. Если вы изменили `POSTGRES_USER` или `POSTGRES_DB`, подставьте свои значения вместо `quizbot`. Если `psql` установлен на хосте, можно проверить соединение с хоста через `psql -h localhost -p 5432 -U quizbot -d quizbot -W -c 'SELECT 1'`, указав свой `POSTGRES_PORT`.
 
-## Проверка сохранения данных при перезапуске
+### Проверка сохранения данных при перезапуске
 
 Откройте `psql` в локальной БД и введите пароль по запросу.
 
@@ -53,3 +55,46 @@ docker compose --env-file .env -f infra/compose.yaml exec db psql -h db -U quizb
 ```
 
 Ожидаемый результат — одна строка с `id = 1`. Compose хранит данные в именованном томе `postgres_data`. Используйте `down` без флага `--volumes`, чтобы сохранить данные. Для нескольких локальных копий задайте отдельные `COMPOSE_PROJECT_NAME` и `POSTGRES_PORT` в `.env` каждой копии.
+
+## Проверки pull request
+
+Для PR в `main` [PR checks](../.github/workflows/ci.yml) запускает три задания независимо друг от друга на Linux. Публикация `prototype/` выполняется отдельным [процессом Pages](../.github/workflows/pages.yml).
+
+### Go и PostgreSQL
+
+Установите Go из `backend/go.mod`, Docker и C-компилятор. Из `backend/` выполните команды ниже. `gofmt -l .` должен завершиться без вывода. `TestApplication` запускает собственный PostgreSQL через Testcontainers, применяет миграции и проверяет `/healthz` на доступной и отключённой БД.
+
+```sh
+export APP_ENV=test CGO_ENABLED=1 EXTERNAL_DELIVERY_ENABLED=false
+gofmt -l .
+go mod download
+go mod verify
+go vet ./...
+go test -race -count=1 -v ./...
+go build ./cmd/quizbot
+```
+
+CI также проверяет запуск по [§13.2 плана MVP](QuizBot_MVP.md#ops). Он поднимает БД через Compose, выполняет `quizbot migrate`, запускает `quizbot serve` и ждёт HTTP 200 с телом `ok` от `/healthz`. Для локального повтора поднимите БД по инструкции выше и экспортируйте `DATABASE_URL` и `HTTP_ADDR` из локальной конфигурации.
+
+### OpenAPI и примеры JSON
+
+Из `contracts/` выполните команды из [инструкции контракта](../contracts/README.md#проверка-из-корня-репозитория). `npm test` проверяет схему и примеры, генерирует `api.d.ts`, сверяет результат повторной генерации и компилирует примеры использования типов. Go-тесты проверяют формат JSON после сериализации.
+
+### Mini App и Playwright
+
+Из корня репозитория выполните команды ниже с версиями Node и npm из `web/package.json`. Playwright собирает приложение, открывает локальный предпросмотр и проверяет навигацию, состояния списка и работу с заглушкой Telegram SDK. Сервер Quizzy для этих тестов не требуется.
+
+```sh
+npm --prefix contracts ci --ignore-scripts
+npm --prefix contracts run generate
+cd web
+npm ci
+npm run typecheck
+npm run test
+npx playwright install --with-deps chromium
+npm run e2e -- --reporter=line,html
+```
+
+Для браузерных тестов используйте демонстрационные игры и заглушки внешних систем. CI запускает Go с `EXTERNAL_DELIVERY_ENABLED=false` и использует только тестовые данные. Оставляйте токены Telegram, реальные данные запуска Mini App и учётные данные внешних систем за пределами тестов и отчётов.
+
+При падении браузерного теста откройте запуск Actions и скачайте артефакт `playwright-report`. Отчёт с трассировками хранится 7 дней. Распакуйте его и откройте `index.html`. Ошибки подготовки окружения, сборки и остальных проверок видны в журнале соответствующего задания.

@@ -1,0 +1,139 @@
+name: PR checks
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Go and PostgreSQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      APP_ENV: test
+      CGO_ENABLED: '1'
+      EXTERNAL_DELIVERY_ENABLED: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Check formatting
+        run: |
+          unformatted=$(gofmt -l .)
+          if [[ -n "$unformatted" ]]; then
+            printf '%s\n' "$unformatted"
+            exit 1
+          fi
+      - name: Verify modules
+        run: |
+          go mod download
+          go mod verify
+      - name: Vet Go code
+        run: go vet ./...
+      - name: Run race and PostgreSQL integration tests
+        run: go test -race -count=1 -v ./...
+      - name: Build quizbot
+        run: go build ./cmd/quizbot
+      - name: Run migrations and check healthz
+        working-directory: .
+        env:
+          POSTGRES_PASSWORD: quizzy-ci-only
+          POSTGRES_PORT: '55432'
+          DATABASE_URL: postgres://quizbot:quizzy-ci-only@127.0.0.1:55432/quizbot?sslmode=disable
+          HTTP_ADDR: 127.0.0.1:8080
+        run: |
+          compose=(docker compose --project-name quizzy-ci --env-file /dev/null -f infra/compose.yaml)
+          cleanup() {
+            if [[ -n "${server_pid:-}" ]]; then
+              kill "$server_pid" 2>/dev/null || true
+              wait "$server_pid" || true
+            fi
+            "${compose[@]}" down --volumes
+          }
+          trap cleanup EXIT
+
+          "${compose[@]}" up -d --wait db
+          ./backend/quizbot migrate
+          ./backend/quizbot serve &
+          server_pid=$!
+          body=$(curl --fail --silent --show-error --retry 10 --retry-connrefused \
+            --retry-delay 1 --max-time 2 "http://${HTTP_ADDR}/healthz")
+          printf 'GET /healthz returned %s\n' "$body"
+          test "$body" = ok
+
+  contracts:
+    name: OpenAPI and JSON examples
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: contracts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: contracts/.node-version
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+      - name: Validate OpenAPI, examples and generated types
+        run: |
+          npm ci --ignore-scripts
+          npm test
+      - name: Check JSON round trips in Go
+        run: |
+          go vet json_test.go
+          go test -race -count=1 -v json_test.go
+
+  web:
+    name: Mini App and Playwright
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: web/package.json
+      - name: Generate API types for the Mini App
+        working-directory: contracts
+        run: |
+          npm ci --ignore-scripts
+          npm run generate
+      - name: Install Mini App dependencies
+        run: npm ci
+      - name: Check TypeScript and run UI tests
+        run: |
+          npm run typecheck
+          npm run test
+      - name: Install Chromium and system dependencies
+        run: npx playwright install --with-deps chromium
+      - name: Build and run Playwright with fixtures
+        id: playwright
+        env:
+          PLAYWRIGHT_HTML_OPEN: never
+        run: npm run e2e -- --reporter=line,html
+      - name: Upload Playwright failure report
+        if: failure() && steps.playwright.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-report
+          path: web/playwright-report/
+          retention-days: 7
