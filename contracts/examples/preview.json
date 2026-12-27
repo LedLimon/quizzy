@@ -1,0 +1,147 @@
+{
+  "teamId": "00000000-0000-4000-8000-000000000001",
+  "teamName": "Север",
+  "previewVersion": "week-north-7",
+  "games": [
+    {
+      "teamId": "00000000-0000-4000-8000-000000000001",
+      "teamName": "Север",
+      "gameId": "00000000-0000-4000-8000-000000000011",
+      "timeZone": "Europe/Moscow",
+      "status": "PUBLISHED",
+      "conditions": {
+        "title": "60 секунд",
+        "organizer": "Клуб",
+        "series": "Классика",
+        "league": "Лига 1",
+        "number": "5",
+        "season": "Зима 2027",
+        "startsAt": "2026-12-22T16:30:00Z",
+        "endsAt": null,
+        "format": "OFFLINE",
+        "venue": "Кафе",
+        "address": "Санкт-Петербург, улица Примерная, 1",
+        "instructions": null,
+        "price": {
+          "unit": "PER_TEAM",
+          "amountKopecks": 210000,
+          "extra": {
+            "kind": "MIN_ORDER",
+            "unit": "PER_PERSON",
+            "amountKopecks": 50000,
+            "description": "Минимальный заказ"
+          },
+          "sourceText": "2 100 ₽ с команды, минимальный заказ 500 ₽ с человека"
+        },
+        "organizerLimit": 8,
+        "organizerUrl": "https://example.org/quiz/5"
+      },
+      "captain": {
+        "memberId": "00000000-0000-4000-8000-000000000021",
+        "displayName": "Дима"
+      },
+      "bookingStatus": "CONFIRMED",
+      "confirmedSeats": 6,
+      "bookingAtRisk": false,
+      "roster": {
+        "mainCount": 6,
+        "capacity": 6,
+        "waitingCount": 1
+      },
+      "rosterVersion": 19,
+      "minToBook": 4,
+      "waitlistEnabled": true,
+      "estimate": {
+        "gamePerPersonKopecks": 35000,
+        "minimumPerPersonKopecks": 85000
+      },
+      "note": null,
+      "myRegistration": {
+        "registrationId": "00000000-0000-4000-8000-000000000031",
+        "status": "MAIN",
+        "position": null
+      },
+      "actions": {
+        "canJoin": false,
+        "canLeave": true,
+        "canManage": true,
+        "canRemind": true,
+        "canCancel": true,
+        "warnBeforeLeave": true
+      },
+      "version": 4,
+      "archivedAt": null,
+      "cancellationReason": null,
+      "result": null,
+      "canEditResult": false
+    },
+    {
+      "teamId": "00000000-0000-4000-8000-000000000001",
+      "teamName": "Север",
+      "gameId": "00000000-0000-4000-8000-000000000016",
+      "timeZone": "Europe/Moscow",
+      "status": "DRAFT",
+      "conditions": {
+        "title": "60 секунд",
+        "organizer": "Клуб",
+        "series": "Классика",
+        "league": "Лига 1",
+        "number": "6",
+        "season": "Зима 2027",
+        "startsAt": "2026-12-29T16:30:00Z",
+        "endsAt": null,
+        "format": "OFFLINE",
+        "venue": "Кафе",
+        "address": "Санкт-Петербург, улица Примерная, 1",
+        "instructions": null,
+        "price": {
+          "unit": "PER_TEAM",
+          "amountKopecks": 210000,
+          "extra": {
+            "kind": "MIN_ORDER",
+            "unit": "PER_PERSON",
+            "amountKopecks": 50000,
+            "description": "Минимальный заказ"
+          },
+          "sourceText": "2 100 ₽ с команды, минимальный заказ 500 ₽ с человека"
+        },
+        "organizerLimit": 8,
+        "organizerUrl": "https://example.org/quiz/6"
+      },
+      "captain": {
+        "memberId": "00000000-0000-4000-8000-000000000021",
+        "displayName": "Дима"
+      },
+      "bookingStatus": "NOT_REQUESTED",
+      "confirmedSeats": null,
+      "bookingAtRisk": false,
+      "roster": {
+        "mainCount": 0,
+        "capacity": 6,
+        "waitingCount": 0
+      },
+      "rosterVersion": 0,
+      "minToBook": 4,
+      "waitlistEnabled": true,
+      "estimate": null,
+      "note": null,
+      "myRegistration": null,
+      "actions": {
+        "canJoin": false,
+        "canLeave": false,
+        "canManage": true,
+        "canRemind": false,
+        "canCancel": false,
+        "warnBeforeLeave": false
+      },
+      "version": 1,
+      "archivedAt": null,
+      "cancellationReason": null,
+      "result": null,
+      "canEditResult": false
+    }
+  ],
+  "pinText": "Север • 22.12 19:30 60 секунд 6/6 +1\n29.12 19:30 60 секунд 0/6",
+  "compact": true,
+  "warnings": []
+}

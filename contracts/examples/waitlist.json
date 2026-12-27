@@ -1,0 +1,17 @@
+{
+  "teamId": "00000000-0000-4000-8000-000000000001",
+  "gameId": "00000000-0000-4000-8000-000000000011",
+  "registration": {
+    "registrationId": "00000000-0000-4000-8000-000000000037",
+    "status": "WAITLIST",
+    "position": 1
+  },
+  "roster": {
+    "mainCount": 6,
+    "capacity": 6,
+    "waitingCount": 1
+  },
+  "bookingStatus": "CONFIRMED",
+  "rosterVersion": 19,
+  "message": "Места закончились. Ты в резерве №1"
+}

@@ -1,0 +1,17 @@
+{
+  "teamId": "00000000-0000-4000-8000-000000000001",
+  "gameId": "00000000-0000-4000-8000-000000000011",
+  "registration": {
+    "registrationId": "00000000-0000-4000-8000-000000000031",
+    "status": "LEFT",
+    "position": null
+  },
+  "roster": {
+    "mainCount": 6,
+    "capacity": 6,
+    "waitingCount": 0
+  },
+  "bookingStatus": "CONFIRMED",
+  "rosterVersion": 20,
+  "message": "Ты выписался. Место перешло первому из резерва"
+}

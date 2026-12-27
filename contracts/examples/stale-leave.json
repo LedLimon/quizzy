@@ -1,0 +1,6 @@
+{
+  "code": "STALE_REGISTRATION",
+  "message": "Запись уже снята. Обнови карточку",
+  "fieldErrors": [],
+  "requestId": "req-42"
+}

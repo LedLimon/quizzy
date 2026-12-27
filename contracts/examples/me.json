@@ -1,0 +1,30 @@
+{
+  "userId": "00000000-0000-4000-8000-000000000003",
+  "name": "Дима",
+  "username": null,
+  "suggestedTeamId": "00000000-0000-4000-8000-000000000001",
+  "teams": [
+    {
+      "teamId": "00000000-0000-4000-8000-000000000001",
+      "teamName": "Север",
+      "timeZone": "Europe/Moscow",
+      "memberId": "00000000-0000-4000-8000-000000000021",
+      "displayName": "Дима",
+      "role": "CAPTAIN",
+      "canManageTeam": true,
+      "canChangeRoles": false,
+      "canDisconnect": false
+    },
+    {
+      "teamId": "00000000-0000-4000-8000-000000000002",
+      "teamName": "Мосты",
+      "timeZone": "Europe/Moscow",
+      "memberId": "00000000-0000-4000-8000-000000000022",
+      "displayName": "Дима",
+      "role": "PLAYER",
+      "canManageTeam": false,
+      "canChangeRoles": false,
+      "canDisconnect": false
+    }
+  ]
+}
