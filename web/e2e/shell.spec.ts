@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
+import { games, mine as myGames, mockApi, mockTelegram } from './telegram';
 
 async function expectTouchTarget(button: Locator) {
   await expect(button).toBeInViewport();
@@ -20,7 +21,20 @@ for (const theme of ['light', 'dark'] as const) {
   test.describe(`${theme} · 320 px`, () => {
     test.use({ colorScheme: theme });
 
-    test('switches tabs locally and shows long names and textual statuses', async ({ page, baseURL }) => {
+    test('switches tabs and shows long names and textual statuses', async ({ page, baseURL }) => {
+      await mockTelegram(page);
+      const personal = structuredClone(myGames);
+      Object.assign(personal.items[1].game.myRegistration, { status: 'WAITLIST', position: 1 });
+      await page.route('**/api/v1/me/games', route => route.fulfill({ json: personal }));
+      const game = structuredClone(games.items[0]);
+      game.conditions.title = 'Межрегиональный чемпионат по интеллектуальным играм';
+      game.teamName = 'Петербургский клуб любителей интеллектуальных игр «Сэ ля вин»';
+      game.roster.mainCount = 3;
+      game.actions.canJoin = true;
+      game.actions.canLeave = false;
+      await page.route('**/api/v1/games?*', route => route.fulfill({
+        json: { items: [{ ...game, myRegistration: null }], nextCursor: null },
+      }));
       const requests: string[] = [];
       page.on('request', (request) => requests.push(request.url()));
       await page.goto('/');
@@ -66,21 +80,22 @@ for (const theme of ['light', 'dark'] as const) {
       await expect(mine).toHaveAttribute('aria-current', 'page');
       await expect(championship).toHaveCount(0);
       expect(await page.getByRole('main').evaluate((main) => main.scrollTop)).toBe(0);
-      const remoteOrApiRequests = requests.filter((url) => {
-        const { origin, pathname } = new URL(url);
-        return origin !== baseURL || pathname.startsWith('/api');
-      });
-      expect(remoteOrApiRequests).toEqual([]);
+      expect(requests.filter(url => new URL(url).origin !== baseURL)).toEqual([]);
     });
 
     test('shows loading, empty and error states with working actions', async ({ page }) => {
-      await page.goto('/?demo=loading');
+      await mockTelegram(page);
+      const lists = /\/api\/v1\/(me\/)?games(\?|$)/;
+      await page.route(lists, () => {});
+      await page.goto('/');
       await expect(page.getByRole('status')).toHaveText('Загружаем игры…');
       await page.getByRole('button', { name: 'Все игры', exact: true }).tap();
       await expect(page.getByRole('heading', { name: 'Все игры', exact: true })).toBeVisible();
       await expect(page.getByRole('status')).toHaveText('Загружаем игры…');
 
-      await page.goto('/?demo=empty');
+      await page.unroute(lists);
+      await page.route(lists, route => route.fulfill({ json: { items: [], nextCursor: null } }));
+      await page.goto('/');
       await expect(page.getByRole('status')).toHaveText('У вас пока нет записей');
       const showAll = page.getByRole('button', { name: 'Посмотреть все игры' });
       await expectTouchTarget(showAll);
@@ -88,25 +103,28 @@ for (const theme of ['light', 'dark'] as const) {
       await expect(page.getByRole('status')).toHaveText('Пока нет доступных игр');
       await expectNoHorizontalScroll(page);
 
-      await page.goto('/?demo=error');
+      await page.unroute(lists);
+      await page.route(lists, route => route.fulfill({ status: 500 }), { times: 1 });
+      await page.goto('/');
       await expect(page.getByRole('alert')).toHaveText('Не удалось загрузить игры');
       const retry = page.getByRole('button', { name: 'Повторить' });
       await expectTouchTarget(retry);
       await retry.tap();
       await expect(page.getByRole('alert')).toHaveCount(0);
-      await expect(page.getByRole('heading', { name: 'Визуальный свояк №49' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: '60 секунд' }).first()).toBeVisible();
       await expectNoHorizontalScroll(page);
     });
   });
 }
 
 test('applies changing theme and safe areas exposed by the Telegram SDK', async ({ page }) => {
+  await mockApi(page);
   await page.emulateMedia({ colorScheme: 'light' });
   await page.route('https://telegram.org/js/telegram-web-app.js?65', (route) => route.fulfill({
     contentType: 'application/javascript',
     body: `
       const root = document.documentElement;
-      window.Telegram = { WebApp: { ready: () => { root.dataset.telegramReady = 'yes'; } } };
+      window.Telegram = { WebApp: { initData: 'sdk-example', ready: () => { root.dataset.telegramReady = 'yes'; } } };
       const set = (name, value) => root.style.setProperty('--tg-' + name, value);
       set('color-scheme', 'dark');
       set('viewport-stable-height', '600px');

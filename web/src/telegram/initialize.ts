@@ -1,21 +1,37 @@
+export interface TelegramApp {
+  initData: string;
+  isActive?: boolean;
+  ready(): void;
+  onEvent?(event: 'activated' | 'deactivated', listener: () => void): void;
+  offEvent?(event: 'activated' | 'deactivated', listener: () => void): void;
+}
+
 declare global {
   interface Window {
-    Telegram?: { WebApp?: { ready(): void } };
+    Telegram?: { WebApp?: TelegramApp };
   }
 }
 
-export function initializeTelegram() {
-  const launchParams = new URLSearchParams(window.location.hash.slice(1));
-  if (!launchParams.has('tgWebAppVersion') && !launchParams.has('tgWebAppData')) {
-    return;
+let loading: Promise<void> | undefined;
+
+export async function initializeTelegram() {
+  if (!window.Telegram?.WebApp) {
+    const launch = new URLSearchParams(window.location.hash.slice(1));
+    if (!launch.has('tgWebAppVersion') && !launch.has('tgWebAppData')) return;
+    loading ??= new Promise<void>((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'https://telegram.org/js/telegram-web-app.js?65';
+      script.onload = () => resolve();
+      script.onerror = () => {
+        loading = undefined;
+        script.remove();
+        reject(new Error('Telegram SDK'));
+      };
+      document.head.append(script);
+    });
+    await loading;
   }
-
-  if (document.getElementById('telegram-web-app')) return;
-
-  // The SDK updates its CSS variables when the host changes theme or insets.
-  const script = document.createElement('script');
-  script.id = 'telegram-web-app';
-  script.src = 'https://telegram.org/js/telegram-web-app.js?65';
-  script.addEventListener('load', () => window.Telegram?.WebApp?.ready(), { once: true });
-  document.head.append(script);
+  const app = window.Telegram?.WebApp;
+  app?.ready();
+  return app;
 }

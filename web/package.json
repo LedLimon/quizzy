@@ -10,6 +10,8 @@
   "packageManager": "npm@11.6.2",
   "scripts": {
     "dev": "vite",
+    "generate": "node generate.mjs",
+    "pretypecheck": "npm run generate",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "build": "vite build",

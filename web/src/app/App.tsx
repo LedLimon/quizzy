@@ -1,134 +1,87 @@
-import { useEffect, useRef, useState } from 'react';
-import { GameCard } from '../shared/GameCard';
-import type { Game } from '../shared/GameCard';
-import { Icon } from '../shared/Icon';
+import { useCallback, useEffect, useState } from 'react';
+import { ApiError } from '../api/client';
 import { StateMessage } from '../shared/StateMessage';
-import { initializeTelegram } from '../telegram/initialize';
 import logo from '../shared/quizzy.svg';
+import { prepareLogin, prepareLogout } from '../telegram/session';
+import type { Session } from '../telegram/session';
+import { Schedule } from './Schedule';
 
-const tabs = [
-  { id: 'mine', label: 'Мои игры', icon: 'calendar' },
-  { id: 'all', label: 'Все игры', icon: 'grid' },
-] as const;
+type Pending =
+  | { status: 'login'; login: ReturnType<typeof prepareLogin> }
+  | { status: 'logout'; revoke: ReturnType<typeof prepareLogout> };
 
-export type Tab = (typeof tabs)[number]['id'];
-export type LoadGames = (tab: Tab, signal: AbortSignal) => Promise<readonly Game[]>;
+type State =
+  | Pending
+  | { status: 'active'; session: Session }
+  | { status: 'notice'; title: string; error?: boolean; retry?: Pending };
 
-type GamesState =
-  | { status: 'loading' }
-  | { status: 'error' }
-  | { status: 'ready'; games: readonly Game[] };
-
-function GameList({ tab, loadGames, showAll }: {
-  tab: Tab;
-  loadGames: LoadGames;
-  showAll: () => void;
-}) {
-  const [state, setState] = useState<GamesState>({ status: 'loading' });
-  const [attempt, setAttempt] = useState(0);
+export function App() {
+  const [state, setState] = useState<State>(() => ({ status: 'login', login: prepareLogin() }));
+  const expire = useCallback(() => {
+    setState({ status: 'notice', error: true, title: 'Сессия истекла. Войдите снова через Telegram.' });
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
 
-    loadGames(tab, signal).then(
-      (games) => {
-        if (!signal.aborted) setState({ status: 'ready', games });
-      },
-      () => {
-        if (!signal.aborted) setState({ status: 'error' });
-      },
-    );
+    async function connect() {
+      if (state.status !== 'login' && state.status !== 'logout') return;
+      try {
+        if (state.status === 'logout') {
+          await state.revoke(signal);
+          if (!signal.aborted) setState({ status: 'notice', title: 'Вы вышли из Quizzy' });
+          return;
+        }
+        const session = await state.login(signal);
+        if (signal.aborted) return;
+        if (!session) {
+          setState({ status: 'notice', title: 'Откройте Quizzy в Telegram из закрепа командного чата.' });
+        } else if (!Number.isFinite(session.expiresAt) || session.expiresAt <= Date.now()) {
+          expire();
+        } else {
+          setState({ status: 'active', session });
+        }
+      } catch (error) {
+        if (signal.aborted) return;
+        if (error instanceof ApiError && (error.status === 401 || error.detail?.code === 'INVALID_CSRF')) {
+          if (state.status === 'logout') expire();
+          else setState({ status: 'notice', error: true, title: 'Не удалось подтвердить вход. Откройте Quizzy заново в Telegram.' });
+          return;
+        }
+        const title = state.status === 'logout' ? 'Не удалось подтвердить выход'
+          : error instanceof ApiError && error.status === 503 ? 'Не удалось проверить членство в чате'
+          : 'Не удалось войти через Telegram';
+        setState({ status: 'notice', error: true, title, retry: state });
+      }
+    }
 
+    void connect();
     return () => controller.abort();
-  }, [tab, loadGames, attempt]);
+  }, [state, expire]);
 
-  if (state.status === 'loading') {
-    return <StateMessage kind="loading" title="Загружаем игры…" />;
-  }
-
-  if (state.status === 'error') {
-    return (
-      <StateMessage
-        kind="error"
-        title="Не удалось загрузить игры"
-        action={{
-          label: 'Повторить',
-          onClick: () => {
-            setState({ status: 'loading' });
-            setAttempt(attempt + 1);
-          },
-        }}
-      />
-    );
-  }
-
-  if (state.games.length === 0) {
-    return tab === 'mine' ? (
-      <StateMessage
-        kind="empty"
-        title="У вас пока нет записей"
-        action={{ label: 'Посмотреть все игры', onClick: showAll }}
-      />
-    ) : (
-      <StateMessage kind="empty" title="Пока нет доступных игр" />
-    );
-  }
-
-  return (
-    <ul className="games" aria-label="Расписание">
-      {state.games.map((game, index) => (
-        <li key={game.id}>
-          <GameCard game={game} featured={index === 0} />
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-export function App({ loadGames }: { loadGames: LoadGames }) {
-  const [activeTab, setActiveTab] = useState<Tab>('mine');
-  const scroll = useRef<HTMLElement>(null);
-  const allTab = useRef<HTMLButtonElement>(null);
-
-  useEffect(initializeTelegram, []);
-
-  function selectTab(tab: Tab) {
-    if (tab !== activeTab && scroll.current) scroll.current.scrollTop = 0;
-    setActiveTab(tab);
-  }
-
-  function showAll() {
-    selectTab('all');
-    allTab.current?.focus();
+  if (state.status === 'active') {
+    const logout = () => setState({ status: 'logout', revoke: prepareLogout(state.session.api) });
+    return <Schedule session={state.session} expire={expire} logout={logout} />;
   }
 
   return (
     <div className="shell">
-      <main className="shell-scroll" ref={scroll}>
+      <main className="shell-scroll">
         <div className="shell-content">
           <header className="shell-header">
             <div className="wordmark"><img src={logo} alt="" width="34" height="34" />Quizzy</div>
-            <h1>{activeTab === 'mine' ? 'Мои игры' : 'Все игры'}</h1>
-            <p>Демонстрационное расписание</p>
           </header>
-          <GameList key={activeTab} tab={activeTab} loadGames={loadGames} showAll={showAll} />
+          {state.status === 'notice' ? (
+            <StateMessage kind={state.error ? 'error' : 'empty'} title={state.title} action={{
+              label: state.retry ? 'Повторить' : 'Войти снова',
+              onClick: () => setState(state.retry ?? { status: 'login', login: prepareLogin() }),
+            }} />
+          ) : (
+            <StateMessage kind="loading" title={state.status === 'login' ? 'Входим через Telegram…' : 'Выходим…'} />
+          )}
         </div>
       </main>
-      <nav className="shell-nav" aria-label="Разделы">
-        {tabs.map(({ id, label, icon }) => (
-          <button
-            key={id}
-            ref={id === 'all' ? allTab : undefined}
-            type="button"
-            aria-current={activeTab === id ? 'page' : undefined}
-            onClick={() => selectTab(id)}
-          >
-            <Icon name={icon} size={23} />
-            {label}
-          </button>
-        ))}
-      </nav>
     </div>
   );
 }
