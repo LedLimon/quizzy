@@ -340,9 +340,7 @@ func (s Service) editGame(ctx context.Context, tx pgx.Tx, a actor, d draft, body
 		return d.managedDetail(ctx, tx, a, now)
 	}
 	slices.Sort(changed)
-	timingChanged := slices.ContainsFunc(changed, func(field string) bool {
-		return field == "startsAt" || field == "endsAt" || field == "bookingDeadlineAt" || field == "reminders"
-	})
+	timingChanged, notice := notificationChanges(changed, before, after)
 	var assignedAt *time.Time
 	if slices.Contains(changed, "captainId") {
 		assignedAt = new(s.Access.Now())
@@ -396,6 +394,20 @@ func (s Service) editGame(ctx context.Context, tx pgx.Tx, a actor, d draft, body
 		}
 		if _, err := enqueuePin(ctx, tx, a, "edit", d.ID+":"+strconv.FormatInt(d.Version, 10)); err != nil {
 			return Detail{}, err
+		}
+		if timingChanged {
+			if err := d.revokeNotifications(ctx, tx, false); err != nil {
+				return Detail{}, err
+			}
+			if err := d.planNotifications(ctx, tx, now); err != nil {
+				return Detail{}, err
+			}
+		}
+		if notice != nil {
+			notice["timingVersion"] = d.TimingVersion
+			if err := d.enqueueEvent(ctx, tx, "GAME_CHANGED", notice); err != nil {
+				return Detail{}, err
+			}
 		}
 	}
 	if err := audit(ctx, tx, a, d, action, changes); err != nil {

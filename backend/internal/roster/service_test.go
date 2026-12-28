@@ -268,13 +268,15 @@ func TestRosterRules(t *testing.T) {
 	})
 
 	t.Run("closed and frozen games", func(t *testing.T) {
-		id := game(t, pool, 1)
-		first := join(t, svc, roster.JoinCommand{Command: command(id, julia)})
 		for _, change := range []string{
 			"status='DRAFT'", "status='PUBLISHED', starts_at=now()",
 			"starts_at=now()+interval '1 day', roster_frozen_at=now(), roster_snapshot='{}'",
-			"status='CANCELLED', archived_at=now()", "status='FINISHED'",
+			"status='CANCELLED', archived_at=now(), roster_frozen_at=now(), roster_snapshot='{}'",
+			"status='FINISHED', archived_at=now(), roster_frozen_at=now(), roster_snapshot='{}'",
 		} {
+			// Archived games cannot be rewritten to set up the next case.
+			id := game(t, pool, 1)
+			first := join(t, svc, roster.JoinCommand{Command: command(id, julia)})
 			exec(t, pool, "UPDATE game SET "+change+" WHERE id=$1", id)
 			_, err := svc.Join(ctx, roster.JoinCommand{Command: command(id, peter)})
 			_, leaveErr := svc.Leave(ctx, roster.LeaveCommand{Command: command(id, julia), RegistrationID: first.Registration.ID})

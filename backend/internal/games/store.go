@@ -56,7 +56,8 @@ func newDraft(ctx context.Context, tx pgx.Tx, a actor, templateKey *string) (dra
 
 const draftColumns = `g.id, g.title, g.starts_at, g.ends_at, g.time_zone, g.city, g.details, g.organizer_limit,
 	g.limit_correction_reason, captain.id, g.note, g.min_to_book, g.capacity, g.waitlist_enabled,
-	g.reminders, g.booking_deadline_at, g.status, g.booking_status, g.version, g.roster_version, g.timing_version`
+	g.reminders, g.booking_deadline_at, g.status, g.booking_status, g.version, g.roster_version, g.timing_version,
+	g.roster_snapshot`
 
 // Do not lock other games when building the schedule. Lock only the member
 // whose assignment is being checked, through publication or edit.
@@ -68,10 +69,12 @@ const lockedCaptain = `LEFT JOIN LATERAL (
 func (d *draft) scanFields() []any {
 	return []any{&d.ID, &d.Title, &d.StartsAt, &d.EndsAt, &d.TimeZone, &d.City, &d.Description, &d.OrganizerLimit,
 		&d.LimitCorrectionReason, &d.CaptainID, &d.Note, &d.MinToBook, &d.Capacity, &d.WaitlistEnabled,
-		&d.Reminders, &d.BookingDeadlineAt, &d.Status, &d.BookingStatus, &d.Version, &d.RosterVersion, &d.TimingVersion}
+		&d.Reminders, &d.BookingDeadlineAt, &d.Status, &d.BookingStatus, &d.Version, &d.RosterVersion, &d.TimingVersion,
+		&d.snapshot}
 }
 
 func (d *draft) normalizeInstants() {
+	d.Frozen = d.snapshot != nil
 	d.StartsAt = d.StartsAt.UTC()
 	d.EndsAt = utc(d.EndsAt)
 	d.BookingDeadlineAt = utc(d.BookingDeadlineAt)
@@ -82,10 +85,10 @@ func readDraft(ctx context.Context, tx pgx.Tx, teamID, gameID string) (draft, er
 		return draft{}, teams.ErrNotFound
 	}
 	d := draft{TeamID: teamID}
-	err := tx.QueryRow(ctx, `SELECT `+draftColumns+`, g.confirmed_seats, g.roster_frozen_at IS NOT NULL,
+	err := tx.QueryRow(ctx, `SELECT `+draftColumns+`, g.confirmed_seats,
 		g.show_price, g.show_address, g.captain_id FROM game g `+lockedCaptain+`
 		WHERE g.team_id = $1 AND g.id = $2`, teamID, gameID).
-		Scan(append(d.scanFields(), &d.ConfirmedSeats, &d.Frozen, &d.ShowPrice, &d.ShowAddress, &d.storedCaptainID)...)
+		Scan(append(d.scanFields(), &d.ConfirmedSeats, &d.ShowPrice, &d.ShowAddress, &d.storedCaptainID)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return draft{}, teams.ErrNotFound
 	}

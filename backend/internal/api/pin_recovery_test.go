@@ -83,7 +83,7 @@ func testPinRecoveryHTTP(t *testing.T, currentRevision bool) {
 	step := func(revision, messageID int64) {
 		t.Helper()
 		calls := 0
-		w := delivery.Worker{Pool: pool, Prepare: func(_ context.Context, job delivery.Job) (delivery.Request, error) {
+		w := delivery.Worker{Pool: pool, Kind: "REFRESH_PIN", Prepare: func(_ context.Context, job delivery.Job) (delivery.Request, error) {
 			var payload struct{ Revision int64 }
 			if json.Unmarshal(job.Payload, &payload) != nil || payload.Revision != revision || job.PinMessageID != messageID {
 				t.Fatalf("unexpected delivery: %s, message=%d", job.Payload, job.PinMessageID)
