@@ -1,0 +1,188 @@
+package telegram
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/LedLimon/quizzy/backend/internal/teams"
+)
+
+type Updates struct {
+	Pool   *pgxpool.Pool
+	Client Client
+	Teams  teams.Connector
+}
+
+type message struct {
+	ID          int64  `json:"message_id"`
+	Chat        chat   `json:"chat"`
+	From        user   `json:"from"`
+	SenderChat  *chat  `json:"sender_chat"`
+	Text        string `json:"text"`
+	MigrateTo   int64  `json:"migrate_to_chat_id"`
+	MigrateFrom int64  `json:"migrate_from_chat_id"`
+}
+
+type memberChange struct {
+	Chat chat   `json:"chat"`
+	Date int64  `json:"date"`
+	New  member `json:"new_chat_member"`
+}
+
+type update struct {
+	ID       *int64   `json:"update_id"`
+	Message  *message `json:"message"`
+	Callback *struct {
+		ID      string  `json:"id"`
+		From    user    `json:"from"`
+		Message message `json:"message"`
+		Data    string  `json:"data"`
+	} `json:"callback_query"`
+	Member *memberChange `json:"chat_member"`
+	Bot    *memberChange `json:"my_chat_member"`
+}
+
+// Persist only the fields needed for dispatch. In particular, never keep the
+// original message text, chat history or the contents of a callback message.
+type event struct {
+	ChatID     int64
+	UserID     int64  `json:",omitempty"`
+	NewChatID  int64  `json:",omitempty"`
+	Date       int64  `json:",omitempty"`
+	Allowed    bool   `json:",omitempty"`
+	CallbackID string `json:",omitempty"`
+	MessageID  int64  `json:",omitempty"`
+	Data       string `json:",omitempty"`
+}
+
+func (c Client) classify(u update) (string, event) {
+	switch {
+	case u.Callback != nil:
+		q := u.Callback
+		if q.ID != "" && !q.From.IsBot && q.From.ID > 0 && len(q.Data) <= 64 && !strings.ContainsRune(q.Data, 0) {
+			return "callback", event{ChatID: q.Message.Chat.ID, UserID: q.From.ID, CallbackID: q.ID, MessageID: q.Message.ID, Data: q.Data}
+		}
+	case u.Message != nil && u.Message.Chat.group():
+		m := u.Message
+		switch {
+		case m.MigrateTo < 0 && m.Chat.Type == "group":
+			return "migrate", event{ChatID: m.Chat.ID, NewChatID: m.MigrateTo}
+		case m.MigrateFrom < 0 && m.Chat.Type == "supergroup":
+			return "migrate", event{ChatID: m.MigrateFrom, NewChatID: m.Chat.ID}
+		case m.From.ID > 0 && !m.From.IsBot && m.SenderChat == nil:
+			cmd := strings.TrimSpace(m.Text)
+			if cmd == "/setup" || (c.Username != "" && strings.EqualFold(cmd, "/setup@"+c.Username)) {
+				return "setup", event{ChatID: m.Chat.ID, UserID: m.From.ID}
+			}
+		}
+	case u.Bot != nil && u.Bot.Chat.group() && u.Bot.Date > 0:
+		b := u.Bot
+		if b.New.User.ID == c.BotID && b.New.User.IsBot {
+			return "bot", event{ChatID: b.Chat.ID, Date: b.Date, Allowed: b.New.canDeliver()}
+		}
+	case u.Member != nil && u.Member.Chat.group() && u.Member.Date > 0:
+		m := u.Member
+		if present, err := m.New.present(); err == nil && !present && m.New.User.ID > 0 && !m.New.User.IsBot {
+			return "depart", event{ChatID: m.Chat.ID, UserID: m.New.User.ID, Date: m.Date}
+		}
+	}
+	return "", event{}
+}
+
+var invalidUpdate = errors.New("invalid update")
+
+func (s Updates) save(ctx context.Context, u update) error {
+	if u.ID == nil || *u.ID < 0 {
+		return invalidUpdate
+	}
+	kind, e := s.Client.classify(u)
+	if kind == "" {
+		return nil
+	}
+	payload, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	_, err = s.Pool.Exec(ctx, `INSERT INTO telegram_inbox(update_id,kind,payload)
+		VALUES ($1,$2,$3) ON CONFLICT (update_id) DO NOTHING`, *u.ID, kind, payload)
+	return err
+}
+
+// When terminating TLS at the proxy, overwrite X-Forwarded-Proto there
+// and restrict direct access to the backend.
+func (s Updates) Webhook(secret string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		values := r.Header.Values("X-Telegram-Bot-Api-Secret-Token")
+		if (r.TLS == nil && r.Header.Get("X-Forwarded-Proto") != "https") || secret == "" || len(values) != 1 ||
+			subtle.ConstantTimeCompare([]byte(values[0]), []byte(secret)) != 1 {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		var u update
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		if err != nil || json.Unmarshal(body, &u) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		err = s.save(r.Context(), u)
+		switch {
+		case errors.Is(err, invalidUpdate):
+			w.WriteHeader(http.StatusBadRequest)
+		case err != nil:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}
+}
+
+// Confirm an update only by the next getUpdates after its insert committed.
+// On restart ask for all unconfirmed updates, including a partially saved batch.
+func (s Updates) Poll(ctx context.Context) {
+	var offset int64
+	for ctx.Err() == nil {
+		var err error
+		offset, err = s.pollOnce(ctx, offset)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			slog.Warn("telegram poll failed")
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(2 * time.Second):
+			}
+		}
+	}
+}
+
+func (s Updates) pollOnce(ctx context.Context, offset int64) (int64, error) {
+	batch, err := s.Client.poll(ctx, offset)
+	if err != nil {
+		return offset, err
+	}
+	// An empty response has already confirmed the previous batch. Do not
+	// keep a high offset indefinitely: Telegram can reset IDs after a week.
+	var next int64
+	for _, u := range batch {
+		if err := s.save(ctx, u); err != nil {
+			return offset, err
+		}
+		next = max(next, *u.ID+1)
+	}
+	return next, nil
+}

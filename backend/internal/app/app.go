@@ -13,7 +13,7 @@ import (
 	"github.com/LedLimon/quizzy/backend/internal/telegram"
 )
 
-func New(db *pgxpool.Pool, botToken string, now func() time.Time) http.Handler {
+func New(db *pgxpool.Pool, botToken string, now func() time.Time) *http.ServeMux {
 	mux := http.NewServeMux()
 	access := teams.Access{Pool: db, Members: telegram.Membership{Token: botToken}, Now: now}
 	api.RegisterAuth(mux, identity.Sessions{Pool: db, Teams: access, BotToken: botToken, Now: now})
