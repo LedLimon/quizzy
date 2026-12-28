@@ -53,18 +53,31 @@ var domainName = regexp.MustCompile(`^([a-zA-Z0-9-]+\.)+[a-zA-Z]+$`)
 // NewClient takes a domain from trusted adapter configuration. Only HTTPS
 // on the default port is supported. Never take the domain from a game form.
 func NewClient(domain string) (*Client, error) {
+	return newClient(domain, &http.Transport{
+		MaxConnsPerHost:        1,
+		MaxIdleConns:           1,
+		IdleConnTimeout:        time.Minute,
+		MaxResponseHeaderBytes: 64 << 10,
+	})
+}
+
+// NewClientWithTransport uses a trusted transport, for example to replay
+// fixtures while keeping the production origin, pacing and cache policy.
+func NewClientWithTransport(domain string, transport http.RoundTripper) (*Client, error) {
+	if transport == nil {
+		return NewClient(domain)
+	}
+	return newClient(domain, transport)
+}
+
+func newClient(domain string, transport http.RoundTripper) (*Client, error) {
 	if !domainName.MatchString(domain) {
 		return nil, ErrSource
 	}
 	return &Client{
 		domain: domain,
 		http: &http.Client{
-			Transport: &http.Transport{
-				MaxConnsPerHost:        1,
-				MaxIdleConns:           1,
-				IdleConnTimeout:        time.Minute,
-				MaxResponseHeaderBytes: 64 << 10,
-			},
+			Transport: transport,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},

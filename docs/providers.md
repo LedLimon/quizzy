@@ -31,7 +31,9 @@
 
 ### Проверка без сети
 
-Сопоставьте четыре карточки из [schedule.html](../backend/src/test/resources/providers/club60/schedule.html) с двумя фрагментами [city.html](../backend/src/test/resources/providers/club60/city.html) по ID регистрации. Из HTML удалены оформление, рекламные тексты, формы и служебные данные. В [expected.json](../backend/src/test/resources/providers/club60/expected.json) записаны URL, время чтения и ожидаемые поля этих четырёх игр. Тестовое окно `[2026-12-24, 2027-01-14)` охватывает смену года.
+`Club60.Fetch` сопоставляет четыре карточки из [schedule.html](../backend/internal/catalog/providers/testdata/club60/schedule.html) с двумя фрагментами [city.html](../backend/internal/catalog/providers/testdata/club60/city.html) по ID регистрации. Образцы #3 перенесены в каталог Go-тестов. В [expected.json](../backend/internal/catalog/providers/testdata/club60/expected.json) записаны URL, время исходного чтения и ожидаемые поля этих четырёх игр. Тестовое окно `[2026-12-24, 2027-01-14)` охватывает смену года.
+
+Из `backend/` запустите `go test -count=1 -v -run 'TestClub60Provider' ./internal/catalog/providers`. Тесты подставляют сохранённые HTML-ответы в HTTP-транспорт и проверяют границы окна, повторное чтение из кеша, перенос, тарифы, пропущенные поля, пустой ответ и изменённую разметку. Перенос и явное сообщение об отсутствии игр смоделированы. Подтверждение на реальном расписании проводится при сборке недели.
 
 | ID | Что проверить |
 |---|---|
