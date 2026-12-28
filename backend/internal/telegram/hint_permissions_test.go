@@ -109,9 +109,11 @@ func TestSetupHintPermissions(t *testing.T) {
 	setup(6, connected, pinMissing, "PENDING")
 	setup(7, -2, pinMissing, "PENDING")
 	rateLimited = false
+	setup(13, -2, pinMissing, "PENDING")
 	revoke(8, connected)
 	revoke(9, -2)
 	check(7, "FAILED")
+	check(13, "FAILED")
 	if _, err := pool.Exec(ctx, "UPDATE telegram_setup_hint SET run_at=now() WHERE update_id=6"); err != nil {
 		t.Fatal(err)
 	}
@@ -129,4 +131,20 @@ func TestSetupHintPermissions(t *testing.T) {
 	if got := strings.Join(sends, ","); got != "-2,-1000000000001,-1000000000001,-2,-3" {
 		t.Fatalf("unexpected hint sends: %s", got)
 	}
+	// A 429 from a pin is also a pause for the setup hints in that chat.
+	rateLimited, duringSend = false, nil
+	if _, err := pool.Exec(ctx, `WITH job AS (
+		INSERT INTO delivery_job(team_id,kind,dedupe_key,attempts)
+		SELECT id,'REFRESH_PIN','pin:limited',1 FROM team WHERE public_key='bridges' RETURNING id
+	)
+	INSERT INTO delivery_attempt(job_id,attempt,chat_id,retry_at)
+	SELECT id,1,-1000000000002,now()+interval '1 minute' FROM job`); err != nil {
+		t.Fatal(err)
+	}
+	setup(14, -1000000000002, pinMissing, "PENDING")
+	if _, err := pool.Exec(ctx, "UPDATE delivery_attempt SET retry_at=now()"); err != nil {
+		t.Fatal(err)
+	}
+	step(true)
+	check(14, "SENT")
 }

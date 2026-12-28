@@ -54,9 +54,10 @@ func (s Updates) sendSetupHint(ctx context.Context) (bool, error) {
 	var send bool
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `
-			SELECT update_id,chat_id,reason FROM telegram_setup_hint
+			SELECT update_id,chat_id,reason FROM telegram_setup_hint h
 			WHERE status='PENDING' AND run_at<=now()
 			  AND NOT EXISTS (SELECT FROM telegram_pending_migration WHERE chat_id IN (old_chat_id,new_chat_id))
+			  AND NOT EXISTS (SELECT FROM telegram_paused_chat p WHERE p.chat_id=h.chat_id)
 			ORDER BY run_at,update_id LIMIT 1 FOR UPDATE SKIP LOCKED`).Scan(&id, &chatID, &reason)
 		if err != nil {
 			return err
@@ -70,6 +71,13 @@ func (s Updates) sendSetupHint(ctx context.Context) (bool, error) {
 		case err != nil:
 			return err
 		default:
+			var paused bool
+			if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM telegram_paused_chat WHERE chat_id=$1)", chatID).Scan(&paused); err != nil {
+				return err
+			}
+			if paused {
+				return pgx.ErrNoRows
+			}
 			err = tx.QueryRow(ctx, `SELECT status='ACTIVE' AND bot_can_send
 				FROM team WHERE chat_id=$1 FOR SHARE`, chatID).Scan(&send)
 			if errors.Is(err, pgx.ErrNoRows) {

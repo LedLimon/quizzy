@@ -125,7 +125,52 @@ func MigrateChat(ctx context.Context, tx pgx.Tx, oldID, newID int64) error {
 	_, err = tx.Exec(ctx, `UPDATE team SET chat_id = $2, migrated_from_chat_id = $1,
 		version = version + 1, updated_at = now()
 		WHERE chat_id IN ($1,$2) AND migrated_from_chat_id IS NULL`, oldID, newID)
-	return err
+	if err != nil {
+		return err
+	}
+	return replayMembership(ctx, tx, oldID, newID)
+}
+
+// Both chat locks are held. Consume early transitions atomically with the
+// binding, and let the normal member cursor discard duplicates and old events.
+func replayMembership(ctx context.Context, tx pgx.Tx, oldID, newID int64) error {
+	var date, update int64
+	var deliver, send bool
+	err := tx.QueryRow(ctx, `
+		WITH early AS (DELETE FROM telegram_unbound_bot WHERE chat_id IN ($1,$2) RETURNING *)
+		SELECT event_time,update_id,can_deliver,can_send FROM early WHERE chat_id=$2`,
+		oldID, newID).Scan(&date, &update, &deliver, &send)
+	if err == nil {
+		err = updateBotPermissions(ctx, tx, newID, date, update, deliver, send)
+	}
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	type transition struct {
+		User, Date, Update int64
+		Joined             bool
+	}
+	rows, err := tx.Query(ctx, `
+		WITH early AS (
+			DELETE FROM telegram_unbound_event WHERE chat_id IN ($1,$2) RETURNING *
+		)
+		SELECT u.telegram_user_id,e.event_time,e.update_id,e.joined
+		FROM early e JOIN app_user u ON u.id=e.user_id
+		JOIN team_member m ON m.user_id=e.user_id JOIN team t ON t.id=m.team_id
+		WHERE t.chat_id=$2 ORDER BY e.event_time,e.update_id`, oldID, newID)
+	if err != nil {
+		return err
+	}
+	events, err := pgx.CollectRows(rows, pgx.RowToStructByPos[transition])
+	if err != nil {
+		return err
+	}
+	for _, event := range events {
+		if err := MembershipChange(ctx, tx, newID, event.User, event.Date, event.Update, event.Joined); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Only undo the exact artifacts of a first /setup. Never transfer its grant

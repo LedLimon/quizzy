@@ -48,6 +48,39 @@ func (f fixture) promote(t *testing.T) {
 	f.admin.call(t, "PATCH", north+"members/"+northDima, `{"role":"ADMIN","expectedVersion":`+version+`}`, 200, "")
 }
 
+func TestMembershipBeforeMigration(t *testing.T) {
+	f := setup(t)
+	f.promote(t)
+	const dst int64 = -23456
+	at := f.sessions.Now().Unix() + 10
+	for i, joined := range []bool{false, true} {
+		f.apply(t, func(ctx context.Context, tx pgx.Tx) error {
+			return teams.MembershipChange(ctx, tx, dst, testutil.DimaTelegram, at, int64(21+i), joined)
+		})
+	}
+	f.apply(t, func(ctx context.Context, tx pgx.Tx) error {
+		return teams.BotPermissions(ctx, tx, dst, at, 23, false, false)
+	})
+	f.apply(t, func(ctx context.Context, tx pgx.Tx) error {
+		return teams.BotPermissions(ctx, tx, dst, at-1, 20, true, true)
+	})
+	f.apply(t, func(ctx context.Context, tx pgx.Tx) error {
+		return teams.MigrateChat(ctx, tx, northChat, dst)
+	})
+	if got := f.scalar(t, "SELECT role FROM team_member WHERE id=$1", northDima); got != "PLAYER" {
+		t.Fatalf("pre-migration return preserved %s", got)
+	}
+	if got := f.scalar(t, "SELECT role||':'||active::text FROM team_member WHERE id=$1", bridgesDima); got != "PLAYER:true" {
+		t.Fatalf("membership in a different team changed: %s", got)
+	}
+	if got := f.scalar(t, "SELECT (bot_can_deliver OR bot_can_send)::text FROM team WHERE id=$1", testutil.North); got != "false" {
+		t.Fatal("bot removed before migration still allowed to send")
+	}
+	if got := f.scalar(t, "SELECT count(*)::text FROM telegram_unbound_event WHERE chat_id=$1", dst); got != "0" {
+		t.Fatalf("retained early events: %s", got)
+	}
+}
+
 func TestRecoveryRechecksCandidate(t *testing.T) {
 	f := setup(t)
 	ctx := t.Context()

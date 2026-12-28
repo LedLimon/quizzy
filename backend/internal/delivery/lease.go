@@ -20,13 +20,11 @@ type lease struct {
 
 // Keep a 429 effective even after its job is superseded. Only pre-upgrade
 // attempts lack a destination, so conservatively pause their original team.
-const chatPaused = `EXISTS (
-	SELECT FROM delivery_attempt a
-	WHERE a.retry_at > now() AND (a.chat_id = t.chat_id OR
-		(a.chat_id IS NULL AND EXISTS (
-			SELECT FROM delivery_job previous WHERE previous.id = a.job_id AND previous.team_id = t.id
-		)))
-)`
+const chatPaused = `(EXISTS (
+	SELECT FROM telegram_pending_migration WHERE t.chat_id IN (old_chat_id, new_chat_id)
+) OR EXISTS (
+	SELECT FROM telegram_paused_chat p WHERE p.chat_id = t.chat_id
+))`
 
 // Only SENDING may have created a new message. A crash during preparation
 // or an edit is safe to retry, even if the process never recorded a result.
@@ -117,8 +115,14 @@ var errSkipped = errors.New("prepared delivery no longer applicable")
 func (w Worker) start(ctx context.Context, l lease, edit bool) error {
 	// Serialize the send boundary with disconnect, migration and rights
 	// changes. Releasing a paused job cannot spin: claim checks the same gates.
+	// Match the inbox migration reservation. Take a fresh snapshot after
+	// the lock, so a migration committed during preparation is visible.
 	var status string
-	err := w.Pool.QueryRow(ctx, `
+	err := pgx.BeginFunc(ctx, w.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", l.ChatID); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `
 		WITH target AS (
 			SELECT id, status, bot_can_deliver, chat_id, schedule_revision
 			FROM team WHERE id = $3 FOR SHARE
@@ -142,6 +146,7 @@ func (w Worker) start(ctx context.Context, l lease, edit bool) error {
 		FROM decision d WHERE j.id = $1 AND j.attempts = $2 AND j.status = 'LEASED'
 		  AND j.lease_until > clock_timestamp()
 		RETURNING j.status`, l.id, l.attempt, l.TeamID, l.ChatID, edit).Scan(&status)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errLeaseLost
 	}

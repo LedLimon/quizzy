@@ -8,6 +8,25 @@ CREATE VIEW telegram_pending_migration AS
            (payload->>'NewChatID')::bigint AS new_chat_id
     FROM telegram_inbox WHERE kind = 'migrate' AND status <> 'DONE';
 
+-- A member update from the new group can arrive before either migration
+-- message. Keep only the last transition of an existing Quizzy user.
+CREATE TABLE telegram_unbound_event (
+    chat_id bigint NOT NULL,
+    user_id uuid NOT NULL REFERENCES app_user(id) ON DELETE CASCADE,
+    event_time bigint NOT NULL,
+    update_id bigint NOT NULL,
+    joined boolean NOT NULL,
+    PRIMARY KEY (chat_id, user_id)
+);
+
+CREATE TABLE telegram_unbound_bot (
+    chat_id bigint PRIMARY KEY,
+    event_time bigint NOT NULL,
+    update_id bigint NOT NULL,
+    can_deliver boolean NOT NULL,
+    can_send boolean NOT NULL
+);
+
 -- Keep disputed aliases separate from confirmed moves. Neither endpoint
 -- may be reused by /setup, even if it has no team yet.
 CREATE TABLE telegram_chat_conflict (
@@ -31,5 +50,7 @@ DROP INDEX telegram_setup_hint_revocable;
 ALTER TABLE telegram_setup_hint DROP COLUMN retry_blocked;
 ALTER TABLE team DROP COLUMN bot_can_send;
 DROP TABLE telegram_chat_conflict;
+DROP TABLE telegram_unbound_bot;
+DROP TABLE telegram_unbound_event;
 DROP VIEW telegram_pending_migration;
 DROP INDEX telegram_inbox_migrations;

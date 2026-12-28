@@ -38,6 +38,37 @@ func (f fixture) pin(t *testing.T) Pin {
 	return pin
 }
 
+func testPendingMigration(t *testing.T, f fixture) {
+	f.revision(t, 11)
+	l, err := (Worker{Pool: f.pool}).claim(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.exec(t, `INSERT INTO telegram_inbox(update_id,kind,payload,status,lease_until)
+		VALUES (990,'migrate',jsonb_build_object('ChatID',$1::bigint,'NewChatID',-707),
+			'PROCESSING',now()+interval '1 minute')`, l.ChatID)
+	w := Worker{Pool: f.pool}
+	if err := w.start(t.Context(), l, false); !errors.Is(err, errSkipped) {
+		t.Fatalf("migration should stop the prepared delivery, got %v", err)
+	}
+	f.check(t, "pin:11", "PENDING", 1)
+	step(t, w, false)
+	f.exec(t, `UPDATE telegram_inbox SET status='DONE',payload=NULL,processed_at=now(),lease_until=NULL
+		WHERE update_id=990`)
+	f.exec(t, "UPDATE team SET chat_id=-707 WHERE id=$1", f.a)
+	f.exec(t, `INSERT INTO telegram_inbox(update_id,kind,status,processed_at) VALUES (991,'setup','DONE',now());
+		INSERT INTO telegram_setup_hint(update_id,chat_id,reason,run_at)
+		VALUES (991,-707,'BOT_RIGHTS',now()+interval '1 minute')`)
+	step(t, w, false)
+	f.exec(t, "UPDATE telegram_setup_hint SET run_at=now() WHERE update_id=991")
+	step(t, f.worker(false, func(_ context.Context, job Job) (int64, error) {
+		if job.ChatID != -707 || job.PinMessageID != 0 {
+			t.Fatalf("unexpected destination after move: %+v", job)
+		}
+		return 17, nil
+	}), true)
+}
+
 func testPinChatChange(t *testing.T, f fixture) {
 	f.revision(t, 1)
 	step(t, f.worker(false, func(_ context.Context, job Job) (int64, error) {

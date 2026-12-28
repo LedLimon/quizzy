@@ -69,6 +69,7 @@ func TestJobWorker(t *testing.T) {
 	run("chat changed during send", testPinChatChange)
 	run("review after migration", testPinReviewChat)
 	run("rate limit across revisions", testPinRateLimit)
+	run("pending migration before claim or send", testPendingMigration)
 }
 
 func TestUpgradeUnboundPin(t *testing.T) {

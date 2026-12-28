@@ -54,7 +54,20 @@ func MembershipChange(ctx context.Context, tx pgx.Tx, chatID, userID, date, upda
 		WHERE (t.chat_id = $1 OR t.migrated_from_chat_id = $1) AND u.telegram_user_id = $2
 		FOR UPDATE OF m`, chatID, userID).Scan(&memberID, &previous, &previousID, &previousJoin, &revokedBefore)
 	if errors.Is(err, pgx.ErrNoRows) {
-		_, err = advanceUnbound(ctx, tx, chatID)
+		if _, err = advanceUnbound(ctx, tx, chatID); err != nil {
+			return err
+		}
+		// In the interval before the migration message, a supergroup can
+		// already report a break for a member of its original team.
+		_, err = tx.Exec(ctx, `
+			INSERT INTO telegram_unbound_event AS e(chat_id,user_id,event_time,update_id,joined)
+			SELECT $1,u.id,$3,$4,$5 FROM app_user u WHERE u.telegram_user_id=$2
+				AND EXISTS (SELECT FROM team_member m WHERE m.user_id=u.id)
+				AND NOT EXISTS (SELECT FROM telegram_chat_migration WHERE $1 IN (old_chat_id,new_chat_id))
+			ON CONFLICT (chat_id,user_id) DO UPDATE SET event_time=excluded.event_time,
+				update_id=excluded.update_id, joined=excluded.joined
+			WHERE (e.event_time,e.update_id) < (excluded.event_time,excluded.update_id)`,
+			chatID, userID, date, updateID, joined)
 		return err
 	}
 	if err != nil {

@@ -275,6 +275,26 @@ func BotRights(ctx context.Context, tx pgx.Tx, chatID, date, updateID int64, all
 }
 
 func BotPermissions(ctx context.Context, tx pgx.Tx, chatID, date, updateID int64, canDeliver, canSend bool) error {
+	// A bot event may precede the migration, even when the new chat
+	// temporarily has its own /setup row. Preserve the latest observation.
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", chatID); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `
+		INSERT INTO telegram_unbound_bot AS b(chat_id,event_time,update_id,can_deliver,can_send)
+		SELECT $1,$2,$3,$4,$5 WHERE NOT EXISTS (
+			SELECT FROM telegram_chat_migration WHERE $1 IN (old_chat_id,new_chat_id))
+		ON CONFLICT (chat_id) DO UPDATE SET event_time=excluded.event_time, update_id=excluded.update_id,
+			can_deliver=excluded.can_deliver, can_send=excluded.can_send
+		WHERE (b.event_time,b.update_id) < (excluded.event_time,excluded.update_id)`,
+		chatID, date, updateID, canDeliver, canSend)
+	if err != nil {
+		return err
+	}
+	return updateBotPermissions(ctx, tx, chatID, date, updateID, canDeliver, canSend)
+}
+
+func updateBotPermissions(ctx context.Context, tx pgx.Tx, chatID, date, updateID int64, canDeliver, canSend bool) error {
 	_, err := tx.Exec(ctx, `
 		UPDATE team SET bot_can_deliver = $4, bot_can_send = $5, bot_checked_at = to_timestamp($2),
 			bot_update_id = $3, updated_at = now() WHERE chat_id = $1 AND status = 'ACTIVE' AND
