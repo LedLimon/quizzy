@@ -78,6 +78,7 @@ func readTask(row pgx.Row) (Task, error) {
 		Message                            string
 		RuleID                             string
 		Urgent                             bool
+		SourceChange                       json.RawMessage
 	}
 	err := row.Scan(&t.ID, &t.TeamID, &t.GameID, &t.AssigneeID, &t.Kind, &t.Status, &t.Version, &t.DueAt, &data, &allowed)
 	if err != nil {
@@ -88,6 +89,14 @@ func readTask(row pgx.Row) (Task, error) {
 	}
 	t.Decisions = []string{}
 	switch t.Kind {
+	case "SOURCE_CHANGED", "SOURCE_MISSING", "SOURCE_CANCELLED", "POSSIBLE_DUPLICATE":
+		t.Message, t.Urgent, t.SourceChange = data.Message, data.Urgent, data.SourceChange
+		if t.Status == "OPEN" && t.SourceChange != nil {
+			if t.Kind == "SOURCE_CHANGED" {
+				t.Decisions = append(t.Decisions, "ACCEPT_SOURCE")
+			}
+			t.Decisions = append(t.Decisions, "REJECT_SOURCE")
+		}
 	case "CHECK_BOOKING", "BOOKING_DEADLINE":
 		t.Message = delivery.BookingWarning(data.RuleID, data.MainCount, data.Minimum)
 		t.Urgent = t.Kind == "BOOKING_DEADLINE"
@@ -122,7 +131,7 @@ func Resolve(ctx context.Context, tx pgx.Tx, a Actor, t Task, r Resolution) (Tas
 		return Task{}, ErrDecision
 	}
 	t.Status = "DONE"
-	if r.Decision == "DISMISS" {
+	if r.Decision == "DISMISS" || r.Decision == "REJECT_SOURCE" {
 		t.Status = "DISMISSED"
 	}
 	err := tx.QueryRow(ctx, `

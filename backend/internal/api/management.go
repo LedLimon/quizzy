@@ -11,13 +11,18 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/LedLimon/quizzy/backend/internal/games"
 	"github.com/LedLimon/quizzy/backend/internal/identity"
 	"github.com/LedLimon/quizzy/backend/internal/roster"
 	"github.com/LedLimon/quizzy/backend/internal/teams"
 )
 
 func RegisterManagement(mux *http.ServeMux, sessions identity.Sessions) {
-	registerBooking(mux, sessions)
+	RegisterTeamManagement(mux, sessions, games.Service{Pool: sessions.Pool, Access: sessions.Teams})
+}
+
+func RegisterTeamManagement(mux *http.ServeMux, sessions identity.Sessions, service games.Service) {
+	registerBooking(mux, sessions, service)
 	const team = "/api/v1/teams/{teamId}"
 	registerManagedRoster(mux, sessions, team+"/games/{gameId}/registrations")
 	handle := func(pattern string, run func(*http.Request, teams.Manager, teams.Command) (any, error)) {

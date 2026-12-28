@@ -146,6 +146,7 @@ func parseBatch(body []byte, publish bool) (draftBatch, error) {
 
 type scheduledGame struct {
 	draft
+	catalogVersion int64
 	confirmedSeats *int
 	creatorSeat    *roster.CreatorSeat
 }
@@ -203,6 +204,28 @@ func (s Service) prepareSchedule(ctx context.Context, tx pgx.Tx, a actor, batch 
 		return Preview{}, err
 	}
 	format := cmp.Or(s.PinFormat, telegram.PinRich)
+	var warnings []string
+	for i := range games {
+		g := &games[i]
+		if g.Status != "DRAFT" || g.CatalogEventID == nil {
+			continue
+		}
+		// Freeze the revision through publication. An edit between preview
+		// and confirmation invalidates the digest even for a saved draft.
+		var changed bool
+		var status string
+		err := tx.QueryRow(ctx, `SELECT c.version,c.version<>b.accepted_version,c.status FROM catalog_event c
+			JOIN game_source_snapshot b ON b.game_id=$2 WHERE c.id=$1 FOR SHARE OF c`,
+			*g.CatalogEventID, g.ID).Scan(&g.catalogVersion, &changed, &status)
+		if err != nil {
+			return Preview{}, err
+		}
+		if status == "CANCELLED" {
+			warnings = append(warnings, fmt.Sprintf("В афише указана отмена игры «%s». Проверь её у организатора.", g.Title))
+		} else if changed {
+			warnings = append(warnings, fmt.Sprintf("Афиша игры «%s» изменилась. Проверь условия перед публикацией.", g.Title))
+		}
+	}
 	version, err := scheduleVersion(a, start, format, games)
 	if err != nil {
 		return Preview{}, err
@@ -277,7 +300,9 @@ func (s Service) prepareSchedule(ctx context.Context, tx pgx.Tx, a actor, batch 
 	// is returned, and the URL is never put into the delivery job.
 	link := cmp.Or(s.MiniAppURL, "https://t.me/quizzy_bot/quiz") + "?startapp=" + a.publicKey
 	schedule := telegram.PinSchedule{PeriodStart: start, MyGamesURL: link}
-	return renderSchedule(a, games, lineups, schedule, now, format, version)
+	preview, err := renderSchedule(a, games, lineups, schedule, now, format, version)
+	preview.Warnings = append(preview.Warnings, warnings...)
+	return preview, err
 }
 
 // The rows are read in UUID order. Only conditions go into this version.
@@ -290,7 +315,7 @@ func scheduleVersion(a actor, start time.Time, format telegram.PinFormat, games 
 	}
 	for _, g := range games {
 		if err := encode.Encode([]any{g.ID, g.Status, g.Version, g.TimeZone, g.draftFields,
-			g.BookingStatus, g.confirmedSeats, g.JoinCreatorID, g.Captain != nil}); err != nil {
+			g.BookingStatus, g.confirmedSeats, g.JoinCreatorID, g.Captain != nil, g.catalogVersion}); err != nil {
 			return "", err
 		}
 	}

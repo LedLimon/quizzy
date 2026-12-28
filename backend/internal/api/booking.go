@@ -9,9 +9,8 @@ import (
 	"github.com/LedLimon/quizzy/backend/internal/identity"
 )
 
-func registerBooking(mux *http.ServeMux, sessions identity.Sessions) {
+func registerBooking(mux *http.ServeMux, sessions identity.Sessions, service games.Service) {
 	const team = "/api/v1/teams/{teamId}"
-	service := games.Service{Pool: sessions.Pool, Access: sessions.Teams}
 	mux.HandleFunc("GET "+team+"/tasks", WithSession(sessions, func(w http.ResponseWriter, r *http.Request, actor identity.Actor) {
 		items, err := service.ListTasks(r.Context(), r.PathValue("teamId"), actor)
 		if err != nil {

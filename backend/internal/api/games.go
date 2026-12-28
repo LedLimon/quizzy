@@ -21,6 +21,8 @@ func RegisterGames(mux *http.ServeMux, sessions identity.Sessions, service games
 	const collection = team + "/games"
 	const item = collection + "/{gameId}"
 
+	mux.HandleFunc("GET "+team+"/catalog", catalogHandler(sessions, service))
+
 	mux.HandleFunc("POST "+team+"/schedule/preview", scheduleHandler(sessions, service.Preview))
 	mux.HandleFunc("POST "+team+"/schedule/publish", scheduleHandler(sessions, service.Publish))
 	mux.HandleFunc("PUT "+item+"/result", bookingHandler(sessions, "gameId", service.SaveResult))

@@ -67,7 +67,9 @@ func (s Syncer) RunDue(ctx context.Context, feed Feed) error {
 			return r.apply(ctx, tx, batch, s.Now())
 		})
 		if err == nil {
-			return nil
+			return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+				return RefreshReviews(ctx, tx, nil, r.City.Name, s.Now())
+			})
 		}
 	}
 
