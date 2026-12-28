@@ -1,0 +1,66 @@
+.settings-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 136px), 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+.settings-actions > button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 0;
+  padding-inline: 6px;
+  font-size: .9rem;
+}
+.team-settings .settings-context { color: var(--muted); font-size: .9rem; margin-top: -6px; }
+.team-settings .settings-links { gap: 0; padding-block: 4px; }
+.settings-links button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: .95rem;
+  font-weight: 600;
+  min-height: 52px;
+  text-align: left;
+  padding: 6px 0;
+}
+.settings-links button + button { border-top: 1px solid var(--line); border-radius: 0; }
+.settings-links svg, .settings-links button::after { color: var(--brand); }
+.settings-links button::after {
+  content: '';
+  margin: 0 4px 0 auto;
+  width: 7px;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 2px 2px 0 0;
+  transform: rotate(45deg);
+  flex: none;
+}
+.team-settings .settings-checks { gap: 4px; }
+.team-settings .cap-top {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding-top: var(--safe-top);
+  margin-top: calc(-1 * var(--safe-top));
+  background: var(--base);
+}
+dialog.team-settings { scroll-padding-top: calc(60px + var(--safe-top)); }
+.team-settings .cap-pair { align-items: end; }
+.team-settings textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 48px;
+  background: var(--base);
+  border: 1px solid var(--line);
+  padding: 8px;
+  border-radius: 11px;
+  color: var(--ink);
+  line-height: 1.35;
+  font-family: inherit;
+  font-size: 1rem;
+}
+.team-settings textarea:focus-visible { outline: 2px solid var(--brand); }
+.team-settings [role=alert] { display: grid; gap: 10px; }
+.team-settings .cap-delivery { gap: 10px; }

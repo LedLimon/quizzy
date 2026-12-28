@@ -1,0 +1,428 @@
+import { expect, test } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import type { Schema } from '../src/api/client';
+import { csrfToken, me, mockTelegram } from './telegram';
+import detail from '../../contracts/examples/game.json' with { type: 'json' };
+
+const [north, south] = me.teams;
+const defaults: Schema['Defaults'] = {
+  minToBook: 4, capacity: 8, deadlineMinutesBeforeStart: 90, waitlistEnabled: true,
+  showAddress: true, showPrice: false, reminders: { localTime: '12:00', dayBefore: false, twoHoursBefore: true },
+};
+function settings(city: string): Schema['Settings'] {
+  return {
+    city, timeZone: 'Europe/Moscow', providers: [], favoriteOrganizers: [], favoriteLeagues: [],
+    defaults, version: 3, pin: { canPin: true, status: 'FAILED', scheduleRevision: 7,
+      renderedRevision: 6, lastSuccessAt: '2026-12-21T11:25:00Z' },
+  };
+}
+
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
+const dialog = (page: Page) => page.getByRole('dialog');
+async function fits(page: Page) {
+  expect(await dialog(page).evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+}
+
+async function start(page: Page) {
+  await page.clock.setFixedTime(new Date('2026-12-22T06:00:00Z'));
+  await mockTelegram(page);
+  const admin = { ...south, role: 'ADMIN', canChangeRoles: true, canDisconnect: true, canManageTeam: true };
+  const profile = { ...me, teams: [north, admin] };
+  const configs = new Map([[north.teamId, settings('Москва')], [south.teamId, settings('Казань')]]);
+  const writes: { team: string; path: string; method: string; body: unknown; key: string }[] = [];
+  await page.route('**/api/v1/me', route => route.fulfill({ json: profile }));
+  await page.route('**/api/v1/teams/**', route => {
+    const req = route.request();
+    const [, team, path] = new URL(req.url()).pathname.match(/teams\/([^/]+)\/(.+)/)!;
+    const config = configs.get(team)!;
+    if (req.method() !== 'GET') {
+      expect(req.headers()['x-csrf-token']).toBe(csrfToken);
+      const key = req.headers()['idempotency-key'];
+      expect(key).toBeTruthy();
+      const body = req.postDataJSON();
+      writes.push({ team, path, method: req.method(), body, key });
+      if (path === 'settings') {
+        const { expectedVersion, disconnect, ...update } = body;
+        if (disconnect) profile.teams = [north];
+        Object.assign(config, update, { version: expectedVersion + 1 });
+        return route.fulfill({ json: config });
+      }
+      if (path === 'pin/repair') {
+        config.pin.status = 'PENDING';
+        return route.fulfill({ status: 202, json: config.pin });
+      }
+      if (path.startsWith('templates/')) {
+        const { expectedVersion, ...template } = body;
+        return route.fulfill({ json: { ...template, key: decodeURIComponent(path.slice(10)), version: expectedVersion + 1 } });
+      }
+      if (path.startsWith('members/')) return route.fulfill({ json: {
+        memberId: path.slice(8), displayName: 'Юля', role: body.role, version: body.expectedVersion + 1,
+      } });
+      if (path.startsWith('games/')) return route.fulfill({ json: detail });
+    }
+    if (path === 'settings') return route.fulfill({ json: config });
+    if (path === 'templates') return route.fulfill({ json: { items: [] } });
+    if (path === 'members') {
+      const current = profile.teams.find(t => t.teamId === team)!;
+      return route.fulfill({ json: { items: [
+        { memberId: current.memberId, displayName: 'Дима', role: current.role, version: 1 },
+        { memberId: detail.lineup.main[1].memberId, displayName: 'Юля', role: 'PLAYER', version: 4 },
+      ] } });
+    }
+    if (path === 'manage/games') return route.fulfill({ json: { items: [detail.game] } });
+    return route.abort();
+  });
+  await page.goto('/');
+  await button(page, 'Все игры').tap();
+  return { writes, configs, profile };
+}
+
+test('через «Все игры» настройки и права изолированы по командам', async ({ page }) => {
+  const { writes } = await start(page);
+  await button(page, 'Настройки').tap();
+  await expect(dialog(page)).toContainText('Север');
+  await expect(dialog(page)).toContainText('Капитан');
+  await fits(page);
+  await expect(button(page, 'Отключить чат')).toHaveCount(0);
+  await button(page, 'Команда и игры').tap();
+  await fits(page);
+  await page.getByLabel('Часовой пояс').fill('Asia/Omsk');
+  await page.getByLabel('Избранные лиги').fill('Лига 1\nКубок');
+  await page.getByLabel('Минимум для брони').fill('9');
+  await button(page, 'Сохранить настройки').tap();
+  await expect(dialog(page).getByRole('alert')).toContainText('Лимит');
+  expect(writes).toHaveLength(0);
+  await page.getByLabel('Минимум для брони').fill('5');
+  await page.getByLabel('Показывать цену').check();
+  await page.getByLabel('В день игры').uncheck();
+  await page.getByLabel('Срок заявки').fill('');
+  await button(page, 'Сохранить настройки').tap();
+  await expect(dialog(page)).toContainText('Настройки сохранены');
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toMatchObject({ team: north.teamId, method: 'PATCH', path: 'settings', body: {
+    expectedVersion: 3, timeZone: 'Asia/Omsk', favoriteLeagues: ['Лига 1', 'Кубок'],
+    defaults: { ...defaults, showPrice: true, minToBook: 5, deadlineMinutesBeforeStart: null,
+      reminders: { ...defaults.reminders, localTime: null } },
+  } });
+  await button(page, '‹ Все игры').tap();
+  await page.getByLabel('Команда', { exact: true }).selectOption(south.teamId);
+  await button(page, 'Настройки').tap();
+  await expect(dialog(page)).toContainText('Мосты');
+  await expect(button(page, 'Отключить чат')).toBeVisible();
+  await button(page, 'Команда и игры').tap();
+  await expect(page.getByLabel('Город')).toHaveValue('Казань');
+  await expect(page.getByLabel('Часовой пояс')).toHaveValue('Europe/Moscow');
+  await page.getByLabel('Город').fill('Тула');
+  await button(page, 'Сохранить настройки').tap();
+  await expect(dialog(page)).toContainText('Настройки сохранены');
+  expect(writes[1]).toMatchObject({ team: south.teamId, body: { expectedVersion: 3, city: 'Тула', defaults } });
+});
+
+for (const { scenario, stale, restored } of [
+  { scenario: 'недоступен', stale: false, restored: false },
+  { scenario: 'устарел', stale: true, restored: false },
+  { scenario: 'обновился после ошибки', stale: false, restored: true },
+  { scenario: 'обновился после старого ответа', stale: true, restored: true },
+]) {
+  test('пояс новой игры, если профиль ' + scenario, async ({ page }) => {
+    await page.clock.install();
+    const { profile, configs } = await start(page);
+    await button(page, 'Настройки').tap();
+    await button(page, 'Команда и игры').tap();
+    await page.getByLabel('Часовой пояс').fill('Asia/Omsk');
+    await page.route('**/api/v1/me', route => stale
+      ? route.fulfill({ json: { ...profile, teams: [{ ...north, teamName: 'Новый Север' }] } })
+      : route.fulfill({ status: 500, json: { code: 'INTERNAL_ERROR' } }), { times: 1 });
+    await button(page, 'Сохранить настройки').tap();
+    await expect(dialog(page)).toContainText('Настройки сохранены');
+    await button(page, '‹ Все игры').tap();
+    if (stale) await expect(page.getByLabel('Команда', { exact: true })).toContainText('Новый Север');
+    else await expect(page.getByRole('alert')).toContainText('Не удалось обновить профиль');
+
+    const config = configs.get(north.teamId)!;
+    if (restored) {
+      // Another captain has restored the old zone before the next profile poll.
+      config.timeZone = north.timeZone;
+      config.version++;
+      profile.teams = [{ ...north, teamName: 'Север после опроса' }];
+      await page.clock.runFor(15000);
+      await expect(page.getByLabel('Команда', { exact: true })).toContainText('Север после опроса');
+    }
+
+    const path = '**/api/v1/teams/' + north.teamId;
+    await page.route(path + '/games', route => route.fulfill({ status: 201, json: { ...detail, game: {
+      ...detail.game, status: 'DRAFT', timeZone: config.timeZone,
+      conditions: { ...detail.game.conditions, startsAt: route.request().postDataJSON().fields.startsAt },
+    } } }));
+    const range = page.waitForRequest(path + '/manage/games?*');
+    await button(page, 'Управление').tap();
+    await button(page, '＋ Создать вручную').tap();
+    await page.getByLabel('Название', { exact: true }).fill('Вечерний квиз');
+    await page.getByLabel('Начало', { exact: true }).fill('2026-12-24T20:00');
+    await page.getByLabel('Площадка', { exact: true }).fill('Клуб');
+    await page.getByLabel('Адрес', { exact: true }).fill('ул. Мира, 1');
+    const draft = page.waitForRequest(path + '/games');
+    await button(page, 'Сохранить черновик').tap();
+    await expect(dialog(page)).toContainText('Черновик сохранён');
+    expect((await draft).postDataJSON().fields.startsAt)
+      .toBe(restored ? '2026-12-24T17:00:00.000Z' : '2026-12-24T14:00:00.000Z');
+    expect(new URL((await range).url()).searchParams.get('from'))
+      .toBe(restored ? '2026-12-21T21:00:00.000Z' : '2026-12-21T18:00:00.000Z');
+  });
+}
+
+test('несохранённая роль сбрасывается, когда администратор остаётся один', async ({ page }) => {
+  const { writes } = await start(page);
+  await page.getByLabel('Команда', { exact: true }).selectOption(south.teamId);
+  await button(page, 'Настройки').tap();
+  await button(page, 'Участники и роли').tap();
+  const self = page.getByLabel('Роль · Дима');
+  const other = page.getByLabel('Роль · Юля');
+  await other.selectOption('ADMIN');
+  await button(page, 'Изменить роль · Юля').tap();
+  await self.selectOption('PLAYER');
+  await other.selectOption('CAPTAIN');
+  await button(page, 'Изменить роль · Юля').tap();
+  await expect(self).toBeDisabled();
+  await expect(self).toHaveValue('ADMIN');
+  await other.selectOption('ADMIN');
+  await button(page, 'Изменить роль · Юля').tap();
+  await expect(self).toBeEnabled();
+  await expect(self).toHaveValue('ADMIN');
+  await expect(button(page, 'Изменить роль · Дима')).toHaveCount(0);
+  expect(writes.map(w => w.path)).toEqual(Array(3).fill('members/' + detail.lineup.main[1].memberId));
+});
+
+test('одновременные игры различимы до и после частичного изменения', async ({ page }) => {
+  await start(page);
+  const first = detail.game;
+  const second = { ...first, gameId: first.gameId.slice(0, -1) + '2',
+    conditions: { ...first.conditions, venue: 'Бар', number: '6' } };
+  const path = '**/api/v1/teams/' + north.teamId;
+  await page.route(path + '/manage/games?*', route => route.fulfill({ json: { items: [first, second] } }));
+  await page.route(path + '/games/' + second.gameId, route => route.fulfill({
+    status: 409, json: { code: 'VERSION_CONFLICT' },
+  }));
+  await button(page, 'Настройки').tap();
+  await button(page, 'Опубликованные игры').tap();
+  await page.getByLabel('Скрыть цену').check();
+  const labels = [/22 дек.*2026.*60 секунд.*№5.*Кафе/, /22 дек.*2026.*60 секунд.*№6.*Бар/];
+  for (const name of labels) await page.getByRole('checkbox', { name }).check();
+  await button(page, 'Проверить даты').tap();
+  for (const name of labels) await expect(dialog(page).getByText(name)).toBeVisible();
+  await fits(page);
+  await button(page, 'Обновить 2 игры').tap();
+  await expect(dialog(page).getByRole('alert')).toContainText('Данные изменились');
+  const report = dialog(page).getByText(/^Уже обновлены/);
+  await expect(report).toContainText(labels[0]);
+  await expect(report).not.toContainText('Бар');
+  await fits(page);
+});
+
+test('роль, последний администратор и отдельное подтверждение отключения', async ({ page }) => {
+  const { writes } = await start(page);
+  await page.getByLabel('Команда', { exact: true }).selectOption(south.teamId);
+  await button(page, 'Настройки').tap();
+  await button(page, 'Участники и роли').tap();
+  await expect(dialog(page)).toContainText('Мои игры');
+  await expect(page.getByLabel('Роль · Дима')).toBeDisabled();
+  await page.getByLabel('Роль · Юля').selectOption('ADMIN');
+  await button(page, 'Изменить роль · Юля').tap();
+  await expect(page.getByLabel('Роль · Дима')).toBeEnabled();
+  expect(writes[0]).toMatchObject({ team: south.teamId, method: 'PATCH',
+    path: 'members/' + detail.lineup.main[1].memberId, body: { expectedVersion: 4, role: 'ADMIN' } });
+  await button(page, '‹ Настройки').tap();
+  await button(page, 'Отключить чат').tap();
+  await expect(dialog(page)).toContainText('Отключить «Мосты»?');
+  await button(page, 'Оставить подключённым').tap();
+  await button(page, 'Отключить чат').tap();
+  expect(writes).toHaveLength(1);
+  await button(page, 'Подтвердить отключение').tap();
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(page.getByLabel('Команда', { exact: true }).locator('option')).toHaveCount(2);
+  expect(writes[1].team).toBe(south.teamId);
+  expect(writes[1].body).toEqual({ expectedVersion: 3, disconnect: true });
+});
+
+test('капитан видит роли без редактора, при 403 скрываются данные команды', async ({ page }) => {
+  await start(page);
+  await button(page, 'Настройки').tap();
+  await button(page, 'Участники и роли').tap();
+  await expect(dialog(page)).toContainText('Юля');
+  await expect(dialog(page).getByRole('combobox')).toHaveCount(0);
+  await button(page, '‹ Настройки').tap();
+  await button(page, 'Команда и игры').tap();
+  await page.getByLabel('Город').fill('Омск');
+  await page.route('**/settings', route => route.fulfill({ status: 403, json: { code: 'FORBIDDEN' } }));
+  await button(page, 'Сохранить настройки').tap();
+  await expect(page.getByRole('alert')).toContainText('Нет доступа');
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(button(page, 'Настройки')).toHaveCount(0);
+});
+
+test('после ошибки в опубликованной игре список обновляется, повтор требует нового выбора', async ({ page }) => {
+  await start(page);
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await button(page, 'Настройки').tap();
+  await button(page, 'Опубликованные игры').tap();
+  await page.getByLabel(/Минимум для брони/).check();
+  await page.getByLabel(/60 секунд/).check();
+  await button(page, 'Проверить даты').tap();
+  await expect(dialog(page).getByText('Затронутые даты')).toBeInViewport();
+  await fits(page);
+  await page.route('**/games/' + detail.game.gameId, route => route.fulfill({
+    status: 422, json: { code: 'VALIDATION_ERROR', message: 'Минимум превышает число подтверждённых мест' },
+  }), { times: 1 });
+  await button(page, 'Обновить 1 игру').tap();
+  await expect(dialog(page).getByRole('alert')).toContainText('Минимум превышает');
+  await expect(button(page, 'Проверить даты')).toBeDisabled();
+  await page.getByLabel(/Скрыть цену/).check();
+  await page.getByLabel(/60 секунд/).check();
+  await button(page, 'Проверить даты').tap();
+  await button(page, 'Обновить 1 игру').tap();
+  await expect(dialog(page)).toContainText('Обновлено игр — 1');
+});
+
+test('409 загружает новую версию без автоматической перезаписи', async ({ page }) => {
+  const { writes, configs } = await start(page);
+  await button(page, 'Настройки').tap();
+  await button(page, 'Команда и игры').tap();
+  await page.getByLabel('Город').fill('Омск');
+  await page.route('**/settings', route => {
+    Object.assign(configs.get(north.teamId)!, { city: 'Коломна', version: 8 });
+    return route.fulfill({ status: 409, json: { code: 'VERSION_CONFLICT' } });
+  }, { times: 1 });
+  await button(page, 'Сохранить настройки').tap();
+  await expect(dialog(page).getByRole('alert')).toContainText('Данные изменились');
+  await expect(page.getByLabel('Город')).toHaveValue('Коломна');
+  expect(writes).toHaveLength(0);
+  await page.getByLabel('Город').fill('Томск');
+  await button(page, 'Сохранить настройки').tap();
+  await expect(dialog(page)).toContainText('Настройки сохранены');
+  expect(writes[0].body).toMatchObject({ expectedVersion: 8 });
+});
+
+test('права и время синхронизации, явное восстановление без тела и проверка доставки', async ({ page }) => {
+  const { configs, writes } = await start(page);
+  const pin = configs.get(north.teamId)!.pin;
+  pin.canPin = false;
+  await button(page, 'Настройки').tap();
+  await expect(dialog(page)).toContainText('Боту нужны права');
+  await expect(dialog(page)).toContainText('14:25');
+  await expect(button(page, 'Восстановить закреп')).toHaveCount(0);
+  pin.canPin = true;
+  await button(page, 'Проверить доставку').tap();
+  await expect(dialog(page)).toContainText('У бота есть права');
+  expect(writes).toHaveLength(0);
+  await button(page, 'Восстановить закреп').tap();
+  await expect(dialog(page)).toContainText('обновляем закреп');
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toMatchObject({ method: 'POST', path: 'pin/repair', body: null, team: north.teamId });
+  pin.status = 'DELIVERED';
+  pin.renderedRevision = pin.scheduleRevision;
+  await button(page, 'Проверить доставку').tap();
+  await expect(dialog(page)).toContainText('Закреп в чате');
+});
+
+test('новый шаблон и правка существующего используют собственную версию и полный набор полей', async ({ page }) => {
+  const { writes } = await start(page);
+  await button(page, 'Настройки').tap();
+  await button(page, 'Шаблоны').tap();
+  await page.getByLabel('Организатор', { exact: true }).fill('Клуб');
+  await page.getByLabel('Серия', { exact: true }).fill('Лето');
+  await page.getByLabel('Добавить в избранное').check();
+  await page.getByLabel('Лимит мест').fill('7');
+  await button(page, 'Сохранить шаблон').tap();
+  await expect(dialog(page)).toContainText('Шаблон «Лето» сохранён');
+  const template = { organizer: 'Клуб', series: 'Лето', favorite: true, league: null,
+    captainId: null, defaults: { ...defaults, capacity: 7 } };
+  expect(writes[0].method).toBe('PUT');
+  expect(writes[0].body).toEqual({ ...template, expectedVersion: 0 });
+  await page.route('**/templates', route => route.fulfill({ json: { items: [
+    { ...template, key: 'club/1', version: 6 },
+  ] } }));
+  await button(page, 'Шаблоны').tap();
+  await page.getByLabel('Шаблон серии').selectOption('club/1');
+  await expect(page.getByLabel('Лимит мест')).toHaveValue('7');
+  await page.getByLabel('Капитан игры').selectOption(north.memberId);
+  await button(page, 'Сохранить шаблон').tap();
+  await expect(dialog(page)).toContainText('Шаблон «Лето» сохранён');
+  expect(writes[1].path).toBe('templates/club%2F1');
+  expect(writes[1].body).toEqual({ ...template, captainId: north.memberId, expectedVersion: 6 });
+});
+
+test('выбранные поля и даты подтверждаются отдельно, конфликт останавливает серию', async ({ page }) => {
+  const { writes } = await start(page);
+  const first = detail.game;
+  const second = { ...first, gameId: first.gameId.slice(0, -1) + '2', version: 11,
+    conditions: { ...first.conditions, title: 'Кубок', startsAt: '2026-12-24T17:00:00Z' } };
+  const path = '/api/v1/teams/' + north.teamId;
+  await page.route('**' + path + '/manage/games?*', route => route.fulfill({ json: { items: [
+    first, second, { ...first, teamId: south.teamId, conditions: { ...first.conditions, title: 'Чужая' } },
+  ] } }));
+  let attempts = 0;
+  await page.route('**' + path + '/games/' + second.gameId, route => {
+    attempts++;
+    expect(route.request().postDataJSON()).toEqual({
+      confirmedStartsAt: second.conditions.startsAt, expectedVersion: 11,
+      fields: { showPrice: false, bookingDeadlineAt: '2026-12-24T15:30:00.000Z' },
+    });
+    second.conditions.startsAt = '2026-12-25T18:00:00Z';
+    return route.fulfill({ status: 409, json: { code: 'VERSION_CONFLICT' } });
+  });
+  await button(page, 'Настройки').tap();
+  await button(page, 'Опубликованные игры').tap();
+  await page.getByLabel('Скрыть цену').check();
+  await page.getByLabel(/Срок заявки/).check();
+  await expect(dialog(page)).not.toContainText('Чужая');
+  await page.getByLabel(/60 секунд/).check();
+  await page.getByLabel(/Кубок/).check();
+  await button(page, 'Проверить даты').tap();
+  await expect(dialog(page)).toContainText('Затронутые даты');
+  await expect(dialog(page)).toContainText('22 дек.');
+  await expect(dialog(page)).toContainText('24 дек.');
+  expect(writes).toHaveLength(0);
+  await button(page, 'Обновить 2 игры').tap();
+  await expect(dialog(page).getByRole('alert')).toContainText('Данные изменились');
+  await expect(dialog(page)).toContainText(/Уже обновлены.*60 секунд/);
+  await expect(dialog(page)).toContainText('25 дек.');
+  await expect(button(page, 'Проверить даты')).toBeDisabled();
+  expect(attempts).toBe(1);
+  expect(writes).toHaveLength(1);
+  expect(writes[0].path).toBe('games/' + first.gameId);
+  expect(writes[0].body).toEqual({ confirmedStartsAt: first.conditions.startsAt, expectedVersion: first.version,
+    fields: { showPrice: false, bookingDeadlineAt: '2026-12-22T15:00:00.000Z' } });
+});
+
+test('неизвестную доставку нельзя повторить без проверки, потеря ответа сохраняет ключ', async ({ page }) => {
+  const { configs, writes } = await start(page);
+  const review = { jobId: '00000000-0000-4000-8000-000000000057', attempt: 2 };
+  Object.assign(configs.get(north.teamId)!.pin, { status: 'UNKNOWN', review });
+  await button(page, 'Настройки').tap();
+  await expect(dialog(page)).toContainText('Доставка не подтверждена');
+  await expect(button(page, 'Восстановить закреп')).toHaveCount(0);
+  let key = '';
+  await page.route('**/pin/repair', route => {
+    key = route.request().headers()['idempotency-key'];
+    return route.abort('timedout');
+  }, { times: 1 });
+  await page.getByLabel(/Номер найденного сообщения/).fill('184');
+  await button(page, 'Сообщение найдено. Использовать его').tap();
+  await button(page, 'Повторить запрос').tap();
+  await expect(dialog(page)).toContainText('обновляем закреп');
+  expect(writes[0]).toMatchObject({ key, body: { ...review, decision: 'FOUND', messageId: 184 } });
+});
+
+test('потеря прав при обновлении профиля закрывает открытые настройки', async ({ page }) => {
+  const { profile } = await start(page);
+  await button(page, 'Настройки').tap();
+  await button(page, 'Команда и игры').tap();
+  await expect(page.getByLabel('Город')).toHaveValue('Москва');
+  profile.teams = [{ ...north, role: 'PLAYER', canManageTeam: false }];
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('blur'));
+    window.dispatchEvent(new Event('focus'));
+  });
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(button(page, 'Настройки')).toHaveCount(0);
+});

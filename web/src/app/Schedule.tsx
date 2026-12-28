@@ -9,6 +9,7 @@ import { watchActivity } from '../telegram/session';
 import type { Session } from '../telegram/session';
 import logo from '../shared/quizzy.svg';
 import { TeamManagement } from '../captain/TeamManagement';
+import { TeamSettings } from '../captain/TeamSettings';
 
 const tabs = [
   { id: 'mine', label: 'Мои игры', icon: 'calendar' },
@@ -31,6 +32,7 @@ export function Schedule({ session, expire, logout }: {
   const [problem, setProblem] = useState('');
   const [attempt, setAttempt] = useState(0);
   const userId = useRef<string | undefined>(undefined);
+  const nextProfileZone = useRef<{ teamId: string; memberId: string; previous: string; timeZone: string } | undefined>(undefined);
   const scroll = useRef<HTMLElement>(null);
   const allTab = useRef<HTMLButtonElement>(null);
 
@@ -58,12 +60,20 @@ export function Schedule({ session, expire, logout }: {
       request?.abort();
       request = new AbortController();
       const { signal } = request;
+      // Only the read immediately following PATCH may return the pre-save zone.
+      // Consume the override even on failure so later edits by other captains win.
+      const saved = nextProfileZone.current;
+      nextProfileZone.current = undefined;
       try {
         const me = await session.api.get('/me', {}, signal);
         if (signal.aborted) return;
         // A second WebView can replace our same-origin cookie.
         if (userId.current && userId.current !== me.userId) return expire();
         userId.current = me.userId;
+        if (saved) {
+          const member = me.teams.find(t => t.teamId === saved.teamId && t.memberId === saved.memberId);
+          if (member?.timeZone === saved.previous) member.timeZone = saved.timeZone;
+        }
         setSelected(current => {
           const id = current ?? me.suggestedTeamId ?? '';
           return me.teams.some(team => team.teamId === id) ? id : '';
@@ -113,6 +123,20 @@ export function Schedule({ session, expire, logout }: {
   const visibleGame = opened && teams.some(team => team.teamId === opened.teamId) ? opened : undefined;
   const retry = () => { setProblem(''); setAttempt(n => n + 1); };
 
+  function refreshProfile(hide: boolean, timeZone?: string) {
+    if (hide) setProfile(undefined);
+    else if (team && timeZone && timeZone !== team.timeZone) {
+      const { teamId, memberId } = team;
+      nextProfileZone.current = { teamId, memberId, previous: team.timeZone, timeZone };
+      setProfile(current => current && {
+        ...current,
+        me: { ...current.me, teams: current.me.teams.map(t =>
+          t.teamId === teamId && t.memberId === memberId ? { ...t, timeZone } : t) },
+      });
+    }
+    retry();
+  }
+
   return (
     <div className="shell">
       <main className="shell-scroll" ref={scroll}>
@@ -130,9 +154,13 @@ export function Schedule({ session, expire, logout }: {
                   {teams.map(t => <option key={t.teamId} value={t.teamId}>{t.teamName}</option>)}
                 </select>
                 {team && <p>{roles[team.role]}{team.canManageTeam && ' · Управление командой'}</p>}
-                {team?.canManageTeam && <TeamManagement.Consumer>
-                  {render => render(team, accessError)}
-                </TeamManagement.Consumer>}
+                {team?.canManageTeam && <div className="settings-actions">
+                  <TeamManagement.Consumer>
+                    {render => render(team, accessError)}
+                  </TeamManagement.Consumer>
+                  <TeamSettings key={[team.teamId, team.memberId, team.role, team.canChangeRoles, team.canDisconnect].join(':')}
+                    team={team} api={session.api} accessError={accessError} refreshProfile={refreshProfile} />
+                </div>}
               </>
             )}
           </header>

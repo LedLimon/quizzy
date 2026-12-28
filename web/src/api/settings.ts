@@ -1,0 +1,33 @@
+import type { Client, Schema } from './client';
+import { ApiError } from './client';
+
+export function settingsApi(api: Client, teamId: string) {
+  const path = { teamId };
+  return {
+    read: (signal: AbortSignal) => api.get('/teams/{teamId}/settings', { path }, signal),
+    save: (body: Schema['EditSettings']) => api.command('patch', '/teams/{teamId}/settings', { path, body }),
+    members: (signal: AbortSignal) => api.get('/teams/{teamId}/members', { path }, signal),
+    role: (id: string, body: Schema['RoleChange']) =>
+      api.command('patch', '/teams/{teamId}/members/{id}', { path: { teamId, id }, body }),
+    templates: (signal: AbortSignal) => api.get('/teams/{teamId}/templates', { path }, signal),
+    template: (key: string, body: Schema['SaveTemplate']) =>
+      api.command('put', '/teams/{teamId}/templates/{key}', { path: { teamId, key }, body }),
+    repair: (body?: Schema['PinDecision']) => api.command('post', '/teams/{teamId}/pin/repair', { path, body }),
+    async published(signal: AbortSignal) {
+      const query = { from: new Date().toISOString() };
+      const { items } = await api.get('/teams/{teamId}/manage/games', { path, query }, signal);
+      return items.filter(g => g.teamId === teamId && g.actions.canManage && g.status === 'PUBLISHED' &&
+        Date.parse(g.conditions.startsAt) > Date.now());
+    },
+    edit(game: Schema['Game'], fields: Schema['GameFields']) {
+      const { gameId, version, conditions } = game;
+      const send = api.command('patch', '/teams/{teamId}/games/{gameId}', {
+        path: { teamId, gameId }, body: { expectedVersion: version, confirmedStartsAt: conditions.startsAt, fields },
+      });
+      return async (signal: AbortSignal) => {
+        const { game } = await send(signal);
+        if (game.teamId !== teamId || game.gameId !== gameId) throw new ApiError(403);
+      };
+    },
+  };
+}
