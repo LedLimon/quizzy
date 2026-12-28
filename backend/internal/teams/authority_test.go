@@ -220,7 +220,15 @@ func TestGameAssignmentsAfterReturn(t *testing.T) {
 
 	path := north + "games/" + id
 	const patch = `{"expectedVersion":2,"confirmedStartsAt":"2026-12-24T18:00:00Z","fields":`
-	f.dima.call(t, "GET", path, "", 404, "NOT_FOUND")
+	checkPlayer := func() {
+		t.Helper()
+		card := decode[games.Detail](t, f.dima.call(t, "GET", path, "", 200, ""))
+		if card.Game.Captain != nil || card.Management != nil || card.Game.Actions.CanManage ||
+			card.Game.Actions.CanCancel || card.Game.Actions.CanRemind {
+			t.Fatal("returning player retained a revoked game assignment")
+		}
+	}
+	checkPlayer()
 	f.dima.call(t, "PATCH", path, patch+`{"capacity":7}}`, 404, "NOT_FOUND")
 	f.dima.call(t, "GET", north+"members?gameId="+id, "", 403, "ROLE_REQUIRED")
 	lookup := func(ctx context.Context, teamID, gameID string) (string, error) {
@@ -250,7 +258,10 @@ func TestGameAssignmentsAfterReturn(t *testing.T) {
 	f.admin.call(t, "PATCH", path, patch+`{"captainId":"`+northDima+`"}}`, 200, "")
 	f.transition(t, at, 10, false)
 	f.transition(t, at, 11, true)
-	f.dima.call(t, "GET", path, "", 200, "")
+	assigned := decode[games.Detail](t, f.dima.call(t, "GET", path, "", 200, ""))
+	if assigned.Management == nil || !assigned.Game.Actions.CanManage {
+		t.Fatal("new captain assignment missing")
+	}
 	f.dima.call(t, "GET", north+"members?gameId="+id, "", 200, "")
 	if _, err := f.sessions.Teams.RequireGameAccess(ctx, testutil.North, id, testutil.Dima, teams.ManageGame, lookup); err != nil {
 		t.Fatal(err)
@@ -265,7 +276,7 @@ func TestGameAssignmentsAfterReturn(t *testing.T) {
 	if _, err := f.sessions.Teams.RequireGameAccess(ctx, testutil.North, id, testutil.Dima, teams.ManageGame, overlap); !errors.Is(err, teams.ErrRoleRequired) {
 		t.Fatalf("stale in-flight game lookup: %v", err)
 	}
-	f.dima.call(t, "GET", path, "", 404, "NOT_FOUND")
+	checkPlayer()
 }
 
 func TestDelayedGapPreservesOnlyNewAssignments(t *testing.T) {
