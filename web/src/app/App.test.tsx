@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { expect, test, vi } from 'vitest';
 import { createClient } from '../api/client';
 import { Schedule } from './Schedule';
@@ -39,7 +39,8 @@ test('leaving a loading tab aborts its request', async () => {
   });
   renderSchedule(transport);
   await screen.findByText('Загружаем игры…');
-  const signal = transport.mock.calls[1][1]!.signal!;
+  await waitFor(() => expect(transport).toHaveBeenCalledWith('/api/v1/me/games', expect.anything()));
+  const signal = transport.mock.calls.find(([url]) => url === '/api/v1/me/games')![1]!.signal!;
   fireEvent.click(screen.getByRole('button', { name: /^Все игры$/ }));
 
   expect(signal.aborted).toBe(true);

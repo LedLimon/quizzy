@@ -1,0 +1,92 @@
+import { useEffect, useState } from 'react';
+import type { Schema } from '../api/client';
+
+const reasons = {
+  BY_REQUEST: 'По просьбе игрока', SEAT_CONFLICT: 'Не хватило мест',
+  DUPLICATE: 'Повторная запись', OTHER: 'Другая причина',
+};
+export type Reason = keyof typeof reasons;
+
+type Props = {
+  game: Schema['Game'];
+  lineup: Schema['Lineup'];
+  members: Schema['Member'][];
+  add: (body: Schema['AddRegistration']) => void;
+  remove: (id: string, reason: Reason) => void;
+};
+
+export function Roster({ game, lineup, members, add, remove }: Props) {
+  const [selected, setSelected] = useState('');
+  const [reason, setReason] = useState<Reason | ''>('');
+  const [guest, setGuest] = useState(false);
+  const [name, setName] = useState('');
+  const [member, setMember] = useState('');
+  const [inviter, setInviter] = useState('');
+  const { mainCount, waitingCount, capacity } = game.roster;
+  const paused = game.bookingStatus === 'DECLINED' || mainCount > capacity;
+  const full = mainCount >= capacity || waitingCount > 0;
+  const registered = new Set([...lineup.main, ...lineup.waitlist].map(p => p.memberId));
+  const available = members.filter(m => !registered.has(m.memberId));
+  const selectedMember = available.find(m => m.memberId === member)?.memberId;
+  const selectedInviter = members.find(m => m.memberId === inviter)?.memberId;
+  useEffect(() => {
+    if (!selectedMember) setMember('');
+    if (!selectedInviter) setInviter('');
+  }, [selectedMember, selectedInviter]);
+  const options = (people: Schema['Member'][]) => people.map(m =>
+    <option key={m.memberId} value={m.memberId}>{m.displayName}</option>);
+
+  return <>
+    {(['main', 'waitlist'] as const).map(key => <section key={key} className="cap-panel cap-lineup">
+      <h2>{key === 'main' ? 'Основной состав' : 'Резерв'} · {lineup[key].length}</h2>
+      {lineup[key].map(({ registrationId, displayName, memberId }, i) => <div key={registrationId}>
+        <div className="cap-row">
+          <span>{i + 1}. {displayName}{!memberId && <small> · гость</small>}</span>
+          <button className="cap-error" aria-label={'Снять ' + displayName} onClick={() => {
+            setSelected(registrationId);
+            setReason('');
+          }}>Снять</button>
+        </div>
+        {selected === registrationId && <div className="cap-stack">
+          <label>Причина снятия
+            <select value={reason} onChange={e => setReason(e.target.value as Reason)}>
+              <option value="">Выберите причину</option>
+              {Object.entries(reasons).map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+            </select>
+          </label>
+          <p>Снять {displayName} с игры «{game.conditions.title}»? Бронь останется без изменений.</p>
+          <button className="cap-danger" disabled={!reason} onClick={() => reason && remove(registrationId, reason)}>Подтвердить снятие</button>
+          <button onClick={() => setSelected('')}>Оставить в списке</button>
+        </div>}
+      </div>)}
+    </section>)}
+    {paused ? <p>Добавление и продвижение из резерва приостановлены.</p>
+      : full && !game.waitlistEnabled ? <p>Свободных мест нет. Резерв выключен.</p>
+      : <section className="cap-panel">
+        <h2>Добавить в {full ? 'резерв' : 'состав'}</h2>
+        <div className="cap-weeks">
+          <button aria-pressed={!guest} onClick={() => setGuest(false)}>Участник</button>
+          <button aria-pressed={guest} onClick={() => setGuest(true)}>Гость</button>
+        </div>
+        {guest ? <>
+          <label>Имя гостя<input value={name} onChange={e => setName(e.target.value)} /></label>
+          <label>Кто пригласил
+            <select value={selectedInviter ?? ''} onChange={e => setInviter(e.target.value)}>
+              <option value="">Не указан</option>{options(members)}
+            </select>
+          </label>
+        </> : <label>Участник команды
+          <select value={selectedMember ?? ''} onChange={e => setMember(e.target.value)}>
+            <option value="">Выберите участника</option>{options(available)}
+          </select>
+        </label>}
+        <button className="cap-primary" disabled={guest ? !name.trim() : !selectedMember}
+          onClick={() => {
+            if (guest) add({ guestName: name.trim(), invitedBy: selectedInviter });
+            else if (selectedMember) add({ memberId: selectedMember });
+          }}>
+          {guest ? 'Записать гостя' : 'Записать участника'}
+        </button>
+      </section>}
+  </>;
+}

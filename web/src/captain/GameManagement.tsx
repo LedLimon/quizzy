@@ -1,0 +1,71 @@
+import { useState } from 'react';
+import type { Client, Schema } from '../api/client';
+import { Booking } from './Booking';
+import { Roster } from './Roster';
+import { when } from './time';
+
+export type ManagedDetail = Schema['GameDetail'] & {
+  management: Schema['Management'];
+  lineup: Schema['Lineup'];
+};
+
+export type Change = Schema['GameDetail'] | Schema['RegistrationChange'] | Schema['Queued'];
+type Props = {
+  api: Client;
+  detail: ManagedDetail;
+  members: Schema['Member'][];
+  submit: (send: (signal: AbortSignal) => Promise<Change>, remind?: boolean) => void;
+  edit: () => void;
+  cancel: () => void;
+  refresh: () => void;
+};
+
+export function GameManagement({ api, detail, members, submit, edit, cancel, refresh }: Props) {
+  const { game, management, lineup } = detail;
+  const { teamId, gameId, roster, conditions, timeZone, actions } = game;
+  const path = { teamId, gameId };
+  const [rosterOpen, setRosterOpen] = useState(false);
+  const [remind, setRemind] = useState(false);
+  const conflict = roster.mainCount > roster.capacity;
+
+  return <>
+    <div className="cap-overview">
+      <small>{when(conditions.startsAt, timeZone)} · {timeZone}</small>
+      <h1>{conditions.title}</h1>
+      <p>Капитан · {game.captain?.displayName ?? 'Не назначен'}</p>
+      <div className="cap-stats">
+        <span><b>{roster.mainCount} из {roster.capacity}</b>Состав</span>
+        <span><b>{game.minToBook}</b>Минимум</span>
+        <span><b>{game.waitlistEnabled ? roster.waitingCount : 'Выкл.'}</b>Резерв</span>
+      </div>
+      <small>Желаемый лимит · {management.capacity}</small>
+    </div>
+    {conflict && <div className="cap-warning">
+      <strong>{roster.mainCount} в составе, подтверждено {roster.capacity} мест</strong>
+      <p>Записи сохранены. Договоритесь о дополнительных местах и обновите бронь или согласуйте снятие игрока в разделе «Состав».</p>
+    </div>}
+    <div className="cap-weeks">
+      <button aria-pressed={!rosterOpen} onClick={() => setRosterOpen(false)}>Бронь</button>
+      <button aria-pressed={rosterOpen} onClick={() => setRosterOpen(true)}>Состав</button>
+    </div>
+    {rosterOpen ? <Roster key={game.rosterVersion} game={game} lineup={lineup} members={members}
+      add={body => submit(api.command('post', '/teams/{teamId}/games/{gameId}/registrations', { path, body }))}
+      remove={(id, reason) => submit(api.command('delete', '/teams/{teamId}/games/{gameId}/registrations/{id}', {
+        path: { ...path, id }, query: { reason },
+      }))} />
+      : <Booking key={game.version} game={game} management={management} save={body =>
+        submit(api.command('put', '/teams/{teamId}/games/{gameId}/booking', { path, body }))} />}
+    <button className="action" onClick={edit}>Условия, лимиты и капитан</button>
+    {actions.canRemind && (remind ? <section className="cap-panel">
+      <h2>Напомнить об игре «{conditions.title}»?</h2>
+      <p>Напоминание попадёт в чат «{game.teamName}». Получателей определит сервер по актуальному составу.</p>
+      <button className="cap-primary" onClick={() => {
+        setRemind(false);
+        submit(api.command('post', '/teams/{teamId}/games/{gameId}/reminders', { path }), true);
+      }}>Подтвердить отправку</button>
+      <button onClick={() => setRemind(false)}>Не отправлять</button>
+    </section> : <button className="action" onClick={() => setRemind(true)}>Напомнить об игре</button>)}
+    {actions.canCancel && <button className="cap-error" onClick={cancel}>Отменить игру</button>}
+    <button onClick={refresh}>Обновить игру</button>
+  </>;
+}

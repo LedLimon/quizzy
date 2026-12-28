@@ -4,6 +4,9 @@ import { ApiError } from '../api/client';
 import type { Client, Schema } from '../api/client';
 import { Icon } from '../shared/Icon';
 import { GameEditor } from './GameEditor';
+import { GameManagement } from './GameManagement';
+import type { Change, ManagedDetail } from './GameManagement';
+import { Tasks } from './Tasks';
 import type { EditorData, Errors, Form } from './form';
 import { Delivery, GameSummary, SchedulePreview } from './SchedulePreview';
 import { localTime, pinPeriod, shortDate, when } from './time';
@@ -17,6 +20,7 @@ type Props = {
 type Game = Schema['Game'];
 type Screen =
   | { kind: 'schedule' }
+  | { kind: 'game'; detail: ManagedDetail; members: Schema['Member'][] }
   | { kind: 'edit'; data: EditorData }
   | { kind: 'cancel'; game: Game }
   | { kind: 'preview'; preview: Schema['Preview']; drafts: Schema['DraftVersion'][] };
@@ -98,36 +102,101 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
     return list.items.filter(g => g.teamId === teamId && (g.status === 'DRAFT' || g.status === 'PUBLISHED'));
   }
 
-  async function readManagedGame(id: string, signal: AbortSignal) {
+  async function readManagedGame(id: string, signal: AbortSignal, allowCancellation = false) {
     const detail = await api.get('/teams/{teamId}/games/{gameId}', { path: { teamId, gameId: id } }, signal);
-    const { game, management } = detail;
+    signal.throwIfAborted();
+    return checkedDetail(id, detail, allowCancellation);
+  }
+
+  function checkedDetail(id: string, detail: Schema['GameDetail'], allowCancellation = false) {
+    const { game, management, lineup } = detail;
     if (game.teamId !== teamId || game.gameId !== id || game.status !== 'PUBLISHED' ||
-        !game.actions.canManage || !management) throw new ApiError(403);
-    return { ...detail, management };
+        (Date.parse(game.conditions.startsAt) <= Date.now() && !(allowCancellation && game.actions.canCancel)) ||
+        !game.actions.canManage || !management || !lineup ||
+        (!team.canManageTeam && game.captain?.memberId !== team.memberId)) throw new ApiError(403);
+    return { ...detail, management, lineup };
+  }
+
+  function updateGame(game: Game) {
+    setGames(old => old.map(g => g.gameId === game.gameId ? game : g));
+  }
+
+  async function manage(id: string, signal: AbortSignal) {
+    const detail = await readManagedGame(id, signal, true);
+    if (Date.parse(detail.game.conditions.startsAt) <= Date.now()) {
+      if (!detail.game.actions.canCancel) throw new ApiError(403);
+      setReason('');
+      show({ kind: 'cancel', game: detail.game });
+      return;
+    }
+    const members = await api.get('/teams/{teamId}/members', { path, query: { gameId: id } }, signal);
+    signal.throwIfAborted();
+    updateGame(detail.game);
+    show({ kind: 'game', detail, members: members.items });
+  }
+
+  function editManagedGame() {
+    if (screen.kind !== 'game') return;
+    const { detail, members } = screen;
+    const { game, management } = detail;
+    show({ kind: 'edit', data: {
+      team: { ...team, timeZone: game.timeZone }, detail, members, templates: [],
+      defaults: {
+        minToBook: game.minToBook, capacity: management.capacity, waitlistEnabled: game.waitlistEnabled,
+        reminders: management.reminders, deadlineMinutesBeforeStart: null,
+      },
+    } });
   }
 
   async function load(signal: AbortSignal) {
-    if (gameId) {
-      // An assigned captain can manage this game without access to team settings or templates.
-      const detail = await readManagedGame(gameId, signal);
-      const { game, management } = detail;
-      const members = await api.get('/teams/{teamId}/members', { path, query: { gameId } }, signal);
-      signal.throwIfAborted();
-      show({ kind: 'edit', data: {
-        team: { ...team, timeZone: game.timeZone }, detail, members: members.items, templates: [],
-        defaults: {
-          minToBook: game.minToBook, capacity: management.capacity, waitlistEnabled: game.waitlistEnabled,
-          reminders: management.reminders, deadlineMinutesBeforeStart: null,
-        },
-      } });
-      return;
-    }
+    if (gameId) return manage(gameId, signal);
     const [config, items] = await Promise.all([
       api.get('/teams/{teamId}/settings', { path }, signal), readGames(signal),
     ]);
     signal.throwIfAborted();
     setSettings(config);
     setGames(items);
+  }
+
+  function submit(send: (signal: AbortSignal) => Promise<Change>, remind = false) {
+    if (screen.kind !== 'game') return;
+    const { game } = screen.detail;
+    void run(async signal => {
+      const current = await readManagedGame(game.gameId, signal);
+      if (remind && !current.game.actions.canRemind) throw new ApiError(403);
+      if (current.game.version !== game.version || current.game.rosterVersion !== game.rosterVersion) {
+        updateGame(current.game);
+        show({ ...screen, detail: current });
+        setFailure('Условия или состав изменились. Проверьте обновлённую игру перед подтверждением.');
+        return;
+      }
+      const result = await send(signal);
+      signal.throwIfAborted();
+      if ('game' in result) {
+        const detail = checkedDetail(game.gameId, result);
+        updateGame(detail.game);
+        show({ ...screen, detail }, 'Бронь обновлена');
+        return;
+      }
+      if ('acceptedAt' in result) {
+        show({ ...screen, detail: current }, 'Напоминание в очереди');
+        return;
+      }
+      if (result.teamId !== teamId || result.gameId !== game.gameId) throw new ApiError(403);
+      // Once a write succeeds only retry the read, never the command.
+      const refresh = async (signal: AbortSignal) => {
+        const detail = await readManagedGame(game.gameId, signal);
+        updateGame(detail.game);
+        show({ ...screen, detail }, result.message);
+      };
+      try {
+        await refresh(signal);
+      } catch (error) {
+        if (signal.aborted || accessError(error)) return;
+        setFailure(result.message + '. Не удалось обновить игру.');
+        setRetry(() => () => run(refresh));
+      }
+    });
   }
 
   async function refreshPin(signal: AbortSignal) {
@@ -164,7 +233,7 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
           throw new ApiError(403);
         }
         if (gameId) {
-          await readManagedGame(gameId, signal);
+          await readManagedGame(gameId, signal, screen.kind === 'cancel');
         } else if (screen.kind === 'preview') {
           const current = await readGames(signal);
           if (screen.drafts.every(d =>
@@ -273,6 +342,7 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
         path, body: { fields, joinCreator: form.joinCreator, templateKey: form.templateKey || undefined },
       });
     void run(async signal => {
+      if (gameId) await readManagedGame(gameId, signal);
       const { game } = await send(signal);
       if (game.teamId !== teamId || (current && game.gameId !== current.gameId)) {
         accessError(new ApiError(403));
@@ -342,7 +412,9 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
       path: { teamId, gameId: game.gameId }, body: { expectedVersion: game.version, reason: reason.trim() },
     });
     void run(async signal => {
+      if (gameId && !(await readManagedGame(gameId, signal, true)).game.actions.canCancel) throw new ApiError(403);
       await send(signal);
+      if (gameId) return close();
       setGames(old => old.filter(g => g.gameId !== game.gameId));
       show({ kind: 'schedule' }, 'Игра отменена');
       await afterChange(signal, 'pin');
@@ -388,6 +460,8 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
           <h1>Управление</h1>
           {settings && <>
             <small>{shortDate(weeks[0][0])} — {shortDate(weeks.at(-1)!.at(-1)!)} · {timeZone}</small>
+            <Tasks api={api} team={team} games={games} accessError={accessError}
+              open={id => run(signal => manage(id, signal))} />
             <button className="cap-primary" onClick={() => edit()}>＋ Создать вручную</button>
             <Delivery key={settings.pin.review?.jobId + ':' + settings.pin.review?.attempt}
               pin={settings.pin} repair={repair} refresh={() => run(refreshPin)} />
@@ -409,8 +483,11 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
                     Черновик · к публикации
                   </label> : <strong>В расписании</strong>}
                   <GameSummary game={g} games={games} />
+                  {g.status === 'PUBLISHED' && g.actions.canManage && Date.parse(g.conditions.startsAt) > Date.now() &&
+                    <button className="action" onClick={() => run(signal => manage(g.gameId, signal))}>Бронь и состав</button>}
                   <div className="cap-buttons">
-                    {g.actions.canManage && <button className="action" onClick={() => edit(g)}>Изменить</button>}
+                    {g.actions.canManage && (g.status === 'DRAFT' || Date.parse(g.conditions.startsAt) > Date.now()) &&
+                      <button className="action" onClick={() => edit(g)}>Изменить</button>}
                     {g.status === 'PUBLISHED' && g.actions.canCancel && <button className="cap-error"
                       onClick={() => { setReason(''); show({ kind: 'cancel', game: g }); }}>Отменить игру</button>}
                   </div>
@@ -421,6 +498,9 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
           </>}
           <button className="action" onClick={() => run(load)}>Обновить расписание</button>
         </>}
+        {screen.kind === 'game' && <GameManagement api={api} detail={screen.detail} members={screen.members}
+          submit={submit} edit={editManagedGame} refresh={() => run(signal => manage(screen.detail.game.gameId, signal))}
+          cancel={() => { setReason(''); show({ kind: 'cancel', game: screen.detail.game }); }} />}
         {screen.kind === 'edit' && <GameEditor data={screen.data} save={save} serverErrors={fieldErrors} clearError={clearError} />}
         {screen.kind === 'preview' && <SchedulePreview preview={screen.preview} drafts={screen.drafts} publish={publish} />}
         {screen.kind === 'cancel' && <section className="cap-panel">

@@ -576,6 +576,7 @@ test('groups by the team calendar, resets filters and opens management for a cap
   const version = north.version;
   await manage.tap();
   const dialog = page.getByRole('dialog', { name: 'Управление игрой' });
+  await dialog.getByRole('button', { name: 'Условия, лимиты и капитан' }).tap();
   await expect(dialog.getByLabel('Название', { exact: true })).toHaveValue('60 секунд');
   await dialog.getByLabel('Название', { exact: true }).fill('Квиз для Севера');
   await dialog.getByRole('button', { name: 'Проверить изменения' }).tap();
@@ -586,6 +587,7 @@ test('groups by the team calendar, resets filters and opens management for a cap
   expect(patches).toEqual([{ expectedVersion: version, confirmedStartsAt: north.conditions.startsAt, fields: { title: 'Квиз для Севера' } }]);
   await expect(card(page, 'Север')).toContainText('Квиз для Севера');
   await manage.tap();
+  await dialog.getByRole('button', { name: 'Условия, лимиты и капитан' }).tap();
   await expect(dialog.getByLabel('Название', { exact: true })).toHaveValue('Квиз для Севера');
   await dialog.getByRole('button', { name: /К карточке игры/ }).tap();
   await page.getByRole('button', { name: 'К расписанию' }).tap();
