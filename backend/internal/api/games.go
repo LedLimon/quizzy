@@ -12,6 +12,7 @@ import (
 
 	"github.com/LedLimon/quizzy/backend/internal/games"
 	"github.com/LedLimon/quizzy/backend/internal/identity"
+	"github.com/LedLimon/quizzy/backend/internal/roster"
 	"github.com/LedLimon/quizzy/backend/internal/telegram"
 )
 
@@ -52,7 +53,7 @@ func RegisterGames(mux *http.ServeMux, sessions identity.Sessions, service games
 		writeJSON(w, http.StatusCreated, detail)
 	}))
 	mux.HandleFunc("GET "+item, WithSession(sessions, func(w http.ResponseWriter, r *http.Request, actor identity.Actor) {
-		detail, err := service.GetDraft(r.Context(), r.PathValue("teamId"), r.PathValue("gameId"), actor)
+		detail, err := service.GetManagedGame(r.Context(), r.PathValue("teamId"), r.PathValue("gameId"), actor)
 		if err != nil {
 			writeGameError(w, err)
 			return
@@ -70,7 +71,7 @@ func RegisterGames(mux *http.ServeMux, sessions identity.Sessions, service games
 			writeGameError(w, err)
 			return
 		}
-		items, err := service.ListDrafts(r.Context(), r.PathValue("teamId"), actor, from, to)
+		items, err := service.ListManagedGames(r.Context(), r.PathValue("teamId"), actor, from, to)
 		if err != nil {
 			writeGameError(w, err)
 			return
@@ -83,7 +84,7 @@ func RegisterGames(mux *http.ServeMux, sessions identity.Sessions, service games
 			WriteError(w, err)
 			return
 		}
-		detail, err := service.EditDraft(r.Context(), r.PathValue("teamId"), r.PathValue("gameId"), actor, cmd)
+		detail, err := service.EditGame(r.Context(), r.PathValue("teamId"), r.PathValue("gameId"), actor, cmd)
 		if err != nil {
 			writeGameError(w, err)
 			return
@@ -150,8 +151,12 @@ func writeGameError(w http.ResponseWriter, err error) {
 		status, code, message = 409, "PIN_TOO_LARGE", "Даже компактный закреп не помещается. Выбери меньше игр"
 	case errors.Is(err, games.ErrPinUnknown):
 		status, code, message = 409, "INVALID_STATE", "Проверь наличие сообщения в чате перед повторной доставкой"
+	case errors.Is(err, roster.ErrCapacity):
+		status, code, message = 409, "CAPACITY_BELOW_ROSTER", "Лимит меньше текущего состава"
+	case errors.Is(err, roster.ErrWaitlistNotEmpty):
+		status, code, message = 409, "WAITLIST_NOT_EMPTY", "Сначала освободи резерв"
 	case errors.Is(err, games.ErrState):
-		status, code, message = 409, "INVALID_STATE", "Игра больше не черновик"
+		status, code, message = 409, "INVALID_STATE", "Эту игру уже нельзя изменить"
 	default:
 		WriteError(w, err)
 		return

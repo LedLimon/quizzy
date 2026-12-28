@@ -217,7 +217,7 @@ test('перенос с уведомлением, отмена только вы
   await button(page, 'Подтвердить изменения').tap();
   await expect(dialog(page)).toContainText('Изменения сохранены');
   expect(writes[0]).toMatchObject({ method: 'PATCH', path: '/games/' + existing.gameId });
-  expect(writes[0].body).toEqual({ expectedVersion: 4, fields: { startsAt: '2026-12-22T17:30:00.000Z' } });
+  expect(writes[0].body).toEqual({ expectedVersion: 4, confirmedStartsAt: '2026-12-22T16:30:00Z', fields: { startsAt: '2026-12-22T17:30:00.000Z' } });
   await button(page, 'Отменить игру').tap();
   await expect(dialog(page)).toContainText('Отменить «60 секунд» в «Север»?');
   await expect(button(page, 'Подтвердить отмену')).toBeDisabled();
@@ -226,6 +226,25 @@ test('перенос с уведомлением, отмена только вы
   await expect(dialog(page)).toContainText('Игра отменена');
   await expect(dialog(page)).toContainText('60 секунд №6');
   expect(writes[1]).toMatchObject({ path: '/games/' + existing.gameId + '/cancel', body: { expectedVersion: 4, reason: 'Площадка закрыта' } });
+});
+
+test('лимит меняется только после подтверждения выбранной даты', async ({ page }) => {
+  const { existing, writes } = await setup(page);
+  await open(page);
+  await button(page, 'Изменить').tap();
+  await field(page, 'Лимит').fill('7');
+  await button(page, 'Проверить изменения').tap();
+  await expect(dialog(page)).toContainText('22 дек');
+  await expect(dialog(page)).toContainText('Лимит · 8');
+  await expect(dialog(page)).toContainText('Лимит · 7');
+  await button(page, 'Вернуться к правке').tap();
+  expect(writes).toHaveLength(0);
+  await button(page, 'Проверить изменения').tap();
+  await button(page, 'Подтвердить изменения').tap();
+  await expect(dialog(page)).toContainText('Изменения сохранены');
+  expect(writes).toHaveLength(1);
+  expect(writes[0].path).toBe('/games/' + existing.gameId);
+  expect(writes[0].body).toEqual({ expectedVersion: 4, confirmedStartsAt: existing.conditions.startsAt, fields: { capacity: 7 } });
 });
 
 test('после потери прав редактор закрывается, в чужой команде входа нет', async ({ page }) => {

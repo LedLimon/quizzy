@@ -87,7 +87,7 @@ export function GameEditor({ data, save, serverErrors, clearError }: Props) {
     }
     const fields = detail ? changedFields(result.fields, readForm(initial, data).fields) : result.fields;
     if (!Object.keys(fields).length) return setErrors({ form: 'Измените хотя бы одно поле' });
-    if (published && ['startsAt', 'endsAt', 'venue', 'address', 'format', 'instructions', 'price'].some(k => k in fields)) {
+    if (published) {
       setReview(fields);
       return;
     }
@@ -95,16 +95,35 @@ export function GameEditor({ data, save, serverErrors, clearError }: Props) {
   }
 
   if (review && !Object.keys(serverErrors).length) {
+    const previous = readForm(initial, data).fields;
     const current = readForm(form, data).fields;
+    const notify = ['startsAt', 'endsAt', 'venue', 'address', 'format', 'instructions', 'price'].some(k => k in review);
     return <section className="cap-panel" ref={el => { el?.scrollIntoView(); }}>
-      <h2>Предпросмотр уведомления</h2>
-      <p>Для состава и резерва команды «{team.teamName}»</p>
-      <strong>Условия игры «{current.title}» изменились</strong>
-      {[readForm(initial, data).fields, current].map((item, i) => <div key={i}>
+      <h2>{notify ? 'Предпросмотр уведомления' : 'Подтверждение изменений'}</h2>
+      <p>Только для игры «{previous.title}» команды «{team.teamName}»</p>
+      <strong>{when(previous.startsAt!, zone)} · {zone}</strong>
+      {notify && <p>Для состава и резерва команды «{team.teamName}»</p>}
+      {[previous, current].map((item, i) => <div key={i}>
         <b>{i ? 'Теперь' : 'Было'}</b>
-        <p>{when(item.startsAt!, zone)}{item.endsAt && ' — ' + when(item.endsAt, zone)}</p>
-        <p>{item.format === 'ONLINE' ? 'Онлайн · ' + item.instructions : [item.venue, item.address].join(' · ')}</p>
-        <p>{priceText(item.price!)}</p>
+        {'title' in review && <p>{item.title}</p>}
+        {notify && <>
+          <p>{when(item.startsAt!, zone)}{item.endsAt && ' — ' + when(item.endsAt, zone)}</p>
+          <p>{item.format === 'ONLINE' ? 'Онлайн · ' + item.instructions : [item.venue, item.address].join(' · ')}</p>
+          <p>{priceText(item.price!)}</p>
+        </>}
+        {'captainId' in review && <p>Капитан · {members.find(m => m.memberId === item.captainId)?.displayName}</p>}
+        {'minToBook' in review && <p>Минимум · {item.minToBook}</p>}
+        {'capacity' in review && <p>Лимит · {item.capacity}</p>}
+        {'waitlistEnabled' in review && <p>Резерв · {item.waitlistEnabled ? 'включён' : 'выключен'}</p>}
+        {'bookingDeadlineAt' in review && <p>Срок заявки · {item.bookingDeadlineAt ? when(item.bookingDeadlineAt, zone) : 'нет'}</p>}
+        {'reminders' in review && <p>Напоминания · {[
+          item.reminders?.localTime, item.reminders?.dayBefore && 'за сутки', item.reminders?.twoHoursBefore && 'за два часа',
+        ].filter(Boolean).join(', ') || 'выключены'}</p>}
+        {([
+          ['organizer', 'Организатор'], ['series', 'Серия'], ['league', 'Лига'], ['number', 'Номер'],
+          ['season', 'Сезон'], ['organizerLimit', 'Лимит организатора'], ['limitCorrectionReason', 'Причина исправления'],
+          ['organizerUrl', 'Ссылка'], ['note', 'Заметка'],
+        ] as const).map(([key, title]) => key in review && <p key={key}>{title} · {item[key] ?? 'нет'}</p>)}
       </div>)}
       <button className="cap-primary" onClick={() => save(review, form)}>Подтвердить изменения</button>
       <button onClick={() => setReview(undefined)}>Вернуться к правке</button>

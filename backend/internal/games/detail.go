@@ -1,8 +1,11 @@
 package games
 
 import (
+	"context"
 	"encoding/json"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 type Detail struct {
@@ -76,6 +79,35 @@ type Management struct {
 	CatalogEventID    *string    `json:"catalogEventId"`
 	BookingUpdatedAt  *time.Time `json:"bookingUpdatedAt"`
 	BookingUpdatedBy  *Person    `json:"bookingUpdatedBy"`
+}
+
+func (d draft) managedDetail(ctx context.Context, tx pgx.Tx, a actor, now time.Time) (Detail, error) {
+	detail := d.detail(a)
+	if d.Status != "PUBLISHED" {
+		return detail, nil
+	}
+	entry := scheduledGame{draft: d, confirmedSeats: d.ConfirmedSeats}
+	lineups, err := scheduleLineups(ctx, tx, a.teamID, []scheduledGame{entry})
+	if err != nil {
+		return Detail{}, err
+	}
+	lineup := lineups[d.ID]
+	detail.Game, _ = entry.scheduleEntry(a, lineup, now)
+	detail.Lineup.Main = append(detail.Lineup.Main, lineup.Main...)
+	detail.Lineup.Waitlist = append(detail.Lineup.Waitlist, lineup.Waitlist...)
+	if m := detail.Management; m != nil {
+		var id, name *string
+		err := tx.QueryRow(ctx, `SELECT g.catalog_event_id, g.booking_updated_at, b.id, b.display_name
+			FROM game g LEFT JOIN team_member b ON b.team_id=g.team_id AND b.id=g.booking_updated_by
+			WHERE g.team_id=$1 AND g.id=$2`, a.teamID, d.ID).Scan(&m.CatalogEventID, &m.BookingUpdatedAt, &id, &name)
+		if err != nil {
+			return Detail{}, err
+		}
+		if id != nil {
+			m.BookingUpdatedBy = &Person{MemberID: *id, DisplayName: *name}
+		}
+	}
+	return detail, nil
 }
 
 func (d draft) detail(a actor) Detail {

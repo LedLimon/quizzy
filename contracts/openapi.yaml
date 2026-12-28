@@ -181,7 +181,9 @@ paths:
       description: >-
         Капитан игры или команды, ADMIN. Версия игры. Получатель назначения должен состоять в команде.
         Нельзя уменьшить лимит ниже состава или выключить занятый резерв. Архив
-        неизменяем.
+        неизменяем. Для каждой опубликованной игры отдельно подтвердить её исходное время начала
+        confirmedStartsAt и версию. Без подтверждения вернуть 422, при несовпадении времени или
+        версии вернуть 409. Для черновика confirmedStartsAt не передаётся.
       parameters:
         - {$ref: '#/components/parameters/IdempotencyKey'}
         - {$ref: '#/components/parameters/CsrfToken'}
@@ -190,6 +192,8 @@ paths:
         content:
           application/json:
             schema: {$ref: '#/components/schemas/EditGame'}
+            examples:
+              confirmed-edit: {externalValue: './examples/confirmed-edit.json'}
       responses:
         '200':
           description: Успешный ответ
@@ -370,8 +374,9 @@ paths:
       summary: Изменить настройки команды
       description: >-
         CAPTAIN или ADMIN. Сравнить версию настроек. Применять к будущим публикациям. Перенос на
-        опубликованные игры требует подтверждения дат и отдельных PATCH игр. Отключать чат может только
-        ADMIN.
+        опубликованные игры требует подтверждения дат и отдельных PATCH игр. Для выбора дат
+        использовать listManagedGames. Передать в editGame только выбранные изменения и исходные
+        startsAt и version каждой выбранной игры. Отключать чат может только ADMIN.
       parameters:
         - {$ref: '#/components/parameters/IdempotencyKey'}
         - {$ref: '#/components/parameters/CsrfToken'}
@@ -1515,6 +1520,8 @@ components:
         bookingDeadlineAt: {anyOf: [{$ref: '#/components/schemas/Instant'}, {type: 'null'}]}
         waitlistEnabled: {type: boolean}
         reminders: {$ref: '#/components/schemas/Reminders'}
+        showPrice: {type: boolean}
+        showAddress: {type: boolean}
         note: {anyOf: [{type: string}, {type: 'null'}]}
     CreateDraft:
       description: >-
@@ -1544,6 +1551,7 @@ components:
       required: [expectedVersion, fields]
       properties:
         expectedVersion: {$ref: '#/components/schemas/Version'}
+        confirmedStartsAt: {$ref: '#/components/schemas/Instant'}
         fields: {$ref: '#/components/schemas/GameFields'}
     AddRegistration:
       description: >-

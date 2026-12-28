@@ -94,7 +94,7 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
       // An assigned captain can manage this game without access to team settings or templates.
       const detail = await readManagedGame(gameId, signal);
       const { game, management } = detail;
-      const members = await api.get('/teams/{teamId}/members', { path }, signal);
+      const members = await api.get('/teams/{teamId}/members', { path, query: { gameId } }, signal);
       signal.throwIfAborted();
       show({ kind: 'edit', data: {
         team: { ...team, timeZone: game.timeZone }, detail, members: members.items, templates: [],
@@ -221,7 +221,8 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
         throw new ApiError(403);
       }
       show({ kind: 'edit', data: {
-        team, detail, defaults: settings!.defaults, members: members.items, templates: templates.items,
+        team: detail ? { ...team, timeZone: detail.game.timeZone } : team,
+        detail, defaults: settings!.defaults, members: members.items, templates: templates.items,
       } });
     });
   }
@@ -231,7 +232,10 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
     const current = screen.data.detail?.game;
     const send = current
       ? api.command('patch', '/teams/{teamId}/games/{gameId}', {
-        path: { teamId, gameId: current.gameId }, body: { expectedVersion: current.version, fields },
+        path: { teamId, gameId: current.gameId }, body: {
+          expectedVersion: current.version, fields,
+          confirmedStartsAt: current.status === 'PUBLISHED' ? current.conditions.startsAt : undefined,
+        },
       })
       : api.command('post', '/teams/{teamId}/games', {
         path, body: { fields, joinCreator: form.joinCreator, templateKey: form.templateKey || undefined },

@@ -79,8 +79,9 @@ func readDraft(ctx context.Context, tx pgx.Tx, teamID, gameID string, write bool
 		lock = " FOR UPDATE"
 	}
 	d := draft{TeamID: teamID}
-	err := tx.QueryRow(ctx, `SELECT `+draftColumns+`
-		FROM game g WHERE g.team_id = $1 AND g.id = $2`+lock, teamID, gameID).Scan(d.scanFields()...)
+	err := tx.QueryRow(ctx, `SELECT `+draftColumns+`, g.confirmed_seats, g.roster_frozen_at IS NOT NULL,
+		g.show_price, g.show_address FROM game g WHERE g.team_id = $1 AND g.id = $2`+lock, teamID, gameID).
+		Scan(append(d.scanFields(), &d.ConfirmedSeats, &d.Frozen, &d.ShowPrice, &d.ShowAddress)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return draft{}, teams.ErrNotFound
 	}
@@ -88,28 +89,41 @@ func readDraft(ctx context.Context, tx pgx.Tx, teamID, gameID string, write bool
 	return d, err
 }
 
-func listDrafts(ctx context.Context, tx pgx.Tx, a actor, from, to *time.Time) ([]Game, error) {
-	rows, err := tx.Query(ctx, `SELECT `+draftColumns+`, m.id, m.display_name
+func listManagedGames(ctx context.Context, tx pgx.Tx, a actor, from, to *time.Time, now time.Time) ([]Game, error) {
+	rows, err := tx.Query(ctx, `SELECT `+draftColumns+`, m.id, m.display_name, g.confirmed_seats
 		FROM game g LEFT JOIN team_member m ON m.team_id = g.team_id AND m.id = g.captain_id AND m.active
-		WHERE g.team_id = $1 AND g.status = 'DRAFT'
+		WHERE g.team_id = $1 AND g.status IN ('DRAFT','PUBLISHED')
 			AND ($2::timestamptz IS NULL OR g.starts_at >= $2)
 			AND ($3::timestamptz IS NULL OR g.starts_at < $3)
-		ORDER BY g.starts_at, g.id`, a.teamID, from, to)
+		ORDER BY g.starts_at, g.id FOR SHARE OF g`, a.teamID, from, to)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Game, error) {
-		d := draft{TeamID: a.teamID}
+	entries, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (scheduledGame, error) {
+		d := scheduledGame{draft: draft{TeamID: a.teamID}}
 		var memberID, name *string
-		if err := row.Scan(append(d.scanFields(), &memberID, &name)...); err != nil {
-			return Game{}, err
+		if err := row.Scan(append(d.scanFields(), &memberID, &name, &d.confirmedSeats)...); err != nil {
+			return scheduledGame{}, err
 		}
 		d.normalizeInstants()
 		if memberID != nil {
 			d.Captain = &Person{MemberID: *memberID, DisplayName: *name}
 		}
-		return d.detail(a).Game, nil
+		return d, nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	lineups, err := scheduleLineups(ctx, tx, a.teamID, entries)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]Game, 0, len(entries))
+	for _, entry := range entries {
+		game, _ := entry.scheduleEntry(a, lineups[entry.ID], now)
+		items = append(items, game)
+	}
+	return items, nil
 }
 
 func (d *draft) loadCaptain(ctx context.Context, tx pgx.Tx, required bool) error {
@@ -152,12 +166,12 @@ func (d *draft) update(ctx context.Context, tx pgx.Tx, timingChanged bool) error
 		UPDATE game SET captain_id = $3, title = $4, starts_at = $5, ends_at = $6, details = $7,
 			organizer_limit = $8, limit_correction_reason = $9, note = $10,
 			min_to_book = $11, capacity = $12, waitlist_enabled = $13, reminders = $14,
-			booking_deadline_at = $15, version = version + 1,
+			booking_deadline_at = $15, show_price = $17, show_address = $18, version = version + 1,
 			timing_version = timing_version + CASE WHEN $16::boolean THEN 1 ELSE 0 END,
 			updated_at = now()
 		WHERE team_id = $1 AND id = $2
 		RETURNING version, timing_version`,
 		d.TeamID, d.ID, d.CaptainID, d.Title, d.StartsAt, d.EndsAt, d.Description, d.OrganizerLimit,
 		d.LimitCorrectionReason, d.Note, d.MinToBook, d.Capacity, d.WaitlistEnabled, d.Reminders,
-		d.BookingDeadlineAt, timingChanged).Scan(&d.Version, &d.TimingVersion)
+		d.BookingDeadlineAt, timingChanged, d.ShowPrice, d.ShowAddress).Scan(&d.Version, &d.TimingVersion)
 }
