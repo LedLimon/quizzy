@@ -1,5 +1,7 @@
-import { expect, test } from '@playwright/test';
+import { expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
+import { bridges, dima, north, test } from './backend';
+import { openApp, week } from './week';
 import type { Schema } from '../src/api/client';
 import { csrfToken, me, mockTelegram } from './telegram';
 import catalogExample from '../../contracts/examples/catalog.json' with { type: 'json' };
@@ -17,6 +19,150 @@ const id = (n: number) => '00000000-0000-4000-8000-' + String(n).padStart(12, '0
 const dialog = (page: Page) => page.getByRole('dialog');
 const button = (page: Page, name: string | RegExp) => dialog(page).getByRole('button', { name });
 const field = (page: Page, name: string) => dialog(page).getByLabel(name, { exact: true });
+
+test.describe('Каталог через Go API и PostgreSQL', () => {
+  test.use({ ignoreHTTPSErrors: true });
+  test.setTimeout(90_000);
+
+  test('пять найденных игр и одна ручная, повтор публикации и решение капитана', async ({ backend, browser, page }) => {
+    const { bot, idle, catalog } = backend;
+    const { a, b, a1, a2 } = await week(backend);
+    const previous = () => Promise.all([a.api(a1), a.api(a2)]);
+    const schedule = async () => (await a.api<Schema['ManagedGames']>(a.path + '/manage/games')).items;
+    const before = await previous();
+    const otherPin = bot.pin(bridges.id);
+    const original = bot.pin(north.id);
+    const start = bot.calls.length;
+    const title = 'Открытая лига | Игра #5';
+    const modal = dialog(page);
+    const tap = (name: string | RegExp) => button(page, name).tap();
+    const cards = modal.getByRole('article');
+    const selected = cards.filter({ hasText: title });
+
+    await catalog('initial');
+    await catalog('initial');
+    await openApp(page, backend.url, dima, a.key);
+    await page.getByRole('button', { name: 'Все игры', exact: true }).tap();
+    await page.getByRole('button', { name: 'Управление', exact: true }).tap();
+    await tap('Найти игры');
+    await expect(cards).toHaveCount(5);
+    const monday = await field(page, 'Дата с').inputValue();
+    const saturday = new Date(Date.parse(monday) + 5 * 86400_000).toISOString().slice(0, 10);
+    for (const choice of await cards.getByRole('checkbox', { name: /^Выбрать/ }).all()) await choice.check();
+    await selected.getByRole('checkbox', { name: 'Я тоже играю' }).check();
+    await tap('Добавить в черновики · 5');
+    await expect(modal).toContainText('Черновики добавлены · 5');
+    await selected.getByRole('button', { name: 'Изменить' }).tap();
+    await field(page, 'Лимит').fill('8');
+    await field(page, 'За два часа').check();
+    await tap('Сохранить черновик');
+    await tap(/Создать вручную/);
+    await field(page, 'Название').fill('Ручная игра');
+    await field(page, 'Начало').fill(saturday + 'T20:00');
+    await field(page, 'Площадка').fill(manual.fields.venue);
+    await field(page, 'Адрес').fill(manual.fields.address);
+    await tap('Сохранить черновик');
+    await tap('Предпросмотр · 6');
+    await expect(cards).toHaveCount(8);
+    await expect(cards.filter({ hasText: 'Уже в расписании' })).toHaveCount(2);
+    await expect(selected).toContainText('Состав 1/8');
+    expect(bot.pin(north.id)).toEqual(original);
+    const [response] = await Promise.all([
+      page.waitForResponse(backend.url + '/api/v1' + a.path + '/schedule/publish'),
+      tap('Опубликовать 6 игр в «Север»'),
+    ]);
+    expect(response.status()).toBe(200);
+    const pub: Schema['Publication'] = await response.json();
+    expect(pub.gameIds).toHaveLength(6);
+    expect(new Set(pub.gameIds).size).toBe(6);
+    const retry = await page.request.fetch(response.request());
+    expect(retry.status()).toBe(200);
+    expect(await retry.json()).toEqual(pub);
+    await expect(modal).toContainText('Запись открыта');
+    await idle();
+    expect(await previous()).toEqual(before);
+    const published = await schedule();
+    expect(published).toHaveLength(8);
+    expect(published.every(g => g.status === 'PUBLISHED')).toBe(true);
+    const pin = bot.pin(north.id);
+    expect(pin.message.message_id).toBe(original.message.message_id);
+    expect(pin.text).toContain('Ручная игра');
+    for (const game of published) expect(pin.text).toContain(game.conditions.title);
+    expect(bot.calls.slice(start).filter(c => c.method === 'editMessageText')).toHaveLength(1);
+    expect(bot.pin(bridges.id)).toEqual(otherPin);
+    const list = () => a.api<Schema['Catalog']>(a.path + '/catalog');
+    const items = (await list()).items;
+    expect(items).toHaveLength(5);
+    for (const item of items) expect(pub.gameIds).toContain(item.selectedGameId);
+    const id = items.find(item => item.conditions.title === title)!.selectedGameId!;
+    const detail = () => a.api<Schema['GameDetail']>(a.path + '/games/' + id);
+    const initial = await detail();
+
+    const second = await browser.newPage();
+    await openApp(second, backend.url, bridges.captain, b.key);
+    await second.getByRole('button', { name: 'Все игры', exact: true }).tap();
+    await second.getByRole('button', { name: 'Управление', exact: true }).tap();
+    await button(second, 'Найти игры').tap();
+    await dialog(second).getByRole('article').filter({ hasText: title }).getByRole('checkbox').check();
+    await button(second, 'Добавить в черновики · 1').tap();
+    await button(second, 'Предпросмотр · 1').tap();
+    await expect(dialog(second)).toContainText('Будущий закреп · Мосты');
+    expect(bot.pin(bridges.id)).toEqual(otherPin);
+    await button(second, 'Опубликовать 1 игру в «Мосты»').tap();
+    await expect(dialog(second)).toContainText('Запись открыта');
+    await idle();
+    const confirmed = bot.pin(bridges.id);
+    expect(confirmed.text).toContain(title);
+    expect(confirmed.text).not.toContain('Ручная игра');
+    expect(bot.pin(north.id)).toEqual(pin);
+    await second.close();
+
+    await catalog('move');
+    await catalog('move');
+    await tap('Обновить расписание');
+    await expect(modal).toContainText('Малый зал');
+    await expect(button(page, 'Принять изменение')).toHaveCount(1);
+    expect(await detail()).toEqual(initial);
+    await tap('Отклонить изменение');
+    await expect(modal).toContainText('Изменение отклонено');
+    expect(await detail()).toEqual(initial);
+    await catalog('revision');
+    await tap('Обновить расписание');
+    await expect(modal).toContainText('Большой зал');
+    await tap('Принять изменение');
+    await expect(modal).toContainText('Изменение принято');
+    await idle();
+    await backend.verifySlots(id);
+    const moved = await detail();
+    expect(moved.lineup).toEqual(initial.lineup);
+    expect(moved.game.roster).toMatchObject({ mainCount: 1, capacity: 8 });
+    expect(moved.game.conditions.venue).toBe('Большой зал');
+    expect(Date.parse(moved.game.conditions.startsAt) - Date.parse(initial.game.conditions.startsAt)).toBe(3600_000);
+    const notices = bot.calls.slice(start).filter(c => c.method === 'sendMessage' && c.body.text.includes('Изменения в игре'));
+    expect(notices).toHaveLength(1);
+    expect(notices[0].body.chat_id).toBe(north.id);
+    expect(notices[0].body.text).toContain('20:30');
+    expect(notices[0].body.text).toContain('tg://user?id=' + dima.id);
+    const accepted = await schedule();
+    expect(accepted).toHaveLength(8);
+    for (const scenario of ['empty', 'broken'] as const) {
+      await catalog(scenario);
+      const current = await list();
+      expect(current.sources[0].status).toBe(scenario === 'empty' ? 'PARTIAL' : 'FAILED');
+      expect(current.items).toHaveLength(5);
+      expect(await schedule()).toEqual(accepted);
+      expect(await detail()).toEqual(moved);
+    }
+    await catalog('missing');
+    await tap('Обновить расписание');
+    await expect(modal).toContainText('Карточка пропала из афиши');
+    await expect(button(page, 'Принять изменение')).toHaveCount(0);
+    expect(await detail()).toEqual(moved);
+    expect(await schedule()).toEqual(accepted);
+    expect(bot.pin(bridges.id)).toEqual(confirmed);
+    await Promise.all([a.close(), b.close()]);
+  });
+});
 
 async function setup(page: Page) {
   await page.clock.setFixedTime(new Date('2026-12-22T06:00:00Z'));

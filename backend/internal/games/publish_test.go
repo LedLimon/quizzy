@@ -14,11 +14,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/LedLimon/quizzy/backend/internal/catalog"
 	"github.com/LedLimon/quizzy/backend/internal/games"
 	"github.com/LedLimon/quizzy/backend/internal/identity"
 	"github.com/LedLimon/quizzy/backend/internal/teams"
 	"github.com/LedLimon/quizzy/backend/internal/telegram"
 	"github.com/LedLimon/quizzy/backend/internal/testutil"
+	"github.com/LedLimon/quizzy/backend/internal/testutil/catalogweek"
 )
 
 func batch(ids ...string) games.Command {
@@ -140,6 +142,53 @@ func TestPublishWeek(t *testing.T) {
 	if _, err := s.Publish(ctx, testutil.North, s.dima, cmd); !errors.Is(err, teams.ErrRoleRequired) {
 		t.Fatalf("revoked replay: %v", err)
 	}
+}
+
+func TestPublishWeekFromCatalog(t *testing.T) {
+	s := setupGames(t)
+	ctx := t.Context()
+	week := catalogweek.New(now)
+	week.Import(t, s.Pool, "initial")
+	week.Import(t, s.Pool, "initial")
+	list, err := s.ListCatalog(ctx, testutil.North, s.dima, catalog.Filters{})
+	if err != nil || len(list.Items) != 5 {
+		t.Fatalf("catalog: %v %v", list, err)
+	}
+	var ids []string
+	draft := func(item catalog.Suggestion) games.Command {
+		return command(fmt.Sprintf(`{"catalogEventId":%q,"catalogVersion":%d,"fields":{},"joinCreator":false}`, item.ID, item.Version))
+	}
+	for _, item := range list.Items {
+		ids = append(ids, createGame(t, s, draft(item)).Game.ID)
+	}
+	ids = append(ids, createGame(t, s, command(strings.Replace(draftBody, "01-01", "01-09", 1))).Game.ID)
+	other, err := s.CreateDraft(ctx, testutil.Bridges, s.eva, draft(list.Items[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := preview(t, s, ids...)
+	cmd := confirm(p, ids...)
+	pub := publish(t, s, cmd)
+	if len(p.Games) != 6 || len(pub.GameIDs) != 6 || !reflect.DeepEqual(pub, publish(t, s, cmd)) {
+		t.Fatalf("batch or replay: %+v", pub)
+	}
+	checkPublication(t, s, 6, 1, 1)
+
+	// Even for the same catalog card, the other team needs its own preview.
+	id := other.Game.ID
+	if _, err := s.Publish(ctx, testutil.Bridges, s.eva, confirm(p, id)); !errors.Is(err, games.ErrVersion) {
+		t.Fatalf("cross-team confirmation: %v", err)
+	}
+	checkPublication(t, s, 6, 1, 1)
+	second, err := s.Preview(ctx, testutil.Bridges, s.eva, batch(id))
+	if err != nil || second.TeamName != "Мосты" || len(second.Games) != 1 {
+		t.Fatalf("second preview: %+v %v", second, err)
+	}
+	result, err := s.Publish(ctx, testutil.Bridges, s.eva, confirm(second, id))
+	if err != nil || !slices.Equal(result.GameIDs, []string{id}) {
+		t.Fatalf("second publication: %+v %v", result, err)
+	}
+	checkPublication(t, s, 7, 2, 1)
 }
 
 func TestPublishWeekAtomicity(t *testing.T) {

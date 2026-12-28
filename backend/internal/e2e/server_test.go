@@ -25,6 +25,7 @@ import (
 	"github.com/LedLimon/quizzy/backend/internal/config"
 	"github.com/LedLimon/quizzy/backend/internal/storage"
 	"github.com/LedLimon/quizzy/backend/internal/testutil"
+	"github.com/LedLimon/quizzy/backend/internal/testutil/catalogweek"
 )
 
 var serve = flag.Bool("serve", false, "start only the Mini App HTTP process")
@@ -47,9 +48,13 @@ func TestMiniApp(t *testing.T) {
 
 	stop := startApp(t, dsn, "0")
 	defer func() { stop() }()
+	week := catalogweek.New(time.Now())
 	for input.Scan() {
 		command, arg, _ := strings.Cut(input.Text(), " ")
 		switch command {
+		case "catalog":
+			week.Import(t, db, arg)
+			fmt.Println("e2e catalog")
 		case "deadline":
 			// Move the existing deadline and its scheduled check together.
 			// The production worker must still create and deliver the warning.

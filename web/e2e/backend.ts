@@ -128,6 +128,7 @@ export type Backend = {
   bot: Awaited<ReturnType<typeof telegram>>;
   webhook(data: object): Promise<void>;
   idle(): Promise<void>;
+  catalog(scenario: 'initial' | 'move' | 'revision' | 'missing' | 'empty' | 'broken'): Promise<void>;
   deadline(gameId: string): Promise<void>;
   verifySlots(gameId: string): Promise<void>;
   verifyRecovery(teamId: string): Promise<void>;
@@ -187,6 +188,7 @@ export const test = base.extend<{ backend: Backend; format: Format }, { binary: 
           expect(response.status()).toBe(200);
         },
         idle: () => command('idle', 'idle'),
+        catalog: scenario => command('catalog ' + scenario, 'catalog'),
         deadline: gameId => command('deadline ' + gameId, 'deadline'),
         verifySlots: gameId => command('slots ' + gameId, 'slots'),
         verifyRecovery: teamId => command('recovered ' + teamId, 'recovered'),
