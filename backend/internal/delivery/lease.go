@@ -34,13 +34,14 @@ func (w Worker) recoverExpired(ctx context.Context) error {
 func (w Worker) claim(ctx context.Context) (lease, error) {
 	const query = `
 		WITH candidate AS (
-			SELECT j.id FROM delivery_job j
+			SELECT j.id FROM delivery_job j JOIN team t ON t.id = j.team_id
 			WHERE j.status = 'PENDING' AND j.run_at <= now()
+			  AND t.bot_can_deliver
 			  AND NOT EXISTS (
 				SELECT FROM delivery_job active WHERE active.team_id = j.team_id
 				  AND active.status IN ('LEASED', 'SENDING')
 			  )
-			ORDER BY j.run_at, j.id LIMIT 1 FOR UPDATE SKIP LOCKED
+			ORDER BY j.run_at, j.id LIMIT 1 FOR UPDATE OF j SKIP LOCKED
 		)
 		UPDATE delivery_job j SET status = 'LEASED', attempts = attempts + 1,
 			lease_until = now() + interval '1 minute', updated_at = now()
