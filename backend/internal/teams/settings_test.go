@@ -17,6 +17,7 @@ import (
 
 	"github.com/LedLimon/quizzy/backend/internal/api"
 	"github.com/LedLimon/quizzy/backend/internal/app"
+	"github.com/LedLimon/quizzy/backend/internal/config"
 	"github.com/LedLimon/quizzy/backend/internal/games"
 	"github.com/LedLimon/quizzy/backend/internal/identity"
 	"github.com/LedLimon/quizzy/backend/internal/storage"
@@ -25,7 +26,7 @@ import (
 )
 
 func TestTeamSettingsRoutes(t *testing.T) {
-	mux := app.New(nil, "", time.Now)
+	mux := app.New(nil, config.Config{}, time.Now)
 	for _, route := range []struct{ method, path string }{
 		{"GET", "members"}, {"PATCH", "members/" + testutil.Dima},
 		{"GET", "settings"}, {"PATCH", "settings"},
