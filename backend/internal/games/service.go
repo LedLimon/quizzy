@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/LedLimon/quizzy/backend/internal/catalog"
 	"github.com/LedLimon/quizzy/backend/internal/identity"
 	"github.com/LedLimon/quizzy/backend/internal/roster"
 	"github.com/LedLimon/quizzy/backend/internal/teams"
@@ -160,17 +161,44 @@ func (s Service) createDraft(ctx context.Context, tx pgx.Tx, a actor, body []byt
 	}
 	_, hasEvent := request["catalogEventId"]
 	_, hasVersion := request["catalogVersion"]
+	var event catalog.Selection
+	manual := input.Fields
 	if hasEvent || hasVersion {
 		if input.CatalogEventID == nil || !validID(*input.CatalogEventID) ||
 			input.CatalogVersion == nil || *input.CatalogVersion < 1 || *input.CatalogVersion > maxExactInteger {
 			return Detail{}, invalidField("catalogEventId", "Укажи событие каталога и его версию")
 		}
-		// The catalog does not exist yet.
-		return Detail{}, teams.ErrNotFound
+		event, err = catalog.Select(ctx, tx, a.teamID, *input.CatalogEventID, s.Access.Now())
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Detail{}, teams.ErrNotFound
+		}
+		if err != nil {
+			return Detail{}, err
+		}
+		if event.Version != *input.CatalogVersion {
+			return Detail{}, ErrVersion
+		}
+		if event.Status != "ACTIVE" {
+			return Detail{}, ErrState
+		}
+		facts, err := event.Fields()
+		if err != nil {
+			return Detail{}, err
+		}
+		input.Fields, err = teams.EventFields(facts, manual)
+		if err != nil {
+			return Detail{}, invalidField("fields", "Проверь правки и причину изменения лимита организатора")
+		}
+		if input.TemplateKey == nil {
+			input.TemplateKey = event.TemplateKey
+		}
 	}
 	d, fallback, err := newDraft(ctx, tx, a, input.TemplateKey)
 	if err != nil {
 		return Detail{}, err
+	}
+	if hasEvent {
+		d.CatalogEventID, d.City, d.TimeZone = &event.ID, &event.City, event.Zone
 	}
 	updates, err := d.apply(input.Fields, true)
 	if err != nil {
@@ -189,7 +217,7 @@ func (s Service) createDraft(ctx context.Context, tx pgx.Tx, a actor, body []byt
 		deadline := d.StartsAt.Add(-time.Duration(*fallback.DeadlineMinutesBeforeStart) * time.Minute)
 		d.BookingDeadlineAt = &deadline
 	}
-	if err := d.validate(a.timeZone); err != nil {
+	if err := d.validate(d.TimeZone); err != nil {
 		return Detail{}, err
 	}
 	_, assigned := updates["captainId"]
@@ -206,7 +234,16 @@ func (s Service) createDraft(ctx context.Context, tx pgx.Tx, a actor, body []byt
 		d.JoinCreatorID = &a.memberID
 	}
 	if err := d.insert(ctx, tx, s.Access.Now()); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Detail{}, ErrState
+		}
 		return Detail{}, err
+	}
+	if hasEvent {
+		if _, err := tx.Exec(ctx, `INSERT INTO game_source_snapshot(game_id,original_version,accepted_version,accepted_data,overrides)
+		VALUES($1,$2,$2,$3,$4)`, d.ID, event.Version, event.Data, manual); err != nil {
+			return Detail{}, err
+		}
 	}
 	if err := audit(ctx, tx, a, d, "GAME_DRAFT_CREATED", map[string]any{"version": d.Version}); err != nil {
 		return Detail{}, err
@@ -302,6 +339,15 @@ func (s Service) editGame(ctx context.Context, tx pgx.Tx, a actor, d draft, body
 	if d.Version != input.Version {
 		return Detail{}, ErrVersion
 	}
+	return s.applyEdit(ctx, tx, a, d, input.Fields, 0)
+}
+
+// Both callers have checked the game version and original kickoff. A
+// nonzero source revision identifies the captain's accepted catalog patch.
+func (s Service) applyEdit(ctx context.Context, tx pgx.Tx, a actor, d draft, fields json.RawMessage, sourceVersion int64) (Detail, error) {
+	published := d.Status == "PUBLISHED"
+	now := s.Access.Now()
+	beforeVersion, beforeStart := d.Version, d.StartsAt
 	previousMinimum := d.MinToBook
 	// Unmarshalling a PATCH can overwrite the integer behind the pointer.
 	var previousLimit int
@@ -309,16 +355,17 @@ func (s Service) editGame(ctx context.Context, tx pgx.Tx, a actor, d draft, body
 		previousLimit = *d.OrganizerLimit
 	}
 	before := fieldValues(d.draftFields)
-	updates, err := d.apply(input.Fields, false)
+	updates, err := d.apply(fields, false)
 	if err != nil {
 		return Detail{}, err
 	}
 	if err := d.validate(d.TimeZone); err != nil {
 		return Detail{}, err
 	}
-	correctedLimit := previousLimit > 0 && (d.OrganizerLimit == nil || *d.OrganizerLimit > previousLimit)
+	correctedLimit := sourceVersion == 0 && previousLimit > 0 && (d.OrganizerLimit == nil || *d.OrganizerLimit > previousLimit ||
+		d.CatalogEventID != nil && *d.OrganizerLimit != previousLimit)
 	if correctedLimit && !present(updates["limitCorrectionReason"]) {
-		return Detail{}, invalidField("fields.limitCorrectionReason", "Объясни повышение или снятие лимита организатора")
+		return Detail{}, invalidField("fields.limitCorrectionReason", "Объясни изменение лимита организатора")
 	}
 	if published {
 		if err := ValidateForPublication(d.Conditions, d.TimeZone, now); err != nil {
@@ -340,6 +387,15 @@ func (s Service) editGame(ctx context.Context, tx pgx.Tx, a actor, d draft, body
 		return d.managedDetail(ctx, tx, a, now)
 	}
 	slices.Sort(changed)
+	if sourceVersion == 0 && d.CatalogEventID != nil {
+		overrides := make(map[string]json.RawMessage, len(changed))
+		for _, field := range changed {
+			overrides[field] = after[field]
+		}
+		if _, err := tx.Exec(ctx, `UPDATE game_source_snapshot SET overrides=overrides||$2::jsonb WHERE game_id=$1`, d.ID, overrides); err != nil {
+			return Detail{}, err
+		}
+	}
 	timingChanged, notice := notificationChanges(changed, before, after)
 	var assignedAt *time.Time
 	if slices.Contains(changed, "captainId") {
@@ -362,7 +418,10 @@ func (s Service) editGame(ctx context.Context, tx pgx.Tx, a actor, d draft, body
 		}
 	}
 	action := "GAME_DRAFT_EDITED"
-	changes := map[string]any{"previousVersion": input.Version, "version": d.Version, "fields": changed}
+	changes := map[string]any{"previousVersion": beforeVersion, "version": d.Version, "fields": changed}
+	if sourceVersion != 0 {
+		changes["catalogVersion"] = sourceVersion
+	}
 	if assignedAt != nil {
 		changes["previousCaptainId"], changes["captainId"] = d.storedCaptainID, d.CaptainID
 	}
@@ -373,7 +432,7 @@ func (s Service) editGame(ctx context.Context, tx pgx.Tx, a actor, d draft, body
 	}
 	if published {
 		action = "GAME_EDITED"
-		changes["confirmedStartsAt"] = input.ConfirmedStartsAt.UTC()
+		changes["confirmedStartsAt"] = beforeStart.UTC()
 		if slices.Contains(changed, "capacity") || slices.Contains(changed, "waitlistEnabled") || previousMinimum != d.MinToBook {
 			if err := roster.ReconcileSettings(ctx, tx, a.teamID, d.ID, previousMinimum); err != nil {
 				return Detail{}, err
@@ -389,7 +448,7 @@ func (s Service) editGame(ctx context.Context, tx pgx.Tx, a actor, d draft, body
 		// Target membership and schedule locks may have outlasted the
 		// original start. Roll back the edit and any promotions together.
 		now = s.Access.Now()
-		if !input.ConfirmedStartsAt.After(now) || !d.StartsAt.After(now) {
+		if !beforeStart.After(now) || !d.StartsAt.After(now) {
 			return Detail{}, ErrState
 		}
 		if _, err := enqueuePin(ctx, tx, a, "edit", d.ID+":"+strconv.FormatInt(d.Version, 10)); err != nil {

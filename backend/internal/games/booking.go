@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/LedLimon/quizzy/backend/internal/booking"
+	"github.com/LedLimon/quizzy/backend/internal/catalog"
 	"github.com/LedLimon/quizzy/backend/internal/identity"
 	"github.com/LedLimon/quizzy/backend/internal/teams"
 )
@@ -89,6 +90,9 @@ func parseBooking(body []byte, d draft) (booking.Change, error) {
 func (s Service) ListTasks(ctx context.Context, teamID string, caller identity.Actor) ([]booking.Task, error) {
 	var tasks []booking.Task
 	err := s.withActor(ctx, teamID, caller, teams.Participate, gameTx{snapshot: true}, func(tx pgx.Tx, a actor) error {
+		if err := catalog.RefreshReviews(ctx, tx, &a.teamID, "", s.Access.Now()); err != nil {
+			return err
+		}
 		var err error
 		tasks, err = booking.List(ctx, tx, a.bookingActor())
 		return err
@@ -123,6 +127,9 @@ func (s Service) ResolveTask(ctx context.Context, teamID, id string, caller iden
 			resolved, err := booking.Resolve(ctx, tx, a.bookingActor(), task, r)
 			if errors.Is(err, booking.ErrDecision) {
 				return booking.Task{}, invalidField("decision", "Выбери доступное решение или измени условия игры")
+			}
+			if err == nil && task.SourceChange != nil {
+				err = s.resolveSource(ctx, tx, a, task, r.Decision)
 			}
 			return resolved, err
 		})

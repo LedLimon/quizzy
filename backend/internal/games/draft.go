@@ -88,6 +88,7 @@ type draft struct {
 	draftFields
 	ID, TeamID, TimeZone, Status, BookingStatus string
 	City                                        *string
+	CatalogEventID                              *string
 	JoinCreatorID                               *string
 	Frozen                                      bool
 	snapshot                                    *gameSnapshot

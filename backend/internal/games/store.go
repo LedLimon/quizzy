@@ -57,7 +57,7 @@ func newDraft(ctx context.Context, tx pgx.Tx, a actor, templateKey *string) (dra
 const draftColumns = `g.id, g.title, g.starts_at, g.ends_at, g.time_zone, g.city, g.details, g.organizer_limit,
 	g.limit_correction_reason, captain.id, g.note, g.min_to_book, g.capacity, g.waitlist_enabled,
 	g.reminders, g.booking_deadline_at, g.status, g.booking_status, g.version, g.roster_version, g.timing_version,
-	g.roster_snapshot`
+	g.roster_snapshot,g.catalog_event_id`
 
 // Do not lock other games when building the schedule. Lock only the member
 // whose assignment is being checked, through publication or edit.
@@ -70,7 +70,7 @@ func (d *draft) scanFields() []any {
 	return []any{&d.ID, &d.Title, &d.StartsAt, &d.EndsAt, &d.TimeZone, &d.City, &d.Description, &d.OrganizerLimit,
 		&d.LimitCorrectionReason, &d.CaptainID, &d.Note, &d.MinToBook, &d.Capacity, &d.WaitlistEnabled,
 		&d.Reminders, &d.BookingDeadlineAt, &d.Status, &d.BookingStatus, &d.Version, &d.RosterVersion, &d.TimingVersion,
-		&d.snapshot}
+		&d.snapshot, &d.CatalogEventID}
 }
 
 func (d *draft) normalizeInstants() {
@@ -161,13 +161,14 @@ func (d *draft) insert(ctx context.Context, tx pgx.Tx, assignedAt time.Time) err
 		INSERT INTO game(team_id, captain_id, join_creator_id, title, starts_at, ends_at, time_zone,
 			details, organizer_limit, limit_correction_reason, note, min_to_book, capacity,
 			waitlist_enabled, reminders, booking_deadline_at, show_price, show_address, city,
-			captain_member_version, captain_assigned_at)
+			captain_member_version, captain_assigned_at,catalog_event_id)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
-			(SELECT city FROM team WHERE id = $1), $19, $20)
+			coalesce($21,(SELECT city FROM team WHERE id = $1)), $19, $20,$22)
+		ON CONFLICT (team_id,catalog_event_id) WHERE catalog_event_id IS NOT NULL AND status IN ('DRAFT','PUBLISHED') DO NOTHING
 		RETURNING id, status, booking_status, version, roster_version, timing_version, city`,
 		d.TeamID, d.CaptainID, d.JoinCreatorID, d.Title, d.StartsAt, d.EndsAt, d.TimeZone,
 		d.Description, d.OrganizerLimit, d.LimitCorrectionReason, d.Note, d.MinToBook, d.Capacity,
-		d.WaitlistEnabled, d.Reminders, d.BookingDeadlineAt, d.ShowPrice, d.ShowAddress, d.captainMemberVersion, assignedAt).
+		d.WaitlistEnabled, d.Reminders, d.BookingDeadlineAt, d.ShowPrice, d.ShowAddress, d.captainMemberVersion, assignedAt, d.City, d.CatalogEventID).
 		Scan(&d.ID, &d.Status, &d.BookingStatus, &d.Version, &d.RosterVersion, &d.TimingVersion, &d.City)
 }
 

@@ -115,9 +115,9 @@ func (d draft) managedDetail(ctx context.Context, tx pgx.Tx, a actor, now time.T
 	detail.Lineup.Waitlist = append(detail.Lineup.Waitlist, lineup.Waitlist...)
 	if m := detail.Management; m != nil {
 		var id, name *string
-		err := tx.QueryRow(ctx, `SELECT g.catalog_event_id, g.booking_updated_at, b.id, b.display_name
+		err := tx.QueryRow(ctx, `SELECT g.booking_updated_at, b.id, b.display_name
 			FROM game g LEFT JOIN team_member b ON b.team_id=g.team_id AND b.id=g.booking_updated_by
-			WHERE g.team_id=$1 AND g.id=$2`, a.teamID, d.ID).Scan(&m.CatalogEventID, &m.BookingUpdatedAt, &id, &name)
+			WHERE g.team_id=$1 AND g.id=$2`, a.teamID, d.ID).Scan(&m.BookingUpdatedAt, &id, &name)
 		if err != nil {
 			return Detail{}, err
 		}
@@ -140,7 +140,7 @@ func (d draft) detail(a actor) Detail {
 	}
 	result := Detail{Game: game, Lineup: &lineup}
 	if game.Actions.CanManage {
-		result.Management = &Management{Capacity: d.Capacity, BookingDeadlineAt: d.BookingDeadlineAt, Reminders: d.Reminders}
+		result.Management = &Management{Capacity: d.Capacity, BookingDeadlineAt: d.BookingDeadlineAt, Reminders: d.Reminders, CatalogEventID: d.CatalogEventID}
 	}
 	return result
 }

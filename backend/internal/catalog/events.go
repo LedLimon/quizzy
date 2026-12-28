@@ -133,7 +133,7 @@ func (r importRun) match(ctx context.Context, tx pgx.Tx, e ExternalQuizEvent, da
 	if err != nil || len(candidates) == 0 {
 		return id, false, err
 	}
-	_, err = tx.Exec(ctx, `UPDATE catalog_event SET ambiguous_with=array_append(ambiguous_with,$1)
+	_, err = tx.Exec(ctx, `UPDATE catalog_event SET ambiguous_with=array_append(ambiguous_with,$1),version=version+1
         WHERE id=ANY($2::uuid[])`, id, candidates)
 	return id, true, err
 }
