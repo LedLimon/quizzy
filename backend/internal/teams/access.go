@@ -75,10 +75,15 @@ func (m Membership) allows(action Action, assigned bool) bool {
 	case ManageGame:
 		return assigned || m.allows(ManageTeam, false)
 	case EditResult:
-		return assigned || m.Role == "CAPTAIN"
+		return m.CanEditResult(assigned)
 	default:
 		return false
 	}
+}
+
+// CanEditResult requires a current game assignment or the team captain role.
+func (m Membership) CanEditResult(assigned bool) bool {
+	return assigned || m.Role == "CAPTAIN"
 }
 
 // A negative check can finish after a new positive check or promotion. Keep

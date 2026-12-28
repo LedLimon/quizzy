@@ -11,6 +11,7 @@ import (
 )
 
 type ScheduleFilter struct {
+	Archive                    bool
 	Mine, Available, NotJoined bool
 	TeamID                     string
 	From, To                   *time.Time
@@ -76,7 +77,7 @@ func (s Service) PlayerGames(ctx context.Context, caller identity.Actor, f Sched
 
 func (s Service) playerGamesAttempt(ctx context.Context, caller identity.Actor, f ScheduleFilter) ([]PersonalGame, error) {
 	var verified []teams.Membership
-	if f.TeamID != "" && !f.Mine {
+	if f.TeamID != "" && (!f.Mine || f.Archive) {
 		m, err := s.Access.RequireAccess(ctx, f.TeamID, caller.UserID, teams.Participate)
 		if err != nil {
 			return nil, err
@@ -141,6 +142,9 @@ func readPlayerGames(ctx context.Context, tx pgx.Tx, actors map[string]actor, f 
 	for _, a := range actors {
 		teamIDs = append(teamIDs, a.teamID)
 		memberIDs = append(memberIDs, a.memberID)
+	}
+	if f.Archive {
+		return readArchive(ctx, tx, actors, teamIDs, memberIDs, f)
 	}
 	rows, err := tx.Query(ctx, `
 		WITH personal AS (

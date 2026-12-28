@@ -2,7 +2,6 @@ package games
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -225,28 +224,4 @@ func (s Service) CancelGame(ctx context.Context, teamID, gameID string, caller i
 		return err
 	})
 	return result, err
-}
-
-func (d draft) archivedDetail(ctx context.Context, tx pgx.Tx, a actor) (Detail, error) {
-	if d.snapshot == nil || d.snapshot.FrozenAt.IsZero() {
-		return Detail{}, teams.ErrNotFound
-	}
-	entry := scheduledGame{draft: d}
-	game, _ := entry.scheduleEntry(a, d.snapshot.Lineup, d.snapshot.FrozenAt)
-	game.Actions = Actions{}
-	game.BookingAtRisk = false
-	var leftID *string
-	err := tx.QueryRow(ctx, `SELECT archived_at, cancellation_reason,
-		(SELECT id FROM registration WHERE team_id=$1 AND game_id=$2 AND member_id=$3 AND status='LEFT'
-		 ORDER BY queue_seq DESC LIMIT 1)
-		FROM game WHERE team_id=$1 AND id=$2`, d.TeamID, d.ID, a.memberID).
-		Scan(&game.ArchivedAt, &game.CancellationReason, &leftID)
-	if err != nil {
-		return Detail{}, err
-	}
-	game.ArchivedAt = utc(game.ArchivedAt)
-	if game.MyRegistration == nil && leftID != nil {
-		game.MyRegistration, _ = json.Marshal(map[string]any{"registrationId": *leftID, "status": "LEFT", "position": nil})
-	}
-	return Detail{Game: game, Snapshot: &d.snapshot.Snapshot}, nil
 }

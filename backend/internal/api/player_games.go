@@ -66,9 +66,10 @@ func scheduleFilter(r *http.Request, mine bool) (games.ScheduleFilter, error) {
 		value := values[0]
 		switch key {
 		case "view":
-			if value != "schedule" {
+			if value != "schedule" && value != "archive" {
 				return f, invalid
 			}
+			f.Archive = value == "archive"
 		case "teamId":
 			if len(value) != 36 || uuid.Validate(value) != nil {
 				return f, invalid
