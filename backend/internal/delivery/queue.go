@@ -75,7 +75,7 @@ type Review struct {
 	TeamID  string
 	JobID   string
 	Attempt int
-	// Required when a notification was attempted in a different chat.
+	// Required after a move unless the notification was sent to this chat.
 	CheckedChatID int64
 }
 
@@ -98,7 +98,9 @@ func (r Review) Confirm(ctx context.Context, tx pgx.Tx, messageID int64) error {
 func (r Review) resolve(ctx context.Context, tx pgx.Tx, messageID *int64) error {
 	// Serialize the check and decision with migration and revision changes.
 	var chatID int64
-	err := tx.QueryRow(ctx, "SELECT chat_id FROM team WHERE id=$1 FOR NO KEY UPDATE", r.TeamID).Scan(&chatID)
+	var moved bool
+	err := tx.QueryRow(ctx, `SELECT chat_id, migrated_from_chat_id IS NOT NULL
+		FROM team WHERE id=$1 FOR NO KEY UPDATE`, r.TeamID).Scan(&chatID, &moved)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrStaleReview
 	}
@@ -126,9 +128,13 @@ func (r Review) resolve(ctx context.Context, tx pgx.Tx, messageID *int64) error 
 		if reviewID(id, attempted, chatID) != r.JobID {
 			return ErrStaleReview
 		}
-	} else if id != r.JobID || (r.CheckedChatID != 0 && r.CheckedChatID != chatID) ||
-		(attempted != nil && *attempted != chatID && r.CheckedChatID != chatID) {
-		return ErrStaleReview
+	} else {
+		// An unbound pre-upgrade attempt is safe to identify by job alone
+		// only if the team has never changed chats.
+		needsChat := attempted == nil && moved || attempted != nil && *attempted != chatID
+		if id != r.JobID || (needsChat || r.CheckedChatID != 0) && r.CheckedChatID != chatID {
+			return ErrStaleReview
+		}
 	}
 	// Keep evidence on the inspected attempt, independent of subsequent
 	// retries, failed edits or supersession of the original job.

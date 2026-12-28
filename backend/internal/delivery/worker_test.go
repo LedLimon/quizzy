@@ -130,12 +130,22 @@ func TestUpgradeUnboundPin(t *testing.T) {
 	for _, k := range []string{"found", "absent"} {
 		job := f.check(t, k, "UNKNOWN", 1)
 		r := Review{TeamID: testutil.North, JobID: job.id, Attempt: 1}
-		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		resolve := func(tx pgx.Tx) error {
 			if k == "found" {
 				return r.Confirm(ctx, tx, 33)
 			}
 			return r.Retry(ctx, tx)
-		}); err != nil {
+		}
+		// The legacy team moved from -42. The old attempt has no chat
+		// binding, so a decision without a fresh destination is ambiguous.
+		for _, chat := range []int64{0, -42} {
+			r.CheckedChatID = chat
+			if err := pgx.BeginFunc(ctx, pool, resolve); !errors.Is(err, ErrStaleReview) {
+				t.Fatalf("accepted legacy decision for chat %d: %v", chat, err)
+			}
+		}
+		r.CheckedChatID = -1000000000001
+		if err := pgx.BeginFunc(ctx, pool, resolve); err != nil {
 			t.Fatal(err)
 		}
 	}
