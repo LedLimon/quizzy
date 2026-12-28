@@ -64,8 +64,9 @@ const pinStatus = {
   UNKNOWN: 'Доставка не подтверждена. Проверьте сообщения бота в текущем чате команды, включая незакреплённые.',
 };
 
-export function Delivery({ pin, refresh, repair }: {
+export function Delivery({ pin, refresh, repair, zone }: {
   pin: Schema['Pin'];
+  zone?: string;
   refresh: () => void;
   repair: (decision?: Schema['PinDecision']) => void;
 }) {
@@ -74,11 +75,17 @@ export function Delivery({ pin, refresh, repair }: {
   const valid = /^[1-9]\d*$/.test(number) && Number.isSafeInteger(messageId);
   const review = pin.review;
   return <section className="cap-panel cap-delivery">
+    {zone && <h2>Закреп в Telegram</h2>}
     <strong role="status">{pinStatus[pin.status]}</strong>
+    {zone && pin.canPin && <p>У бота есть права на закрепление.</p>}
     {!pin.canPin && <p>Боту нужны права на закрепление сообщений.</p>}
-    {pin.status !== 'DELIVERED' && <button className="action" onClick={refresh}>Проверить доставку</button>}
-    {pin.canPin && pin.status === 'FAILED' &&
-      <button className="action" onClick={() => repair()}>Повторить доставку</button>}
+    {zone && <small>Последняя синхронизация<br />{pin.lastSuccessAt
+      ? new Date(pin.lastSuccessAt).toLocaleString('ru-RU', {
+        timeZone: zone, dateStyle: 'short', timeStyle: 'short',
+      }) + ' · ' + zone : 'Ещё не было'}</small>}
+    {(zone || pin.status !== 'DELIVERED') && <button className="action" onClick={refresh}>Проверить доставку</button>}
+    {pin.canPin && (pin.status === 'FAILED' || (zone && pin.status === 'DELIVERED')) &&
+      <button className="action" onClick={() => repair()}>{zone ? 'Восстановить закреп' : 'Повторить доставку'}</button>}
     {pin.canPin && pin.status === 'UNKNOWN' && review && <>
       <label>Номер найденного сообщения
         <input inputMode="numeric" value={number} onChange={e => setNumber(e.target.value.trim())}

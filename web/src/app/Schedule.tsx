@@ -9,6 +9,7 @@ import { watchActivity } from '../telegram/session';
 import type { Session } from '../telegram/session';
 import logo from '../shared/quizzy.svg';
 import { TeamManagement } from '../captain/TeamManagement';
+import { TeamSettings } from '../captain/TeamSettings';
 
 const tabs = [
   { id: 'mine', label: 'Мои игры', icon: 'calendar' },
@@ -130,9 +131,14 @@ export function Schedule({ session, expire, logout }: {
                   {teams.map(t => <option key={t.teamId} value={t.teamId}>{t.teamName}</option>)}
                 </select>
                 {team && <p>{roles[team.role]}{team.canManageTeam && ' · Управление командой'}</p>}
-                {team?.canManageTeam && <TeamManagement.Consumer>
-                  {render => render(team, accessError)}
-                </TeamManagement.Consumer>}
+                {team?.canManageTeam && <div className="settings-actions">
+                  <TeamManagement.Consumer>
+                    {render => render(team, accessError)}
+                  </TeamManagement.Consumer>
+                  <TeamSettings key={[team.teamId, team.memberId, team.role, team.canChangeRoles, team.canDisconnect].join(':')}
+                    team={team} api={session.api} accessError={accessError}
+                    refreshProfile={hide => { if (hide) setProfile(undefined); retry(); }} />
+                </div>}
               </>
             )}
           </header>
