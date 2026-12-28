@@ -86,9 +86,8 @@ test('shows the last personal entry once and separates original lineup, reserve 
   await expect(page.getByRole('article', { name: 'Зимний квиз' })).toContainText('В составе');
   await expect(page.getByRole('article', { name: 'Старая игра' })).toContainText('В резерве · №2');
 
-  const resultEntry = page.getByRole('article', { name: 'Зимний квиз' }).getByRole('button', { name: 'К итогам' });
-  await resultEntry.tap();
-  await expect(page.getByRole('heading', { name: 'Итоги игры' })).toBeFocused();
+  const gameEntry = page.getByRole('article', { name: 'Зимний квиз' }).getByRole('button', { name: 'Зимний квиз' });
+  await gameEntry.tap();
   const outcome = page.getByRole('region', { name: 'Итоги игры' });
   const original = page.getByRole('region', { name: 'Запись на момент старта' });
   await expect(outcome).toContainText('3-е место из 25');
@@ -103,7 +102,7 @@ test('shows the last personal entry once and separates original lineup, reserve 
   await expect(page.getByText('2 100 ₽ за команду · Минимальный заказ 500 ₽ с человека')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
   await page.getByRole('button', { name: 'К архиву' }).tap();
-  await expect(resultEntry).toBeFocused();
+  await expect(gameEntry).toBeFocused();
   await expect(page.getByRole('article', { name: 'Старая игра' })).toBeVisible();
 });
 
@@ -136,7 +135,7 @@ test('filters teams and keeps the cancellation and lineup without exposing a lef
   await expect(page.getByText('Игра отменена')).toBeVisible();
   await expect(page.getByText('Площадка закрыта')).toBeVisible();
   await expect(page.getByRole('region', { name: 'Запись на момент отмены' })).toContainText('Гость Светы · гость');
-  await expect(page.getByRole('button', { name: 'К итогам' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Внести итоги|Изменить итоги/ })).toHaveCount(0);
   await expect(page.getByText('Выписался', { exact: false })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /Выписаться|Записаться|Встать в резерв|Управлять игрой/ })).toHaveCount(0);
   expect(pages.some(url => url.searchParams.get('teamId') === bridgesId)).toBe(true);
@@ -174,9 +173,9 @@ test('uses fresh permissions for the result entry and offers a way back from an 
   north.game.result = null;
   await page.goto('/');
   await archiveView(page).tap();
-  await page.getByRole('button', { name: 'К итогам' }).tap();
+  await page.getByRole('button', { name: 'Изменить итоги' }).tap();
   await expect(page.getByRole('region', { name: 'Итоги игры' })).toContainText('Явка пока не подтверждена');
-  await expect(page.getByRole('button', { name: 'К итогам' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Внести итоги|Изменить итоги/ })).toHaveCount(0);
   await page.getByRole('button', { name: 'К архиву' }).tap();
   await expect(page.getByRole('button', { name: 'Зимний квиз' })).toBeFocused();
 
@@ -237,7 +236,7 @@ test('refreshes both archive pages on poll and resume, replacing stale results a
   await archiveView(page).tap();
   await page.getByRole('button', { name: 'Показать ещё' }).tap();
   await expect(page.getByRole('article')).toHaveCount(3);
-  const results = page.getByRole('button', { name: 'К итогам' });
+  const results = page.getByRole('button', { name: /Внести итоги|Изменить итоги/ });
   await expect(results).toHaveCount(2);
   cursor = 'second';
   north.game.canEditResult = false;
