@@ -32,6 +32,7 @@ type ExternalQuizEvent struct {
 	Provider, ExternalKey     string
 	Sources                   []Source
 	EventURL, RegistrationURL string
+	Cancelled                 bool `json:",omitempty"` // only an explicit notice from the source
 
 	Organizer, Series, League           string
 	Number, Season, Title               string

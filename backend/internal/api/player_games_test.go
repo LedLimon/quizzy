@@ -89,6 +89,8 @@ func TestPlayerGames(t *testing.T) {
 	}
 	add(a, testutil.North, "PUBLISHED", time.Hour)
 	add(b, testutil.Bridges, "PUBLISHED", time.Hour)
+	exec(`INSERT INTO catalog_event(id,city,time_zone,starts_at,data)
+		VALUES ($1,'Санкт-Петербург','Europe/Moscow',$2,'{"Title":"Квиз"}')`, event, clock.Add(time.Hour))
 	exec(`UPDATE game SET catalog_event_id=$1`, event)
 	t.Run("player card", func(t *testing.T) {
 		var detail games.Detail

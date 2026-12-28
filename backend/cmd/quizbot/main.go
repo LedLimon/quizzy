@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/LedLimon/quizzy/backend/internal/app"
+	"github.com/LedLimon/quizzy/backend/internal/catalog"
 	"github.com/LedLimon/quizzy/backend/internal/config"
 	"github.com/LedLimon/quizzy/backend/internal/storage"
 )
@@ -26,6 +27,11 @@ func main() {
 }
 
 func run(ctx context.Context, args []string) error {
+	// Register only feeds cleared for scheduled access (docs/providers.md).
+	return runWithCatalog(ctx, args, time.Now)
+}
+
+func runWithCatalog(ctx context.Context, args []string, now func() time.Time, feeds ...catalog.Feed) error {
 	if len(args) != 1 || (args[0] != "serve" && args[0] != "migrate") {
 		return errors.New("usage: quizbot migrate|serve")
 	}
@@ -44,6 +50,8 @@ func run(ctx context.Context, args []string) error {
 	}
 	stopLifecycle := app.StartLifecycle(ctx, pool, time.Now)
 	defer stopLifecycle()
+	stopCatalog := app.StartCatalog(ctx, pool, cfg, now, feeds...)
+	defer stopCatalog()
 	mux := app.New(pool, cfg, time.Now)
 	stop, err := app.StartTelegram(ctx, mux, pool, cfg)
 	if err != nil {
