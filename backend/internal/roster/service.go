@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/LedLimon/quizzy/backend/internal/identity"
+	"github.com/LedLimon/quizzy/backend/internal/roster/queue"
 	"github.com/LedLimon/quizzy/backend/internal/teams"
 )
 
@@ -69,27 +70,9 @@ type LimitsCommand struct {
 	WaitlistEnabled bool
 }
 
-type Registration struct {
-	ID       string `json:"registrationId"`
-	Status   string `json:"status"`
-	Position *int   `json:"position"`
-}
-
-type Counts struct {
-	MainCount    int `json:"mainCount"`
-	Capacity     int `json:"capacity"` // effective, including any confirmed seat limit
-	WaitingCount int `json:"waitingCount"`
-}
-
-type RosterResult struct {
-	TeamID        string        `json:"teamId"`
-	GameID        string        `json:"gameId"`
-	Registration  *Registration `json:"registration,omitempty"` // absent for ChangeLimits
-	Roster        Counts        `json:"roster"`
-	BookingStatus string        `json:"bookingStatus"`
-	RosterVersion int64         `json:"rosterVersion"`
-	Message       string        `json:"message"`
-}
+type Registration = queue.Registration
+type Counts = queue.Counts
+type RosterResult = queue.RosterResult
 
 var ErrInvalid = errors.New("invalid roster command")
 
@@ -116,7 +99,7 @@ func (s Service) Join(ctx context.Context, cmd JoinCommand) (RosterResult, error
 			if !validID(a.MemberID) || a.GuestName != "" || a.InvitedBy != "" {
 				return RosterResult{}, ErrInvalid
 			}
-		} else if strings.TrimSpace(a.GuestName) == "" || a.InvitedBy != "" && !validID(a.InvitedBy) {
+		} else if strings.TrimSpace(a.GuestName) == "" || strings.ContainsRune(a.GuestName, 0) || a.InvitedBy != "" && !validID(a.InvitedBy) {
 			return RosterResult{}, ErrInvalid
 		}
 	}
@@ -140,6 +123,10 @@ func (g *game) join(ctx context.Context, tx pgx.Tx, add *Addition, preview bool)
 			if err != nil {
 				return lookup(err)
 			}
+			// A role change can hold the target membership beyond kickoff.
+			if err := g.requireOpen(ctx, tx); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -161,7 +148,7 @@ func (g *game) join(ctx context.Context, tx pgx.Tx, add *Addition, preview bool)
 	// If booking was reopened, older waiters have first claim on vacancies.
 	r.Status = "MAIN"
 	if g.Roster.MainCount+g.Roster.WaitingCount >= g.Roster.Capacity {
-		if !g.waitlist {
+		if !g.Waitlist {
 			return ErrFull
 		}
 		r.Status = "WAITLIST"
@@ -169,15 +156,15 @@ func (g *game) join(ctx context.Context, tx pgx.Tx, add *Addition, preview bool)
 	if preview {
 		return nil
 	}
-	if err := g.promote(ctx, tx); err != nil {
+	if err := g.Promote(ctx, tx); err != nil {
 		return err
 	}
-	g.action = "REGISTRATION_JOINED"
+	g.Action = "REGISTRATION_JOINED"
 	err := tx.QueryRow(ctx, `
 		INSERT INTO registration(team_id, game_id, member_id, guest_name, invited_by, added_by, status, queue_seq)
 		VALUES ($1, $2, nullif($3,'')::uuid, nullif($4,''), nullif($5,'')::uuid, $6, $7, $8)
-		RETURNING id`, g.TeamID, g.GameID, member, guest, inviter, g.memberID, r.Status, g.nextSeq).Scan(&r.ID)
-	g.nextSeq++
+		RETURNING id`, g.TeamID, g.GameID, member, guest, inviter, g.memberID, r.Status, g.NextSeq).Scan(&r.ID)
+	g.NextSeq++
 	return err
 }
 
@@ -223,17 +210,10 @@ func (g *game) leave(ctx context.Context, tx pgx.Tx, cmd LeaveCommand) error {
 			return ErrStale
 		}
 	}
-	g.Registration = &Registration{Status: "LEFT"}
-	g.action, g.reason = "REGISTRATION_LEFT", cmd.Reason
-	err = tx.QueryRow(ctx, `
-		UPDATE registration SET status='LEFT', left_at=clock_timestamp()
-		WHERE team_id=$1 AND game_id=$2 AND id=$3 RETURNING id`,
-		g.TeamID, g.GameID, cmd.RegistrationID).Scan(&g.Registration.ID)
-	if err != nil || status != "MAIN" {
+	if err := g.requireOpen(ctx, tx); err != nil {
 		return err
 	}
-	g.Roster.MainCount--
-	return g.promote(ctx, tx)
+	return g.Remove(ctx, tx, cmd.RegistrationID, status, cmd.Reason)
 }
 
 func (s Service) ChangeLimits(ctx context.Context, cmd LimitsCommand) (RosterResult, error) {
@@ -242,22 +222,22 @@ func (s Service) ChangeLimits(ctx context.Context, cmd LimitsCommand) (RosterRes
 	}
 	return s.run(ctx, cmd.Command, "changeLimits", cmd, true, func(tx pgx.Tx, g *game) error {
 		switch {
-		case g.version != cmd.ExpectedVersion:
+		case g.Version != cmd.ExpectedVersion:
 			return ErrVersion
 		case cmd.Capacity < g.Roster.MainCount:
 			return ErrCapacity
-		case cmd.Capacity < g.minimum || g.organizerLimit != nil && cmd.Capacity > *g.organizerLimit:
+		case cmd.Capacity < g.Minimum || g.OrganizerLimit != nil && cmd.Capacity > *g.OrganizerLimit:
 			return ErrInvalid
 		case !cmd.WaitlistEnabled && g.Roster.WaitingCount > 0:
 			return ErrWaitlistNotEmpty
-		case g.capacity == cmd.Capacity && g.waitlist == cmd.WaitlistEnabled:
+		case g.Capacity == cmd.Capacity && g.Waitlist == cmd.WaitlistEnabled:
 			return nil
 		}
-		g.action = "GAME_LIMITS_CHANGED"
-		g.capacity, g.waitlist = cmd.Capacity, cmd.WaitlistEnabled
-		g.version++
-		g.Roster.Capacity = g.effectiveCapacity()
-		return g.promote(ctx, tx)
+		g.Action = "GAME_LIMITS_CHANGED"
+		g.Capacity, g.Waitlist = cmd.Capacity, cmd.WaitlistEnabled
+		g.Version++
+		g.Roster.Capacity = g.EffectiveCapacity()
+		return g.Promote(ctx, tx)
 	})
 }
 
@@ -271,7 +251,7 @@ func (g *game) describe(ctx context.Context, tx pgx.Tx, manual bool) error {
 		if manual {
 			g.Message = "Запись снята"
 		}
-		if len(g.promoted) > 0 {
+		if g.PromotionCount() > 0 {
 			g.Message += ". Место перешло первому из резерва"
 		}
 	case r.Status == "WAITLIST":
@@ -288,14 +268,14 @@ func (g *game) describe(ctx context.Context, tx pgx.Tx, manual bool) error {
 		switch {
 		case manual:
 			g.Message = fmt.Sprintf("В резерве №%d", position)
-		case g.action == "":
+		case g.Action == "":
 			g.Message = fmt.Sprintf("Ты уже в резерве №%d", position)
 		default:
 			g.Message = fmt.Sprintf("Места закончились. Ты в резерве №%d", position)
 		}
 	case manual:
 		g.Message = "В составе"
-	case g.action == "":
+	case g.Action == "":
 		g.Message = "Ты уже в составе"
 	default:
 		g.Message = fmt.Sprintf("Ты в составе, место %d из %d", g.Roster.MainCount, g.Roster.Capacity)

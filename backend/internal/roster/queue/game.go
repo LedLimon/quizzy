@@ -1,0 +1,105 @@
+// Package queue applies roster changes and their transactional effects under
+// the game lock. Both authenticated commands and membership changes use it.
+package queue
+
+import (
+	"context"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type Registration struct {
+	ID       string `json:"registrationId"`
+	Status   string `json:"status"`
+	Position *int   `json:"position"`
+}
+
+type Counts struct {
+	MainCount    int `json:"mainCount"`
+	Capacity     int `json:"capacity"` // effective, including any confirmed seat limit
+	WaitingCount int `json:"waitingCount"`
+}
+
+type RosterResult struct {
+	TeamID        string        `json:"teamId"`
+	GameID        string        `json:"gameId"`
+	Registration  *Registration `json:"registration,omitempty"` // absent for ChangeLimits
+	Roster        Counts        `json:"roster"`
+	BookingStatus string        `json:"bookingStatus"`
+	RosterVersion int64         `json:"rosterVersion"`
+	Message       string        `json:"message"`
+}
+
+type Game struct {
+	RosterResult
+	Status            string
+	StartsAt          time.Time
+	Frozen, Waitlist  bool
+	Minimum, Capacity int
+	Seats             *int
+	OrganizerLimit    *int
+	NextSeq, Version  int64
+	Action, Reason    string
+	promoted          []promotion
+}
+
+func (g *Game) PromotionCount() int { return len(g.promoted) }
+
+func (g *Game) EffectiveCapacity() int {
+	if g.BookingStatus == "CONFIRMED" && g.Seats != nil {
+		return min(g.Capacity, *g.Seats)
+	}
+	return g.Capacity
+}
+
+func Lock(ctx context.Context, tx pgx.Tx, teamID, gameID string) (Game, error) {
+	var g Game
+	err := tx.QueryRow(ctx, `
+		SELECT team_id, id, status, starts_at, roster_frozen_at IS NOT NULL,
+			booking_status, confirmed_seats, min_to_book,
+			capacity, organizer_limit, waitlist_enabled, next_seq, version, roster_version
+		FROM game WHERE team_id=$1 AND id=$2 FOR UPDATE`, teamID, gameID).
+		Scan(&g.TeamID, &g.GameID, &g.Status, &g.StartsAt, &g.Frozen,
+			&g.BookingStatus, &g.Seats, &g.Minimum, &g.Capacity, &g.OrganizerLimit,
+			&g.Waitlist, &g.NextSeq, &g.Version, &g.RosterVersion)
+	if err != nil {
+		return Game{}, err
+	}
+	g.Roster.Capacity = g.EffectiveCapacity()
+
+	return g, nil
+}
+
+func (g *Game) Open(ctx context.Context, tx pgx.Tx) (bool, error) {
+	// Use the database clock after acquiring the lock. now() is fixed at
+	// transaction start and a queued writer may have waited past kickoff.
+	var started bool
+	if err := tx.QueryRow(ctx, "SELECT clock_timestamp() >= $1::timestamptz", g.StartsAt).Scan(&started); err != nil {
+		return false, err
+	}
+	return g.Status == "PUBLISHED" && !g.Frozen && !started, nil
+}
+
+func (g *Game) Counts(ctx context.Context, tx pgx.Tx) error {
+	return tx.QueryRow(ctx, `
+		SELECT count(*) FILTER (WHERE status='MAIN'), count(*) FILTER (WHERE status='WAITLIST')
+		FROM registration WHERE team_id=$1 AND game_id=$2 AND status IN ('MAIN','WAITLIST')`,
+		g.TeamID, g.GameID).Scan(&g.Roster.MainCount, &g.Roster.WaitingCount)
+}
+
+// Remove is called only after checking the active registration and the
+// caller's right to remove it under the same game lock.
+func (g *Game) Remove(ctx context.Context, tx pgx.Tx, id, status, reason string) error {
+	g.Registration = &Registration{Status: "LEFT"}
+	g.Action, g.Reason = "REGISTRATION_LEFT", reason
+	err := tx.QueryRow(ctx, `
+		UPDATE registration SET status='LEFT', left_at=clock_timestamp()
+		WHERE team_id=$1 AND game_id=$2 AND id=$3 AND status=$4 RETURNING id`,
+		g.TeamID, g.GameID, id, status).Scan(&g.Registration.ID)
+	if err != nil || status != "MAIN" {
+		return err
+	}
+	g.Roster.MainCount--
+	return g.Promote(ctx, tx)
+}

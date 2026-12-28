@@ -6,6 +6,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/LedLimon/quizzy/backend/internal/roster/queue"
 )
 
 type setupCandidate struct {
@@ -37,9 +40,42 @@ func advanceUnbound(ctx context.Context, tx pgx.Tx, chatID int64) (int64, error)
 	return revision, err
 }
 
-// A return also proves a departure, even if "left" arrives later. Never lock
-// games here: a game writer may already be waiting for this membership.
+// Both a standalone check and a login/inbox transaction can discover a
+// departure. Roll back to a savepoint (or release the whole transaction)
+// before waiting for a competing roster writer to release the game.
+func membershipTransaction(ctx context.Context, db interface {
+	Begin(context.Context) (pgx.Tx, error)
+}, apply func(pgx.Tx) error) error {
+	for attempt := 0; ; attempt++ {
+		err := pgx.BeginFunc(ctx, db, apply)
+		var busy *pgconn.PgError
+		if attempt >= 40 || !errors.As(err, &busy) || busy.Code != "55P03" {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+}
+
+func deactivateMember(ctx context.Context, tx pgx.Tx, chatID int64, memberID string, version int64, checked time.Time, wasActive bool) error {
+	tag, err := tx.Exec(ctx, deactivate, chatID, memberID, version, checked, wasActive)
+	if err != nil || tag.RowsAffected() == 0 {
+		return err
+	}
+	return queue.Depart(ctx, tx, memberID, checked.Add(time.Microsecond))
+}
+
+// A return also proves a departure, even if "left" arrives later.
 func MembershipChange(ctx context.Context, tx pgx.Tx, chatID, userID, date, updateID int64, joined bool) error {
+	return membershipTransaction(ctx, tx, func(sub pgx.Tx) error {
+		return membershipChange(ctx, sub, chatID, userID, date, updateID, joined)
+	})
+}
+
+func membershipChange(ctx context.Context, tx pgx.Tx, chatID, userID, date, updateID int64, joined bool) error {
 	// Serialize with first setup, which may not have inserted a member yet.
 	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", chatID); err != nil {
 		return err
@@ -104,5 +140,10 @@ func MembershipChange(ctx context.Context, tx pgx.Tx, chatID, userID, date, upda
 			role = CASE WHEN role_granted_at >= $2 THEN role ELSE 'PLAYER' END,
 			role_granted_at = CASE WHEN role_granted_at >= $2 THEN role_granted_at END
 		WHERE id = $1`, memberID, cutoff, presence)
-	return err
+	if err != nil {
+		return err
+	}
+	// A confirmed join preserves a signup accepted in the same second.
+	// Keep the conservative one-second boundary for grants of authority.
+	return queue.Depart(ctx, tx, memberID, presence)
 }

@@ -51,7 +51,9 @@ func (a Access) CheckLink(ctx context.Context, key string, telegramID int64) (Li
 func (l Link) Apply(ctx context.Context, tx pgx.Tx) (*string, error) {
 	if !l.present {
 		if l.memberID != nil {
-			if _, err := tx.Exec(ctx, deactivate, l.chatID, *l.memberID, l.version, l.verified, l.wasActive); err != nil {
+			if err := membershipTransaction(ctx, tx, func(sub pgx.Tx) error {
+				return deactivateMember(ctx, sub, l.chatID, *l.memberID, l.version, l.verified, l.wasActive)
+			}); err != nil {
 				return nil, ErrUnavailable
 			}
 		} else if l.teamID != "" {
