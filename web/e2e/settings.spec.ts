@@ -118,38 +118,56 @@ test('через «Все игры» настройки и права изоли
   expect(writes[1]).toMatchObject({ team: south.teamId, body: { expectedVersion: 3, city: 'Тула', defaults } });
 });
 
-for (const stale of [false, true]) {
-  test('новая игра использует сохранённый пояс, если профиль ' + (stale ? 'устарел' : 'недоступен'), async ({ page }) => {
-    const { profile } = await start(page);
+for (const { scenario, stale, restored } of [
+  { scenario: 'недоступен', stale: false, restored: false },
+  { scenario: 'устарел', stale: true, restored: false },
+  { scenario: 'обновился после ошибки', stale: false, restored: true },
+  { scenario: 'обновился после старого ответа', stale: true, restored: true },
+]) {
+  test('пояс новой игры, если профиль ' + scenario, async ({ page }) => {
+    await page.clock.install();
+    const { profile, configs } = await start(page);
     await button(page, 'Настройки').tap();
     await button(page, 'Команда и игры').tap();
     await page.getByLabel('Часовой пояс').fill('Asia/Omsk');
     await page.route('**/api/v1/me', route => stale
       ? route.fulfill({ json: { ...profile, teams: [{ ...north, teamName: 'Новый Север' }] } })
-      : route.fulfill({ status: 500, json: { code: 'INTERNAL_ERROR' } }));
+      : route.fulfill({ status: 500, json: { code: 'INTERNAL_ERROR' } }), { times: 1 });
     await button(page, 'Сохранить настройки').tap();
     await expect(dialog(page)).toContainText('Настройки сохранены');
     await button(page, '‹ Все игры').tap();
     if (stale) await expect(page.getByLabel('Команда', { exact: true })).toContainText('Новый Север');
     else await expect(page.getByRole('alert')).toContainText('Не удалось обновить профиль');
 
+    const config = configs.get(north.teamId)!;
+    if (restored) {
+      // Another captain has restored the old zone before the next profile poll.
+      config.timeZone = north.timeZone;
+      config.version++;
+      profile.teams = [{ ...north, teamName: 'Север после опроса' }];
+      await page.clock.runFor(15000);
+      await expect(page.getByLabel('Команда', { exact: true })).toContainText('Север после опроса');
+    }
+
     const path = '**/api/v1/teams/' + north.teamId;
     await page.route(path + '/games', route => route.fulfill({ status: 201, json: { ...detail, game: {
-      ...detail.game, status: 'DRAFT', timeZone: 'Asia/Omsk',
+      ...detail.game, status: 'DRAFT', timeZone: config.timeZone,
       conditions: { ...detail.game.conditions, startsAt: route.request().postDataJSON().fields.startsAt },
     } } }));
     const range = page.waitForRequest(path + '/manage/games?*');
     await button(page, 'Управление').tap();
     await button(page, '＋ Создать вручную').tap();
-    await page.getByLabel('Название', { exact: true }).fill('Квиз в Омске');
+    await page.getByLabel('Название', { exact: true }).fill('Вечерний квиз');
     await page.getByLabel('Начало', { exact: true }).fill('2026-12-24T20:00');
     await page.getByLabel('Площадка', { exact: true }).fill('Клуб');
-    await page.getByLabel('Адрес', { exact: true }).fill('Омск, ул. Мира, 1');
+    await page.getByLabel('Адрес', { exact: true }).fill('ул. Мира, 1');
     const draft = page.waitForRequest(path + '/games');
     await button(page, 'Сохранить черновик').tap();
     await expect(dialog(page)).toContainText('Черновик сохранён');
-    expect((await draft).postDataJSON().fields.startsAt).toBe('2026-12-24T14:00:00.000Z');
-    expect(new URL((await range).url()).searchParams.get('from')).toBe('2026-12-21T18:00:00.000Z');
+    expect((await draft).postDataJSON().fields.startsAt)
+      .toBe(restored ? '2026-12-24T17:00:00.000Z' : '2026-12-24T14:00:00.000Z');
+    expect(new URL((await range).url()).searchParams.get('from'))
+      .toBe(restored ? '2026-12-21T21:00:00.000Z' : '2026-12-21T18:00:00.000Z');
   });
 }
 

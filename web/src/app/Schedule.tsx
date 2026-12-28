@@ -32,7 +32,7 @@ export function Schedule({ session, expire, logout }: {
   const [problem, setProblem] = useState('');
   const [attempt, setAttempt] = useState(0);
   const userId = useRef<string | undefined>(undefined);
-  const savedZones = useRef(new Map<string, { memberId: string; previous: string; timeZone: string }>());
+  const nextProfileZone = useRef<{ teamId: string; memberId: string; previous: string; timeZone: string } | undefined>(undefined);
   const scroll = useRef<HTMLElement>(null);
   const allTab = useRef<HTMLButtonElement>(null);
 
@@ -60,18 +60,19 @@ export function Schedule({ session, expire, logout }: {
       request?.abort();
       request = new AbortController();
       const { signal } = request;
+      // Only the read immediately following PATCH may return the pre-save zone.
+      // Consume the override even on failure so later edits by other captains win.
+      const saved = nextProfileZone.current;
+      nextProfileZone.current = undefined;
       try {
         const me = await session.api.get('/me', {}, signal);
         if (signal.aborted) return;
         // A second WebView can replace our same-origin cookie.
         if (userId.current && userId.current !== me.userId) return expire();
         userId.current = me.userId;
-        // A profile read can still return the zone from before the settings write.
-        // Keep only that field until /me catches up, always accepting fresh permissions.
-        for (const [teamId, saved] of savedZones.current) {
-          const member = me.teams.find(t => t.teamId === teamId && t.memberId === saved.memberId);
+        if (saved) {
+          const member = me.teams.find(t => t.teamId === saved.teamId && t.memberId === saved.memberId);
           if (member?.timeZone === saved.previous) member.timeZone = saved.timeZone;
-          else savedZones.current.delete(teamId);
         }
         setSelected(current => {
           const id = current ?? me.suggestedTeamId ?? '';
@@ -126,7 +127,7 @@ export function Schedule({ session, expire, logout }: {
     if (hide) setProfile(undefined);
     else if (team && timeZone && timeZone !== team.timeZone) {
       const { teamId, memberId } = team;
-      savedZones.current.set(teamId, { memberId, previous: team.timeZone, timeZone });
+      nextProfileZone.current = { teamId, memberId, previous: team.timeZone, timeZone };
       setProfile(current => current && {
         ...current,
         me: { ...current.me, teams: current.me.teams.map(t =>
