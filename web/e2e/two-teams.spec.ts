@@ -2,8 +2,8 @@ import { expect } from '@playwright/test';
 import type { Page, Response } from '@playwright/test';
 import { callbackUpdate } from '../../tools/telegram-probe/scenario.mjs';
 import type { Schema } from '../src/api/client';
-import { test, north, bridges, yulia, petya, dima } from './backend';
-import { openApp, week } from './week';
+import { test, north, bridges, yulia, petya, dima, bot as botUser } from './backend';
+import { login, membership, openApp, week } from './week';
 
 test.use({ ignoreHTTPSErrors: true });
 test.setTimeout(90_000);
@@ -220,5 +220,238 @@ test('A05 · после выхода первого из трёх ожидающ
   const messages = bot.calls.slice(start).filter(c => c.method === 'sendMessage');
   expect(messages).toHaveLength(1);
   expect(messages[0].body.text).toContain('tg://user?id=' + second.id);
+  await Promise.all([a.close(), b.close()]);
+});
+
+test('Права двух команд, передача задачи, уход администратора и восстановление закрепа', async ({ backend, page, browser }) => {
+  const { a, b, a2, b1 } = await week(backend);
+  const { url, webhook, bot, idle } = backend;
+  const before = await b.api(b1);
+  const pin = bot.pin(bridges.id);
+  const start = bot.calls.length;
+  const guest = { guestName: 'Чужой гость' };
+  await a.api(b1 + '/registrations', 'POST', guest, 403);
+  await a.api(b1.replace(b.path, a.path) + '/registrations', 'POST', guest, 404);
+  const julia = await login(url, yulia, a.key);
+  await julia.api(b1, 'GET', undefined, 404);
+  await julia.api(a2 + '/registrations', 'POST', guest, 403);
+
+  const tap = (p: Page, name: string | RegExp) => p.getByRole('button', { name, exact: typeof name === 'string' }).tap();
+  async function transfer(p: Page, captain: typeof yulia) {
+    await tap(p, /Пора бронировать/);
+    await tap(p, 'Условия, лимиты и капитан');
+    await p.getByLabel('Капитан', { exact: true }).selectOption({ label: captain.first_name });
+    await tap(p, 'Проверить изменения');
+    await tap(p, 'Подтвердить изменения');
+  }
+  await openApp(page, url, dima, a.key);
+  await tab(page, 'Все игры');
+  await tap(page, 'Управление');
+  await transfer(page, yulia);
+  await expect(page.getByRole('dialog')).toContainText('Изменения сохранены');
+  const assigned = await browser.newPage();
+  await openApp(assigned, url, yulia, a.key);
+  await tab(assigned, 'Все игры');
+  await expect(assigned.getByRole('button', { name: /Настройки|^Управление$/ })).toHaveCount(0);
+  await transfer(assigned, petya);
+  await expect(assigned.getByRole('dialog')).toHaveCount(0);
+  await expect(assigned.getByText('Капитан · Петя')).toBeVisible();
+  await expect(assigned.getByRole('button', { name: 'Управлять игрой' })).toHaveCount(0);
+  await julia.api(a2 + '/registrations', 'POST', guest, 403);
+  await julia.api(a.path + '/tasks', 'GET', undefined, 403);
+  const next = await browser.newPage();
+  await openApp(next, url, petya, a.key);
+  await tab(next, 'Все игры');
+  await tap(next, /Пора бронировать/);
+  await expect(next.getByRole('dialog')).toContainText('Капитан · Петя');
+  await Promise.all([assigned.close(), next.close()]);
+
+  const { id, title, type } = north;
+  const chat = { id, title, type };
+  const oldAdmin = await login(url, north.admin, a.key);
+  await membership(backend, north, 50, north.admin, 'left');
+  await oldAdmin.api(a2, 'GET', undefined, 404);
+  await tap(page, '‹ Все игры');
+  await tap(page, 'Настройки');
+  await tap(page, 'Участники и роли');
+  await expect(page.getByRole('dialog')).toContainText('вернуть управление через /setup');
+  await expect(page.getByLabel('Роль · Юля')).toHaveCount(0);
+  await tap(page, '‹ Настройки');
+  bot.setStatus(id, yulia.id, 'administrator');
+  await webhook({ update_id: 51, message: { message_id: 51, chat, from: yulia, text: '/setup' } });
+  await idle();
+  await backend.verifyRecovery(a.teamId);
+  const recovered = await browser.newPage();
+  await openApp(recovered, url, yulia, a.key);
+  await tab(recovered, 'Все игры');
+  await tap(recovered, 'Настройки');
+  await tap(recovered, 'Участники и роли');
+  await expect(recovered.getByLabel('Роль · Юля')).toHaveValue('ADMIN');
+  await expect(recovered.getByLabel('Роль · Юля')).toBeDisabled();
+  await expect(recovered.getByLabel('Роль · Петя')).toBeEnabled();
+
+  const original = bot.pin(id);
+  bot.deletePin(id);
+  await membership(backend, north, 52, botUser, 'member');
+  await tap(page, 'Проверить доставку');
+  await expect(page.getByRole('dialog')).toContainText('Боту нужны права');
+  await expect(page.getByRole('button', { name: 'Восстановить закреп' })).toHaveCount(0);
+  await membership(backend, north, 53, botUser, 'administrator');
+  await tap(page, 'Проверить доставку');
+  await tap(page, 'Восстановить закреп');
+  await expect(page.getByRole('dialog')).toContainText('обновляем закреп');
+  await idle();
+  await tap(page, 'Проверить доставку');
+  await expect(page.getByRole('dialog')).toContainText('Закреп в чате');
+  const current = bot.pin(id);
+  expect(current.message.message_id).not.toBe(original.message.message_id);
+  expect(current.text).toBe(original.text);
+  const writes = bot.calls.slice(start).filter(c => /^(edit|send|pin)/.test(c.method));
+  expect(writes.every(c => c.body.chat_id === id)).toBe(true);
+  expect(writes.filter(c => c.method === 'sendRichMessage')).toHaveLength(1);
+  expect(writes.filter(c => c.method === 'pinChatMessage')).toHaveLength(1);
+  expect(bot.pin(bridges.id)).toEqual(pin);
+  expect(await b.api(b1)).toEqual(before);
+  await Promise.all([a.close(), b.close(), oldAdmin.close(), julia.close(), recovered.close()]);
+});
+
+test('Расширение состава, два архива и поздняя замена из резерва после перезапуска', async ({ backend, page }) => {
+  const { a, b, a2, b1, b2 } = await week(backend);
+  const { bot, idle } = backend;
+  const detail = () => a.api<Schema['GameDetail']>(a2);
+  const { game } = await detail();
+  const registration = game.myRegistration!;
+  const leave = new URLSearchParams({
+    registrationId: registration.registrationId, expectedStatus: registration.status,
+    expectedWarnBeforeLeave: String(game.actions.warnBeforeLeave),
+  });
+  await a.api(a2 + '/registrations/me?' + leave, 'DELETE');
+  await a.api(a2 + '/registrations/me', 'PUT');
+  for (const user of [yulia, petya, ...north.players.slice(-2)]) {
+    const actor = await login(backend.url, user, a.key);
+    await actor.api(a2 + '/registrations/me', 'PUT');
+    await actor.close();
+  }
+  await idle();
+  const initial = await detail();
+  expect(initial.game.roster).toEqual({ mainCount: 6, capacity: 6, waitingCount: 3 });
+  const queue = initial.lineup!.waitlist;
+  const start = bot.calls.length;
+  const tap = (name: string) => page.getByRole('button', { name, exact: true }).tap();
+  await openApp(page, backend.url, dima, a.key);
+  await tab(page, 'Все игры');
+  await tap('Управление');
+  await tap('Следующая');
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('article').filter({ hasText: '60 секунд' }).getByRole('button', { name: 'Изменить' }).tap();
+  const enabled = dialog.getByLabel('Вести резерв');
+  await enabled.uncheck();
+  await tap('Проверить изменения');
+  await expect(dialog).toContainText('В резерве есть игроки');
+  expect(await detail()).toEqual(initial);
+  await enabled.check();
+  await dialog.getByLabel('Лимит', { exact: true }).fill('8');
+  await tap('Проверить изменения');
+  await tap('Подтвердить изменения');
+  await expect(dialog).toContainText('Изменения сохранены');
+  await idle();
+  const expanded = await detail();
+  expect(expanded.lineup!.main).toEqual([...initial.lineup!.main, ...queue.slice(0, 2)]);
+  expect(expanded.lineup!.waitlist).toEqual(queue.slice(2));
+  const notices = bot.calls.slice(start).filter(c => c.method === 'sendMessage' && c.body.text.includes('освободилось место'));
+  expect(notices).toHaveLength(2);
+  for (const user of [petya, north.players.at(-2)!]) {
+    expect(notices.some(c => c.body.chat_id === north.id && c.body.text.includes('tg://user?id=' + user.id))).toBe(true);
+  }
+
+  await a.api(a2 + '/registrations', 'POST', { guestName: 'Ира' });
+  const lineup = (await detail()).lineup!;
+  const result = { expectedVersion: 0, attendedRegistrationIds: [], score: 0, place: null, totalTeams: null };
+  await a.api(a2 + '/result', 'PUT', result, 409);
+  await backend.finish(game.gameId);
+  for (const path of [b1, b2]) await backend.finish((await b.api<Schema['GameDetail']>(path)).game.gameId);
+  await idle();
+  expect(bot.pin(north.id).text).not.toContain('60 секунд');
+  expect(bot.pin(north.id).text).toContain('Свояк');
+  await backend.restart();
+  await page.reload();
+  await tap('Архив');
+  await expect(card(page)).toHaveCount(1);
+  await expect(card(page)).toContainText('Запись · В составе');
+  await expect(card(page, bridges)).toBeVisible();
+  await expect(page.getByRole('article', { name: 'Кино' })).toHaveCount(0);
+  await tab(page, 'Все игры');
+  await page.getByLabel('Команда', { exact: true }).selectOption(b.teamId);
+  await expect(page.getByRole('article', { name: 'Кино' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Внести итоги' })).toHaveCount(0);
+  await a.api(b1 + '/result', 'PUT', result, 403);
+  const foreign = await b.api<Schema['GameDetail']>(b1);
+  for (const invalid of [{ place: 0 }, { totalTeams: 0 }, { place: 3, totalTeams: 2 }, { totalTeams: 2.5 },
+    { attendedRegistrationIds: [foreign.snapshot!.lineup.main[0].registrationId] }]) {
+    await a.api(a2 + '/result', 'PUT', { ...result, ...invalid }, 422);
+  }
+  expect((await detail()).game.result).toBeNull();
+
+  await tab(page, 'Мои игры');
+  await tap('Внести итоги');
+  await expect(page.getByRole('checkbox', { checked: true })).toHaveCount(8);
+  await expect(page.getByRole('checkbox', { checked: false })).toHaveCount(2);
+  await tap('К архиву');
+  expect((await detail()).game.result).toBeNull();
+  await tap('Внести итоги');
+  await tap('Сохранить итоги');
+  const outcome = page.getByRole('region', { name: 'Итоги игры' });
+  await expect(outcome).toContainText('Явка · 8');
+  expect((await detail()).game.result).toMatchObject({ version: 1, score: null, place: null, totalTeams: null });
+  await a.api(a2 + '/result', 'PUT', result, 409);
+  await backend.restart();
+  await page.reload();
+  await tap('Архив');
+  await tap('Изменить итоги');
+  await page.getByRole('checkbox', { name: 'Дима' }).uncheck();
+  const place = page.getByLabel('Место', { exact: true });
+  const teams = page.getByLabel('Всего команд', { exact: true });
+  await place.fill('0');
+  await teams.fill('0');
+  await tap('Сохранить итоги');
+  await expect(place).toHaveAttribute('aria-invalid', 'true');
+  await expect(teams).toHaveAttribute('aria-invalid', 'true');
+  await place.fill('3');
+  await teams.fill('2,5');
+  await tap('Сохранить итоги');
+  await expect(teams).toHaveAttribute('aria-invalid', 'true');
+  await teams.fill('2');
+  await tap('Сохранить итоги');
+  await expect(page.getByText('Место не может быть больше числа команд')).toBeVisible();
+  await teams.fill('');
+  await page.getByLabel('Баллы').fill('0');
+  await tap('Сохранить итоги');
+  await expect(outcome).toContainText('Баллы · 0');
+  await expect(outcome).toContainText('Явка · 7');
+  await expect(outcome).toContainText('3-е место');
+  await tap('Изменить итоги');
+  await page.getByRole('checkbox', { name: /Ира/ }).check();
+  await page.getByLabel('Баллы').fill('48,5');
+  await teams.fill('25');
+  await tap('Сохранить итоги');
+  await expect(outcome).toContainText('3-е место из 25');
+  await backend.restart();
+  await page.reload();
+  await tap('Архив');
+  for (const text of ['Баллы · 48,5', '3-е место из 25', 'Явка · 8', 'Не пришёл']) await expect(card(page)).toContainText(text);
+  const saved = await detail();
+  expect(saved.game.result?.version).toBe(3);
+  expect(saved.snapshot!.lineup).toEqual(lineup);
+  expect(saved.game.result!.attendedRegistrationIds.sort()).toEqual([
+    ...lineup.main.filter(p => p.displayName !== dima.first_name), lineup.waitlist[1],
+  ].map(p => p.registrationId).sort());
+
+  await membership(backend, bridges, 60, dima, 'left');
+  await a.api(b1, 'GET', undefined, 404);
+  await page.reload();
+  await tap('Архив');
+  await expect(card(page)).toContainText('Не пришёл');
+  await expect(card(page, bridges)).toHaveCount(0);
+  expect(await b.api(b1)).toEqual(foreign);
   await Promise.all([a.close(), b.close()]);
 });

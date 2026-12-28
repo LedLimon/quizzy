@@ -9,6 +9,17 @@ import example from '../../contracts/examples/game.json' with { type: 'json' };
 
 type User = typeof dima;
 
+export async function membership(backend: Backend, team: typeof north, update_id: number, user: User,
+  status: 'member' | 'administrator' | 'left') {
+  const { id, title, type } = team;
+  backend.bot.setStatus(id, user.id, status);
+  await backend.webhook({ update_id, [user.is_bot ? 'my_chat_member' : 'chat_member']: {
+    chat: { id, title, type }, date: Math.floor(Date.now() / 1000),
+    new_chat_member: { user, status, can_pin_messages: status === 'administrator' },
+  } });
+  await backend.idle();
+}
+
 function launch(user: User, key: string) {
   const fields = new URLSearchParams({
     auth_date: String(Math.floor(Date.now() / 1000)), query_id: randomUUID(),
@@ -29,13 +40,14 @@ export async function openApp(page: Page, url: string, user: User, key: string) 
   await expect(page.getByRole('heading', { name: 'Мои игры' })).toBeVisible();
 }
 
-async function login(url: string, user: User, key: string) {
+export async function login(url: string, user: User, key: string) {
   const client = await request.newContext({ baseURL: url, ignoreHTTPSErrors: true, failOnStatusCode: true, maxRedirects: 0 });
   let token = '';
-  async function api<T>(path: string, method = 'GET', data?: unknown): Promise<T> {
+  async function api<T>(path: string, method = 'GET', data?: unknown, expectedError?: number): Promise<T> {
     const headers: Record<string, string> = { 'Idempotency-Key': randomUUID() };
     if (token) headers['X-CSRF-Token'] = token;
-    const response = await client.fetch('/api/v1' + path, { method, headers, data });
+    const response = await client.fetch('/api/v1' + path, { method, headers, data, failOnStatusCode: !expectedError });
+    if (expectedError) expect(response.status(), method + ' ' + path).toBe(expectedError);
     return response.json();
   }
   const auth = await api<Schema['Session']>('/auth/telegram', 'POST', { initData: launch(user, key) });

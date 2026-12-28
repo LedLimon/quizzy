@@ -26,7 +26,7 @@ export const bridges = {
   players: [dima, player(5000000009, 'Рома'), ...players(18, 6)],
 };
 
-const bot = { id: 1001, is_bot: true, username: 'quizzy_fixture_bot', first_name: 'Quizzy' };
+export const bot = { id: 1001, is_bot: true, username: 'quizzy_fixture_bot', first_name: 'Quizzy' };
 type Format = 'rich' | 'text';
 type Button = { text: string; url?: string; callback_data?: string };
 type Message = {
@@ -41,6 +41,7 @@ type Call = { method: string; body: {
 } };
 
 async function telegram() {
+  const statuses = new Map<string, string>();
   let outage = false;
   let failures = 0;
   let webhook: { url: string; secret: string };
@@ -62,8 +63,9 @@ async function telegram() {
           if (!team) break;
           const user = [bot, team.admin, team.captain, ...team.players].find(u => u.id === body.user_id);
           if (!user) return { ok: true, result: { user: { id: body.user_id }, status: 'left' } };
-          const status = user === bot || user === team.admin ? 'administrator' : 'member';
-          return { ok: true, result: { user, status, can_pin_messages: user === bot } };
+          const status = statuses.get(team.id + ':' + user.id) ??
+            (user === bot || user === team.admin ? 'administrator' : 'member');
+          return { ok: true, result: { user, status, can_pin_messages: user === bot && status === 'administrator' } };
         }
         case 'editMessageText':
           if (outage && team === north) {
@@ -78,6 +80,13 @@ async function telegram() {
     port: new URL(mock.baseUrl).port,
     get webhook() { return webhook; },
     calls: mock.calls as Call[],
+    setStatus(chat: number, user: number, status: string) {
+      statuses.set(chat + ':' + user, status);
+    },
+    deletePin(chat: number) {
+      expect(mock.messages.delete(chat + ':' + mock.pins.get(chat))).toBe(true);
+      mock.pins.delete(chat);
+    },
     failEdits() { outage = true; },
     get failures() { return failures; },
     pin(chat: number) {
@@ -108,7 +117,7 @@ async function compile(dir: string) {
     'run', '--rm', '--mount', `type=bind,source=${cwd},target=/src,readonly`,
     '--mount', `type=bind,source=${dir},target=/out`, '-w', '/src',
     '-v', 'quizzy-19-gomod:/go/pkg/mod', '-v', 'quizzy-19-gocache:/root/.cache/go-build',
-    '-e', 'GOOS=windows', '-e', 'GOARCH=amd64', '-e', 'CGO_ENABLED=0',
+    '-e', 'GOOS=windows', '-e', 'GOARCH=amd64', '-e', 'CGO_ENABLED=0', '-e', 'GOMAXPROCS=2',
     'golang:1.27.5-bookworm', 'go', ...args, '/out/server.exe', pkg,
   ]);
   return join(dir, 'server.exe');
@@ -119,6 +128,9 @@ export type Backend = {
   bot: Awaited<ReturnType<typeof telegram>>;
   webhook(data: object): Promise<void>;
   idle(): Promise<void>;
+  deadline(gameId: string): Promise<void>;
+  verifySlots(gameId: string): Promise<void>;
+  verifyRecovery(teamId: string): Promise<void>;
   finish(gameId: string): Promise<void>;
   race(gameId: string, act: () => Promise<unknown>): Promise<void>;
   pendingEdit(gameId: string): Promise<void>;
@@ -175,6 +187,9 @@ export const test = base.extend<{ backend: Backend; format: Format }, { binary: 
           expect(response.status()).toBe(200);
         },
         idle: () => command('idle', 'idle'),
+        deadline: gameId => command('deadline ' + gameId, 'deadline'),
+        verifySlots: gameId => command('slots ' + gameId, 'slots'),
+        verifyRecovery: teamId => command('recovered ' + teamId, 'recovered'),
         finish: gameId => command('finish ' + gameId, 'finished'),
         async race(gameId, act) {
           await command('race ' + gameId, 'locked');
