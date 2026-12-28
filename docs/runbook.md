@@ -56,6 +56,22 @@ docker compose --env-file .env -f infra/compose.yaml exec db psql -h db -U quizb
 
 Ожидаемый результат — одна строка с `id = 1`. Compose хранит данные в именованном томе `postgres_data`. Используйте `down` без флага `--volumes`, чтобы сохранить данные. Для нескольких локальных копий задайте отдельные `COMPOSE_PROJECT_NAME` и `POSTGRES_PORT` в `.env` каждой копии.
 
+## Входящие события Telegram
+
+При `EXTERNAL_DELIVERY_ENABLED=false` команда `serve` не регистрирует webhook, не запускает polling и не обрабатывает очередь Telegram. Для локальной проверки без доступа к Telegram выполните из `backend/` команды ниже. Нужен Docker. Тесты поднимают PostgreSQL и заменяют HTTP-транспорт Bot API.
+
+```sh
+go test -count=1 -v -run 'TestSetup' ./internal/teams
+go test -count=1 -v ./internal/telegram
+```
+
+Для стенда используйте отдельного бота и одну БД на бота. Задайте `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME`, `PUBLIC_BASE_URL` с HTTPS и `EXTERNAL_DELIVERY_ENABLED=true`. После `quizbot migrate` запустите `quizbot serve`. Выберите один режим.
+
+- При `TELEGRAM_UPDATE_MODE=webhook` задайте `TELEGRAM_WEBHOOK_SECRET`. При старте сервис вызывает `setWebhook` для `/telegram/webhook`. На прокси завершайте TLS, перезаписывайте `X-Forwarded-Proto` значением `https` и передавайте `X-Telegram-Bot-Api-Secret-Token`. Закройте прямой доступ к порту приложения.
+- При `TELEGRAM_UPDATE_MODE=polling` запускайте один экземпляр. Для бота с действующим webhook запуск прервётся. Сервис не удаляет webhook и не сбрасывает накопленные обновления.
+
+В группе назначьте бота администратором с правами отправлять и закреплять сообщения. Администратор Telegram выполняет `/setup` от своего имени. Первое подключение ставит в очередь `REFRESH_PIN`. Для проверки повторов смотрите `status`, `attempts`, `lease_until` и `processed_at` в `telegram_inbox`. После сбоя обработчик подберёт событие по истечении минутной аренды. Утрата прав бота приостанавливает доставку в конкретную группу до восстановления прав.
+
 ## Проверки pull request
 
 Для PR в `main` [PR checks](../.github/workflows/ci.yml) запускает три задания независимо друг от друга на Linux. Публикация `prototype/` выполняется отдельным [процессом Pages](../.github/workflows/pages.yml).
