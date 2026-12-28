@@ -97,9 +97,12 @@ func (c *Client) Configure(ctx context.Context, webhookURL, secret string) error
 }
 
 type chat struct {
-	ID    int64  `json:"id"`
-	Type  string `json:"type"`
-	Title string `json:"title"`
+	ID          int64  `json:"id"`
+	Type        string `json:"type"`
+	Title       string `json:"title"`
+	Permissions struct {
+		CanSend bool `json:"can_send_messages"`
+	} `json:"permissions"`
 }
 
 func (g chat) group() bool {
@@ -119,7 +122,7 @@ func (c Client) CheckSetup(ctx context.Context, chatID, actorID int64) (teams.Se
 	if err != nil {
 		return teams.SetupInfo{}, err
 	}
-	if !bot.User.IsBot || !bot.canSend() {
+	if !bot.User.IsBot || !bot.canSendIn(g) {
 		return teams.SetupInfo{}, teams.ErrBotCannotSend
 	}
 	if !bot.canDeliver() {

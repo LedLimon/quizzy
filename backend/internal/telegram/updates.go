@@ -90,7 +90,7 @@ func (c Client) classify(u update) (string, event) {
 	case u.Bot != nil && u.Bot.Chat.group() && u.Bot.Date > 0:
 		b := u.Bot
 		if b.New.User.ID == c.BotID && b.New.User.IsBot {
-			return "bot", event{ChatID: b.Chat.ID, Date: b.Date, Allowed: b.New.canDeliver(), CanSend: b.New.canSend()}
+			return "bot", event{ChatID: b.Chat.ID, Date: b.Date, Allowed: b.New.canDeliver(), CanSend: b.New.canSendIn(b.Chat)}
 		}
 	case u.Member != nil && u.Member.Chat.group() && u.Member.Date > 0:
 		m := u.Member

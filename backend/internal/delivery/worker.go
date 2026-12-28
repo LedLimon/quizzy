@@ -83,7 +83,7 @@ func (w Worker) RunOnce(ctx context.Context) (bool, error) {
 	}
 	req, err := w.Prepare(ctx, l.Job)
 	if err != nil {
-		return true, w.finish(ctx, l, failure(err, true, l.attempt))
+		return true, w.finish(ctx, l, l.failure(err, true))
 	}
 	if l.PinMessageID > 0 && !req.Edit {
 		return true, w.finish(ctx, l, outcome{status: "FAILED", reason: "existing pin requires edit"})
@@ -99,7 +99,7 @@ func (w Worker) RunOnce(ctx context.Context) (bool, error) {
 	id, err := req.Send(ctx)
 	result := outcome{status: "SENT", messageID: id}
 	if err != nil {
-		result = failure(err, req.Edit, l.attempt)
+		result = l.failure(err, req.Edit)
 	} else if l.PinMessageID > 0 && id != 0 && id != l.PinMessageID {
 		result = outcome{status: "FAILED", reason: "unexpected pin message ID"}
 	} else if l.PinMessageID > 0 {
@@ -116,6 +116,15 @@ type outcome struct {
 	delay       time.Duration
 	messageID   int64
 	rateLimited bool
+}
+
+// A definitive rejection of an operator-supplied target requires a new
+// decision. Do not retry the same number or create a replacement unaided.
+func (l lease) failure(err error, safeToRepeat bool) outcome {
+	if l.manualPin && l.PinMessageID > 0 && errors.Is(err, ErrPermanent) {
+		return outcome{status: "UNKNOWN", reason: "check rejected pin number"}
+	}
+	return failure(err, safeToRepeat, l.attempt)
 }
 
 // Store only safe reasons. Raw HTTP errors may include bot tokens or chat data.

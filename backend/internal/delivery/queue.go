@@ -75,6 +75,8 @@ type Review struct {
 	TeamID  string
 	JobID   string
 	Attempt int
+	// Required when a notification was attempted in a different chat.
+	CheckedChatID int64
 }
 
 var ErrStaleReview = errors.New("unknown delivery no longer matches review")
@@ -118,7 +120,14 @@ func (r Review) resolve(ctx context.Context, tx pgx.Tx, messageID *int64) error 
 	if err != nil {
 		return err
 	}
-	if reviewID(id, attempted, chatID) != r.JobID {
+	// Only ReadPin issues opaque review IDs. Legacy notifications with no
+	// recorded destination still use their own job ID and exact attempt.
+	if kind == "REFRESH_PIN" {
+		if reviewID(id, attempted, chatID) != r.JobID {
+			return ErrStaleReview
+		}
+	} else if id != r.JobID || (r.CheckedChatID != 0 && r.CheckedChatID != chatID) ||
+		(attempted != nil && *attempted != chatID && r.CheckedChatID != chatID) {
 		return ErrStaleReview
 	}
 	// Keep evidence on the inspected attempt, independent of subsequent

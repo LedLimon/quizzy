@@ -16,6 +16,7 @@ type lease struct {
 	id        string
 	attempt   int
 	checkChat bool
+	manualPin bool
 }
 
 // Keep a 429 effective even after its job is superseded. Only pre-upgrade
@@ -91,16 +92,16 @@ func (w Worker) claim(ctx context.Context) (lease, error) {
 func (w Worker) pinTarget(ctx context.Context, l *lease) error {
 	err := w.Pool.QueryRow(ctx, `
 		SELECT chat_id IS DISTINCT FROM $2 OR coalesce(message_id <= 0, false),
-			CASE WHEN chat_id = $2 THEN coalesce(message_id, 0) ELSE 0 END
+			CASE WHEN chat_id = $2 THEN coalesce(message_id, 0) ELSE 0 END, manual
 		FROM (
-			SELECT a.chat_id, coalesce(j.message_id, 0) AS message_id, j.updated_at AS observed_at
+			SELECT a.chat_id, coalesce(j.message_id, 0) AS message_id, j.updated_at AS observed_at, false AS manual
 			FROM delivery_job j LEFT JOIN delivery_attempt a ON a.job_id=j.id AND a.attempt=j.attempts
 			WHERE j.team_id=$1 AND j.kind='REFRESH_PIN' AND j.status='SENT'
 			UNION ALL
-			SELECT a.checked_chat_id, a.checked_message_id, a.checked_at
+			SELECT a.checked_chat_id, a.checked_message_id, a.checked_at, true
 			FROM delivery_job j JOIN delivery_attempt a ON a.job_id=j.id
 			WHERE j.team_id=$1 AND j.kind='REFRESH_PIN' AND a.checked_at IS NOT NULL
-		) history ORDER BY observed_at DESC LIMIT 1`, l.TeamID, l.ChatID).Scan(&l.checkChat, &l.PinMessageID)
+		) history ORDER BY observed_at DESC LIMIT 1`, l.TeamID, l.ChatID).Scan(&l.checkChat, &l.PinMessageID, &l.manualPin)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}

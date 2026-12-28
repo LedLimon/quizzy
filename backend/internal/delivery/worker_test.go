@@ -70,6 +70,7 @@ func TestJobWorker(t *testing.T) {
 	run("review after migration", testPinReviewChat)
 	run("rate limit across revisions", testPinRateLimit)
 	run("pending migration before claim or send", testPendingMigration)
+	run("correct a rejected pin number", testCorrectPinNumber)
 }
 
 func TestUpgradeUnboundPin(t *testing.T) {
@@ -94,7 +95,10 @@ func TestUpgradeUnboundPin(t *testing.T) {
 		INSERT INTO delivery_job(team_id, kind, dedupe_key, status, message_id, last_error, attempts)
 		SELECT id, 'REFRESH_PIN', 'legacy', 'SENT', 85, NULL, 1 FROM team WHERE public_key='north';
 		INSERT INTO delivery_job(team_id, kind, dedupe_key, status, last_error, attempts)
-		SELECT id, 'REFRESH_PIN', 'unknown', 'UNKNOWN', 'timeout', 1 FROM team WHERE public_key='bridges'`)
+		SELECT id, 'REFRESH_PIN', 'unknown', 'UNKNOWN', 'timeout', 1 FROM team WHERE public_key='bridges';
+		INSERT INTO delivery_job(team_id, kind, dedupe_key, status, last_error, attempts)
+		SELECT id, 'PROMOTED', k, 'UNKNOWN', 'timeout', 1 FROM team
+		CROSS JOIN (VALUES ('found'), ('absent')) keys(k) WHERE public_key='north'`)
 	if err := storage.Migrate(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
@@ -123,6 +127,20 @@ func TestUpgradeUnboundPin(t *testing.T) {
 		return 28, nil
 	}), true)
 	step(t, Worker{Pool: pool}, false)
+	for _, k := range []string{"found", "absent"} {
+		job := f.check(t, k, "UNKNOWN", 1)
+		r := Review{TeamID: testutil.North, JobID: job.id, Attempt: 1}
+		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			if k == "found" {
+				return r.Confirm(ctx, tx, 33)
+			}
+			return r.Retry(ctx, tx)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.check(t, "found", "SENT", 1)
+	f.check(t, "absent", "PENDING", 1)
 }
 
 type fixture struct {
@@ -487,6 +505,27 @@ func testReview(t *testing.T, f fixture) {
 	}
 	step(t, w, true)
 	f.check(t, "notice", "SENT", 3)
+
+	// A notification sent to a known previous chat must be rechecked at
+	// the current destination, even when the job and attempt match.
+	f.exec(t, `WITH j AS (
+		INSERT INTO delivery_job(team_id, kind, dedupe_key, status, last_error, attempts)
+		VALUES ($1,'PROMOTED','moved','UNKNOWN','timeout',1) RETURNING id
+	)
+	INSERT INTO delivery_attempt(job_id,attempt,chat_id) SELECT id,1,-807 FROM j`, f.a)
+	moved := f.check(t, "moved", "UNKNOWN", 1)
+	review := Review{TeamID: f.a, JobID: moved.id, Attempt: 1}
+	confirm := func(tx pgx.Tx) error { return review.Confirm(ctx, tx, 92) }
+	if err := pgx.BeginFunc(ctx, f.pool, confirm); !errors.Is(err, ErrStaleReview) {
+		t.Fatalf("accepted old destination: %v", err)
+	}
+	if err := f.pool.QueryRow(ctx, "SELECT chat_id FROM team WHERE id=$1", f.a).Scan(&review.CheckedChatID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pgx.BeginFunc(ctx, f.pool, confirm); err != nil {
+		t.Fatal(err)
+	}
+	f.check(t, "moved", "SENT", 1)
 }
 
 func testInterruption(t *testing.T, f fixture) {

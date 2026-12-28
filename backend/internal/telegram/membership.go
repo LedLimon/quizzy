@@ -45,6 +45,13 @@ func (m member) present() (bool, error) {
 	return false, unavailable
 }
 
+func (m member) canSendIn(group chat) bool {
+	if m.Status == "member" && m.CanSend == nil {
+		return group.Permissions.CanSend
+	}
+	return m.canSend()
+}
+
 func (m member) canSend() bool {
 	// Group administrators can send by default. can_send_messages is
 	// normally only present for restricted members.

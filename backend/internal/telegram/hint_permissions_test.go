@@ -29,13 +29,14 @@ func TestSetupHintPermissions(t *testing.T) {
 	const noSend = `"status":"administrator","can_pin_messages":true,"can_send_messages":false`
 	var sends []string
 	var permissions string
+	var groupCanSend bool
 	var rateLimited bool
 	var duringSend func()
 	client := Client{BotID: 42, Membership: Membership{Token: "test", Transport: transport(func(r *http.Request) (*http.Response, error) {
 		id := r.PostFormValue("chat_id")
 		switch r.URL.Path {
 		case "/bottest/getChat":
-			return reply(fmt.Sprintf(`{"id":%s,"type":"supergroup","title":"Test"}`, id))
+			return reply(fmt.Sprintf(`{"id":%s,"type":"supergroup","title":"Test","permissions":{"can_send_messages":%t}}`, id, groupCanSend))
 		case "/bottest/getChatMember":
 			if r.PostFormValue("user_id") != "42" {
 				t.Fatal("bot has insufficient rights to check the actor")
@@ -147,4 +148,9 @@ func TestSetupHintPermissions(t *testing.T) {
 	}
 	step(true)
 	check(14, "SENT")
+	setup(15, -7, `"status":"member"`, "FAILED")
+	groupCanSend = true
+	setup(16, -7, `"status":"member"`, "SENT")
+	setup(17, -7, `"status":"restricted","is_member":true,"can_send_messages":false`, "FAILED")
+	setup(18, -7, `"status":"kicked"`, "FAILED")
 }

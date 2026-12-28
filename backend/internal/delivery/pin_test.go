@@ -38,6 +38,54 @@ func (f fixture) pin(t *testing.T) Pin {
 	return pin
 }
 
+func testCorrectPinNumber(t *testing.T, f fixture) {
+	ctx := t.Context()
+	f.revision(t, 12)
+	step(t, f.worker(false, func(context.Context, Job) (int64, error) {
+		return 0, context.DeadlineExceeded
+	}), true)
+	confirm := func(p *PinAttempt, id int64) error {
+		t.Helper()
+		if p == nil {
+			t.Fatal("expected a fresh review")
+		}
+		return pgx.BeginFunc(ctx, f.pool, func(tx pgx.Tx) error {
+			return (Review{TeamID: f.a, JobID: p.JobID, Attempt: p.Attempt}).Confirm(ctx, tx, id)
+		})
+	}
+	first := f.pin(t).Review
+	if err := confirm(first, 53); err != nil {
+		t.Fatal(err)
+	}
+	step(t, Worker{Pool: f.pool, Prepare: func(_ context.Context, job Job) (Request, error) {
+		if job.PinMessageID != 53 {
+			t.Fatalf("unexpected target: %d", job.PinMessageID)
+		}
+		return Request{}, ErrPermanent
+	}}, true)
+	if err := confirm(first, 54); !errors.Is(err, ErrStaleReview) {
+		t.Fatalf("old form accepted: %v", err)
+	}
+	if err := confirm(f.pin(t).Review, 54); err != nil {
+		t.Fatal(err)
+	}
+	step(t, f.worker(true, func(_ context.Context, job Job) (int64, error) {
+		if job.PinMessageID != 54 {
+			t.Fatalf("correction lost: %d", job.PinMessageID)
+		}
+		return 0, ErrPermanent
+	}), true)
+	if err := confirm(f.pin(t).Review, 55); err != nil {
+		t.Fatal(err)
+	}
+	step(t, f.worker(true, func(_ context.Context, job Job) (int64, error) {
+		return job.PinMessageID, nil
+	}), true)
+	if s := f.check(t, "pin:12", "SENT", 4); s.messageID != 55 {
+		t.Fatalf("wrong post pinned: %+v", s)
+	}
+}
+
 func testPendingMigration(t *testing.T, f fixture) {
 	f.revision(t, 11)
 	l, err := (Worker{Pool: f.pool}).claim(t.Context())
