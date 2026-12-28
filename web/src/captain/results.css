@@ -1,0 +1,106 @@
+.game-results {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.results-heading, .results-numbers, .results-attendance {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--paper);
+}
+
+.results-heading h2 { font-size: 1.125rem; }
+.results-heading h3 { margin: 4px 0; font-size: 1rem; }
+.results-heading p { color: var(--muted); font-size: 0.875rem; }
+
+.results-editable, .results-people {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.results-editable { display: grid; gap: 12px; }
+
+.results-numbers {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.results-number { display: grid; gap: 4px; align-content: start; }
+
+.results-number label {
+  display: flex;
+  align-items: end;
+  min-height: 2.4em;
+  font-size: 0.8125rem;
+  font-weight: 650;
+  line-height: 1.2;
+}
+
+.results-number input {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--base);
+  color: var(--ink);
+  font: inherit;
+}
+
+.game-results input { scroll-margin-block-end: 68px; }
+.game-results input:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.results-number input[aria-invalid='true'] { border-color: var(--danger); }
+.results-error { color: var(--danger); font-size: 0.8125rem; }
+
+.results-count {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 8px;
+  margin-bottom: 8px;
+}
+
+.results-count h3 { margin: 0; font-size: 1rem; }
+.results-count p { color: var(--brand); font-size: 0.875rem; font-weight: 650; }
+.results-people + .results-people { margin-top: 12px; }
+.results-people legend { padding: 0; color: var(--muted); font-size: 0.875rem; font-weight: 650; }
+
+.results-people label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+
+.results-people label:last-child { border-bottom: 0; }
+.results-people small { color: var(--muted); }
+.results-people input { flex: 0 0 auto; width: 18px; height: 18px; margin: 0; accent-color: var(--brand); }
+
+.results-notice {
+  padding: 10px 12px;
+  border-radius: 10px;
+  color: var(--ink);
+  background: var(--tint);
+  font-size: 0.875rem;
+}
+
+.results-submit {
+  position: sticky;
+  bottom: 0;
+  display: grid;
+  gap: 6px;
+  padding-block: 6px;
+  background: var(--base);
+}
+
+.results-submit button:disabled { opacity: 0.65; }

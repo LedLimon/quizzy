@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { canEditGameResult } from '../api/archive';
 import type { Schema } from '../api/client';
 import { booking, organizerLink, priceText, venueAddress } from './GameCard';
 import { Icon } from './Icon';
@@ -25,7 +26,7 @@ function ResultSummary({ result }: { result: Schema['Result'] }) {
       <li>Явка · {result.attendedRegistrationIds.length}</li>
       {score !== null && <li>Баллы · {score.toLocaleString('ru-RU', { maximumFractionDigits: 20 })}</li>}
       {place !== null ? <li>{place}-е место{totalTeams !== null && ` из ${totalTeams}`}</li>
-        : totalTeams !== null && <li>Всего команд · {totalTeams}</li>}
+        : totalTeams !== null && <li>Всего команд — {totalTeams}</li>}
     </ul>
   );
 }
@@ -47,7 +48,6 @@ export function ArchiveCard({ game, personal, onOpen, onResults, detail, focusRe
   const lineup = snapshot?.lineup;
   const captain = snapshot ? snapshot.captain : game.captain;
   const cancelled = game.status === 'CANCELLED';
-  const canEditResult = game.status === 'FINISHED' && game.canEditResult;
   const resultsHeading = useRef<HTMLHeadingElement>(null);
   const registration = registrationText(myRegistration, personal);
   const attendedIds = new Set(result?.attendedRegistrationIds);
@@ -64,8 +64,8 @@ export function ArchiveCard({ game, personal, onOpen, onResults, detail, focusRe
   const Heading = onOpen ? 'h3' : 'h2';
 
   useEffect(() => {
-    if (focusResults && canEditResult) resultsHeading.current?.focus();
-  }, [focusResults, canEditResult]);
+    if (focusResults) resultsHeading.current?.focus();
+  }, [focusResults]);
 
   return (
     <article className="ticket archive-card" aria-labelledby={`${archiveGameButtonId(game)}-title`}>
@@ -87,9 +87,9 @@ export function ArchiveCard({ game, personal, onOpen, onResults, detail, focusRe
           {registration && <p>Запись · {registration}</p>}
           {!detail && attendance && <p>{attendance}</p>}
           {!detail && result && <ResultSummary result={result} />}
-          {canEditResult && (onResults || detail) && (
+          {canEditGameResult(game) && onResults && (
             <button type="button" className="game-text-action archive-results-link" id={archiveGameButtonId(game, true)}
-              onClick={onResults ?? (() => resultsHeading.current?.focus())}>К итогам</button>
+              onClick={onResults}>{result ? 'Изменить итоги' : 'Внести итоги'}</button>
           )}
         </div>
       </div>

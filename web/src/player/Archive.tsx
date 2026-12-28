@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
-import { isArchivedGame, loadArchivePage } from '../api/archive';
+import { canEditGameResult, isArchivedGame, loadArchivedGame, loadArchivePage } from '../api/archive';
 import type { Client, Schema } from '../api/client';
-import { gameKey, loadGame } from '../api/games';
+import { gameKey } from '../api/games';
+import { GameResults } from '../captain/GameResults';
 import { ArchiveCard, archiveGameButtonId } from '../shared/ArchiveCard';
 import { StateMessage } from '../shared/StateMessage';
 import { watchActivity } from '../telegram/session';
@@ -38,6 +39,7 @@ const monthFormat = new Intl.DateTimeFormat('ru-RU', { month: 'long', year: 'num
 export function Archive(props: ArchiveProps) {
   const [personalTeam, setPersonalTeam] = useState('');
   const { profile, tab } = props;
+  if (personalTeam && !profile.me.teams.some(team => team.teamId === personalTeam)) setPersonalTeam('');
   const filter = tab === 'mine' ? personalTeam : props.filter;
   return (
     <div className="game-archive">
@@ -59,7 +61,8 @@ type ArchivePage = Schema['GamesPage'] & { depth: number; signal: AbortSignal };
 function ArchiveFeed({ session, profile, tab, filter, accessError, showSchedule, resetTeam }: ArchiveProps) {
   const { api, telegram } = session;
   const [page, setPage] = useState<ArchivePage>();
-  const [request, setRequest] = useState({ depth: 1 });
+  const members = new Map(profile.me.teams.map(team => [team.teamId, team.memberId]));
+  const [request, setRequest] = useState({ depth: 1, members });
   const [pending, setPending] = useState(true);
   const [failed, setFailed] = useState(false);
   const [opened, setOpened] = useState<{ game: Game; results: boolean }>();
@@ -67,9 +70,8 @@ function ArchiveFeed({ session, profile, tab, filter, accessError, showSchedule,
   const loading = useRef<AbortController>(null);
   const latestProfileSignal = useEffectEvent(() => profile.signal);
 
-  // The feed is keyed by membership, tab and team. A profile poll with the
-  // same access must not interrupt a sequence of slow cursor requests.
-  useEffect(() => {
+  // A poll with the same access must not interrupt slow cursor requests.
+  useLayoutEffect(() => {
     function cancel() {
       loading.current?.abort();
       loading.current = null;
@@ -88,14 +90,13 @@ function ArchiveFeed({ session, profile, tab, filter, accessError, showSchedule,
     const { signal } = loading.current;
 
     async function load() {
-      const available = new Set(profile.me.teams.map(team => team.teamId));
       const unique = new Map(current?.items.map(game => [gameKey(game), game]));
       let cursor = current?.nextCursor;
       for (let depth = current?.depth ?? 0; depth < request.depth; depth++) {
         const next = await loadArchivePage(api, tab, filter, cursor ?? undefined, signal);
         signal.throwIfAborted();
         for (const game of next.items) {
-          if (isArchivedGame(game) && available.has(game.teamId) && (!filter || game.teamId === filter)
+          if (isArchivedGame(game) && request.members.has(game.teamId) && (!filter || game.teamId === filter)
             && !unique.has(gameKey(game))) unique.set(gameKey(game), game);
         }
         cursor = next.nextCursor;
@@ -116,11 +117,11 @@ function ArchiveFeed({ session, profile, tab, filter, accessError, showSchedule,
   }, [api, tab, filter, profile, request, page, opened, accessError]);
 
   useLayoutEffect(() => {
-    if (opened || !returnTo.current) return;
+    if (opened || pending || !returnTo.current) return;
     const button = document.getElementById(returnTo.current) ?? document.getElementById(returnTo.current.replace(/-results$/, ''));
     button?.focus();
     returnTo.current = null;
-  }, [opened]);
+  }, [opened, pending]);
 
   const updateGame = useCallback((game: Game) => {
     setPage(current => current && {
@@ -132,7 +133,7 @@ function ArchiveFeed({ session, profile, tab, filter, accessError, showSchedule,
   function fetchPage(depth: number) {
     setFailed(false);
     setPending(true);
-    setRequest({ depth });
+    setRequest({ depth, members });
   }
 
   function open(game: Game, results = false) {
@@ -140,7 +141,16 @@ function ArchiveFeed({ session, profile, tab, filter, accessError, showSchedule,
     setOpened({ game, results });
   }
 
-  if (opened) return <ArchiveDetail api={api} profile={profile} game={opened.game} focusResults={opened.results}
+  // Invalidate all cached pages and cursors before rendering a new set of
+  // memberships. Only a change to the game's own membership ends its draft.
+  const previous = request.members;
+  if (members.size !== previous.size || [...members].some(([team, id]) => previous.get(team) !== id)) {
+    setPage(undefined);
+    fetchPage(1);
+    if (opened && previous.get(opened.game.teamId) !== members.get(opened.game.teamId)) setOpened(undefined);
+  }
+
+  if (opened) return <ArchiveDetail api={api} profile={profile} game={opened.game} editFromList={opened.results}
     personal={tab === 'mine'} accessError={accessError} updateGame={updateGame} close={() => setOpened(undefined)} />;
 
   return (
@@ -171,39 +181,61 @@ function ArchiveFeed({ session, profile, tab, filter, accessError, showSchedule,
   );
 }
 
-function ArchiveDetail({ api, profile, game, personal, focusResults, accessError, updateGame, close }: {
+function ArchiveDetail({ api, profile, game, personal, editFromList, accessError, updateGame, close }: {
   api: Client;
   profile: ArchiveProps['profile'];
   game: Game;
   personal: boolean;
-  focusResults: boolean;
+  editFromList: boolean;
   accessError: ArchiveProps['accessError'];
   updateGame: (game: Game) => void;
   close: () => void;
 }) {
   const [detail, setDetail] = useState<Schema['GameDetail']>();
+  const [editing, setEditor] = useState<'list' | 'card' | undefined>(editFromList ? 'list' : undefined);
+  const [focusResults, setFocusResults] = useState(false);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const back = useRef<HTMLButtonElement>(null);
 
   useLayoutEffect(() => { back.current?.focus(); }, []);
 
+  const applyDetail = useCallback((value: Schema['GameDetail']) => {
+    setDetail(value);
+    setFailed(false);
+    updateGame(value.game);
+  }, [updateGame]);
+
+  const viewResults = useCallback((value: Schema['GameDetail']) => {
+    applyDetail(value);
+    setEditor(undefined);
+    setFocusResults(true);
+  }, [applyDetail]);
+
   useEffect(() => {
+    if (editing) return;
     const controller = new AbortController();
     const signal = AbortSignal.any([profile.signal, controller.signal]);
     if (signal.aborted) return;
-    loadGame(api, game, signal).then(value => {
-      if (signal.aborted) return;
-      if (!isArchivedGame(value.game) || !value.snapshot) throw new Error('В архиве нет снимка игры');
-      setDetail(value);
-      setFailed(false);
-      updateGame(value.game);
+    loadArchivedGame(api, game, signal).then(value => {
+      if (!signal.aborted) applyDetail(value);
     }).catch(error => {
       if (signal.aborted || accessError(error)) return;
       setFailed(true);
     });
     return () => controller.abort();
-  }, [api, profile, game, attempt, accessError, updateGame]);
+  }, [api, profile, game, attempt, accessError, applyDetail, editing]);
+
+  if (editing) return <GameResults api={api} game={game} profileSignal={profile.signal} accessError={accessError} onLoad={value => {
+    if (canEditGameResult(value.game)) applyDetail(value);
+    else viewResults(value);
+  }} onSaved={viewResults} backLabel={editing === 'list' ? 'К архиву' : 'К карточке игры'} onBack={() => {
+    if (editing === 'list') close();
+    else {
+      setEditor(undefined);
+      setFocusResults(true);
+    }
+  }} />;
 
   return (
     <div className="game-archive">
@@ -211,7 +243,8 @@ function ArchiveDetail({ api, profile, game, personal, focusResults, accessError
       {failed && <StateMessage kind="error" title="Не удалось загрузить игру"
         action={{ label: 'Повторить', onClick: () => { setFailed(false); setAttempt(value => value + 1); } }} />}
       {!detail && !failed && <StateMessage kind="loading" title="Загружаем карточку…" />}
-      {detail && <ArchiveCard game={detail.game} personal={personal} detail={detail} focusResults={focusResults} />}
+      {detail && <ArchiveCard game={detail.game} personal={personal} detail={detail} focusResults={focusResults}
+        onResults={() => { setFailed(false); setEditor('card'); }} />}
     </div>
   );
 }
