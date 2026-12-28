@@ -8,15 +8,18 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/LedLimon/quizzy/backend/internal/api"
+	"github.com/LedLimon/quizzy/backend/internal/games"
 	"github.com/LedLimon/quizzy/backend/internal/identity"
 	"github.com/LedLimon/quizzy/backend/internal/teams"
 	"github.com/LedLimon/quizzy/backend/internal/telegram"
 )
 
-func New(db *pgxpool.Pool, botToken string, now func() time.Time) http.Handler {
+func New(db *pgxpool.Pool, botToken string, now func() time.Time) *http.ServeMux {
 	mux := http.NewServeMux()
 	access := teams.Access{Pool: db, Members: telegram.Membership{Token: botToken}, Now: now}
-	api.RegisterAuth(mux, identity.Sessions{Pool: db, Teams: access, BotToken: botToken, Now: now})
+	sessions := identity.Sessions{Pool: db, Teams: access, BotToken: botToken, Now: now}
+	api.RegisterAuth(mux, sessions)
+	api.RegisterGames(mux, sessions, games.Service{Pool: db, Access: access})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
