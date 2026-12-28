@@ -118,6 +118,89 @@ test('через «Все игры» настройки и права изоли
   expect(writes[1]).toMatchObject({ team: south.teamId, body: { expectedVersion: 3, city: 'Тула', defaults } });
 });
 
+for (const stale of [false, true]) {
+  test('новая игра использует сохранённый пояс, если профиль ' + (stale ? 'устарел' : 'недоступен'), async ({ page }) => {
+    const { profile } = await start(page);
+    await button(page, 'Настройки').tap();
+    await button(page, 'Команда и игры').tap();
+    await page.getByLabel('Часовой пояс').fill('Asia/Omsk');
+    await page.route('**/api/v1/me', route => stale
+      ? route.fulfill({ json: { ...profile, teams: [{ ...north, teamName: 'Новый Север' }] } })
+      : route.fulfill({ status: 500, json: { code: 'INTERNAL_ERROR' } }));
+    await button(page, 'Сохранить настройки').tap();
+    await expect(dialog(page)).toContainText('Настройки сохранены');
+    await button(page, '‹ Все игры').tap();
+    if (stale) await expect(page.getByLabel('Команда', { exact: true })).toContainText('Новый Север');
+    else await expect(page.getByRole('alert')).toContainText('Не удалось обновить профиль');
+
+    const path = '**/api/v1/teams/' + north.teamId;
+    await page.route(path + '/games', route => route.fulfill({ status: 201, json: { ...detail, game: {
+      ...detail.game, status: 'DRAFT', timeZone: 'Asia/Omsk',
+      conditions: { ...detail.game.conditions, startsAt: route.request().postDataJSON().fields.startsAt },
+    } } }));
+    const range = page.waitForRequest(path + '/manage/games?*');
+    await button(page, 'Управление').tap();
+    await button(page, '＋ Создать вручную').tap();
+    await page.getByLabel('Название', { exact: true }).fill('Квиз в Омске');
+    await page.getByLabel('Начало', { exact: true }).fill('2026-12-24T20:00');
+    await page.getByLabel('Площадка', { exact: true }).fill('Клуб');
+    await page.getByLabel('Адрес', { exact: true }).fill('Омск, ул. Мира, 1');
+    const draft = page.waitForRequest(path + '/games');
+    await button(page, 'Сохранить черновик').tap();
+    await expect(dialog(page)).toContainText('Черновик сохранён');
+    expect((await draft).postDataJSON().fields.startsAt).toBe('2026-12-24T14:00:00.000Z');
+    expect(new URL((await range).url()).searchParams.get('from')).toBe('2026-12-21T18:00:00.000Z');
+  });
+}
+
+test('несохранённая роль сбрасывается, когда администратор остаётся один', async ({ page }) => {
+  const { writes } = await start(page);
+  await page.getByLabel('Команда', { exact: true }).selectOption(south.teamId);
+  await button(page, 'Настройки').tap();
+  await button(page, 'Участники и роли').tap();
+  const self = page.getByLabel('Роль · Дима');
+  const other = page.getByLabel('Роль · Юля');
+  await other.selectOption('ADMIN');
+  await button(page, 'Изменить роль · Юля').tap();
+  await self.selectOption('PLAYER');
+  await other.selectOption('CAPTAIN');
+  await button(page, 'Изменить роль · Юля').tap();
+  await expect(self).toBeDisabled();
+  await expect(self).toHaveValue('ADMIN');
+  await other.selectOption('ADMIN');
+  await button(page, 'Изменить роль · Юля').tap();
+  await expect(self).toBeEnabled();
+  await expect(self).toHaveValue('ADMIN');
+  await expect(button(page, 'Изменить роль · Дима')).toHaveCount(0);
+  expect(writes.map(w => w.path)).toEqual(Array(3).fill('members/' + detail.lineup.main[1].memberId));
+});
+
+test('одновременные игры различимы до и после частичного изменения', async ({ page }) => {
+  await start(page);
+  const first = detail.game;
+  const second = { ...first, gameId: first.gameId.slice(0, -1) + '2',
+    conditions: { ...first.conditions, venue: 'Бар', number: '6' } };
+  const path = '**/api/v1/teams/' + north.teamId;
+  await page.route(path + '/manage/games?*', route => route.fulfill({ json: { items: [first, second] } }));
+  await page.route(path + '/games/' + second.gameId, route => route.fulfill({
+    status: 409, json: { code: 'VERSION_CONFLICT' },
+  }));
+  await button(page, 'Настройки').tap();
+  await button(page, 'Опубликованные игры').tap();
+  await page.getByLabel('Скрыть цену').check();
+  const labels = [/22 дек.*2026.*60 секунд.*№5.*Кафе/, /22 дек.*2026.*60 секунд.*№6.*Бар/];
+  for (const name of labels) await page.getByRole('checkbox', { name }).check();
+  await button(page, 'Проверить даты').tap();
+  for (const name of labels) await expect(dialog(page).getByText(name)).toBeVisible();
+  await fits(page);
+  await button(page, 'Обновить 2 игры').tap();
+  await expect(dialog(page).getByRole('alert')).toContainText('Данные изменились');
+  const report = dialog(page).getByText(/^Уже обновлены/);
+  await expect(report).toContainText(labels[0]);
+  await expect(report).not.toContainText('Бар');
+  await fits(page);
+});
+
 test('роль, последний администратор и отдельное подтверждение отключения', async ({ page }) => {
   const { writes } = await start(page);
   await page.getByLabel('Команда', { exact: true }).selectOption(south.teamId);

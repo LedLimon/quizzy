@@ -20,7 +20,7 @@ export function TeamRoles({ members, team, save }: {
       return <section className="cap-panel" key={memberId}>
         <strong>{displayName}{memberId === team.memberId && ' · Вы'}</strong>
         {team.canChangeRoles && version && role ?
-          <RoleEditor key={version} name={displayName} role={role} last={last}
+          <RoleEditor key={version + ':' + last} name={displayName} role={role} last={last}
             save={next => save(memberId, { role: next, expectedVersion: version })} />
           : <p>{role ? roles[role] : 'Роль недоступна'}</p>}
       </section>;

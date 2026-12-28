@@ -1,14 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Schema } from '../api/client';
 import { gameCount } from './SchedulePreview';
-import { when } from './time';
 
 type Field = keyof Schema['Defaults'];
 type Game = Schema['Game'];
 export type Edit = { game: Game; fields: Schema['GameFields'] };
 
-export function gameLabel(game: Game) {
-  return when(game.conditions.startsAt, game.timeZone) + ' · ' + game.timeZone + ' · ' + game.conditions.title;
+function fullDate(instant: string, timeZone: string) {
+  return new Date(instant).toLocaleString('ru-RU', {
+    timeZone, day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
+  });
+}
+
+export function gameLabel({ conditions, timeZone }: Game) {
+  const { startsAt, title, number, format, venue, address } = conditions;
+  return [fullDate(startsAt, timeZone), timeZone, title, number && '№' + number,
+    format === 'ONLINE' ? 'Онлайн' : venue, address].filter(Boolean).join(' · ');
 }
 
 function changes(game: Game, keys: Field[], defaults: Schema['Defaults']): Edit {
@@ -62,7 +69,7 @@ export function PublishedSettings({ games, defaults, apply }: {
         <h2>Затронутые даты</h2>
         {edits.map(({ game, fields }) => <div key={game.gameId}>
           <strong>{gameLabel(game)}</strong>
-          {fields.bookingDeadlineAt && <p>Заявка до {when(fields.bookingDeadlineAt, game.timeZone)}</p>}
+          {fields.bookingDeadlineAt && <p>Заявка до {fullDate(fields.bookingDeadlineAt, game.timeZone)}</p>}
         </div>)}
       </section>
       <small>Игры сохраняются по очереди. При ошибке предыдущие изменения останутся в силе.</small>

@@ -32,6 +32,7 @@ export function Schedule({ session, expire, logout }: {
   const [problem, setProblem] = useState('');
   const [attempt, setAttempt] = useState(0);
   const userId = useRef<string | undefined>(undefined);
+  const savedZones = useRef(new Map<string, { memberId: string; previous: string; timeZone: string }>());
   const scroll = useRef<HTMLElement>(null);
   const allTab = useRef<HTMLButtonElement>(null);
 
@@ -65,6 +66,13 @@ export function Schedule({ session, expire, logout }: {
         // A second WebView can replace our same-origin cookie.
         if (userId.current && userId.current !== me.userId) return expire();
         userId.current = me.userId;
+        // A profile read can still return the zone from before the settings write.
+        // Keep only that field until /me catches up, always accepting fresh permissions.
+        for (const [teamId, saved] of savedZones.current) {
+          const member = me.teams.find(t => t.teamId === teamId && t.memberId === saved.memberId);
+          if (member?.timeZone === saved.previous) member.timeZone = saved.timeZone;
+          else savedZones.current.delete(teamId);
+        }
         setSelected(current => {
           const id = current ?? me.suggestedTeamId ?? '';
           return me.teams.some(team => team.teamId === id) ? id : '';
@@ -114,6 +122,20 @@ export function Schedule({ session, expire, logout }: {
   const visibleGame = opened && teams.some(team => team.teamId === opened.teamId) ? opened : undefined;
   const retry = () => { setProblem(''); setAttempt(n => n + 1); };
 
+  function refreshProfile(hide: boolean, timeZone?: string) {
+    if (hide) setProfile(undefined);
+    else if (team && timeZone && timeZone !== team.timeZone) {
+      const { teamId, memberId } = team;
+      savedZones.current.set(teamId, { memberId, previous: team.timeZone, timeZone });
+      setProfile(current => current && {
+        ...current,
+        me: { ...current.me, teams: current.me.teams.map(t =>
+          t.teamId === teamId && t.memberId === memberId ? { ...t, timeZone } : t) },
+      });
+    }
+    retry();
+  }
+
   return (
     <div className="shell">
       <main className="shell-scroll" ref={scroll}>
@@ -136,8 +158,7 @@ export function Schedule({ session, expire, logout }: {
                     {render => render(team, accessError)}
                   </TeamManagement.Consumer>
                   <TeamSettings key={[team.teamId, team.memberId, team.role, team.canChangeRoles, team.canDisconnect].join(':')}
-                    team={team} api={session.api} accessError={accessError}
-                    refreshProfile={hide => { if (hide) setProfile(undefined); retry(); }} />
+                    team={team} api={session.api} accessError={accessError} refreshProfile={refreshProfile} />
                 </div>}
               </>
             )}

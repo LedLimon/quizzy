@@ -16,7 +16,7 @@ type Props = {
   api: Client;
   team: Schema['Membership'];
   accessError: (error: unknown) => boolean;
-  refreshProfile: (hide: boolean) => void;
+  refreshProfile: (hide: boolean, timeZone?: string) => void;
 };
 
 const titles = {
@@ -166,7 +166,7 @@ function SettingsDialog({ api, team, accessError, refreshProfile, close }: Props
       }
       setSettings(updated);
       show('home', 'Настройки сохранены для новых игр');
-      refreshProfile(false);
+      refreshProfile(false, updated.timeZone);
     });
   }
 
