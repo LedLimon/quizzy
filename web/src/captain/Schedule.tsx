@@ -31,7 +31,13 @@ export function CaptainSchedule(props: Props) {
   </>;
 }
 
-function Workspace({ api, team, accessError, close }: Props & { close: () => void }) {
+type DialogProps = Props & { close: () => void };
+
+export function ManagedGame(props: DialogProps & { gameId: string }) {
+  return createPortal(<Workspace {...props} />, document.body);
+}
+
+function Workspace({ api, team, accessError, close, gameId }: DialogProps & { gameId?: string }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const controller = useRef<AbortController | null>(null);
   const [screen, setScreen] = useState<Screen>({ kind: 'schedule' });
@@ -65,7 +71,7 @@ function Workspace({ api, team, accessError, close }: Props & { close: () => voi
     dialog.current?.scrollTo(0, 0);
   }
   function back() {
-    if (screen.kind === 'schedule') close();
+    if (gameId || screen.kind === 'schedule') close();
     else show({ kind: 'schedule' });
   }
 
@@ -75,7 +81,30 @@ function Workspace({ api, team, accessError, close }: Props & { close: () => voi
     return list.items.filter(g => g.teamId === teamId && (g.status === 'DRAFT' || g.status === 'PUBLISHED'));
   }
 
+  async function readManagedGame(id: string, signal: AbortSignal) {
+    const detail = await api.get('/teams/{teamId}/games/{gameId}', { path: { teamId, gameId: id } }, signal);
+    const { game, management } = detail;
+    if (game.teamId !== teamId || game.gameId !== id || game.status !== 'PUBLISHED' ||
+        !game.actions.canManage || !management) throw new ApiError(403);
+    return { ...detail, management };
+  }
+
   async function load(signal: AbortSignal) {
+    if (gameId) {
+      // An assigned captain can manage this game without access to team settings or templates.
+      const detail = await readManagedGame(gameId, signal);
+      const { game, management } = detail;
+      const members = await api.get('/teams/{teamId}/members', { path }, signal);
+      signal.throwIfAborted();
+      show({ kind: 'edit', data: {
+        team: { ...team, timeZone: game.timeZone }, detail, members: members.items, templates: [],
+        defaults: {
+          minToBook: game.minToBook, capacity: management.capacity, waitlistEnabled: game.waitlistEnabled,
+          reminders: management.reminders, deadlineMinutesBeforeStart: null,
+        },
+      } });
+      return;
+    }
     const [config, items] = await Promise.all([
       api.get('/teams/{teamId}/settings', { path }, signal), readGames(signal),
     ]);
@@ -113,17 +142,21 @@ function Workspace({ api, team, accessError, close }: Props & { close: () => voi
     try {
       if (repeat) {
         const me = await api.get('/me', {}, signal);
-        if (!me.teams.some(t => t.teamId === teamId && t.memberId === team.memberId && t.canManageTeam)) {
+        if (!me.teams.some(t => t.teamId === teamId && t.memberId === team.memberId && (gameId || t.canManageTeam))) {
           throw new ApiError(403);
         }
-        const current = await readGames(signal);
-        if (screen.kind === 'preview' && screen.drafts.every(d =>
-          current.some(g => g.gameId === d.gameId && g.status === 'PUBLISHED'))) {
-          setGames(current);
-          setSelected([]);
-          show({ kind: 'schedule' }, 'Игры уже опубликованы. Запись открыта.');
-          await afterChange(signal, 'pin');
-          return;
+        if (gameId) {
+          await readManagedGame(gameId, signal);
+        } else if (screen.kind === 'preview') {
+          const current = await readGames(signal);
+          if (screen.drafts.every(d =>
+            current.some(g => g.gameId === d.gameId && g.status === 'PUBLISHED'))) {
+            setGames(current);
+            setSelected([]);
+            show({ kind: 'schedule' }, 'Игры уже опубликованы. Запись открыта.');
+            await afterChange(signal, 'pin');
+            return;
+          }
         }
       }
       await task(signal);
@@ -138,7 +171,8 @@ function Workspace({ api, team, accessError, close }: Props & { close: () => voi
         show({ kind: 'schedule' });
         try {
           await load(signal);
-          setFailure('Условия изменились. Загружены актуальные игры. Проверьте их и откройте предпросмотр заново.');
+          setFailure(gameId ? 'Условия изменились. Проверьте актуальные данные игры.' :
+            'Условия изменились. Загружены актуальные игры. Проверьте их и откройте предпросмотр заново.');
         } catch (reloadError) {
           if (!signal.aborted && !accessError(reloadError)) setFailure('Условия изменились. Обновите расписание.');
         }
@@ -208,6 +242,10 @@ function Workspace({ api, team, accessError, close }: Props & { close: () => voi
         accessError(new ApiError(403));
         return;
       }
+      if (gameId) {
+        close();
+        return;
+      }
       const index = weeks.findIndex(w => w.includes(dayOf(game)));
       setGames(old => [...old.filter(g => g.gameId !== game.gameId), ...(index >= 0 ? [game] : [])]);
       if (index >= 0) setWeek(index);
@@ -271,11 +309,11 @@ function Workspace({ api, team, accessError, close }: Props & { close: () => voi
     void run(async signal => setSettings({ ...settings!, pin: await send(signal) }));
   }
 
-  return <dialog className="captain shell" ref={dialog} aria-label="Управление расписанием"
+  return <dialog className="captain shell" ref={dialog} aria-label={gameId ? 'Управление игрой' : 'Управление расписанием'}
     onCancel={e => { e.preventDefault(); if (!busy) back(); }}>
     <div className="shell-content cap-stack">
       <div className="cap-top">
-        <button onClick={back} disabled={busy}>‹ {screen.kind === 'schedule' ? 'Все игры' : 'Расписание'}</button>
+        <button onClick={back} disabled={busy}>‹ {gameId ? 'К карточке игры' : screen.kind === 'schedule' ? 'Все игры' : 'Расписание'}</button>
         <strong>{teamName}</strong>
       </div>
       {notice && <p className="cap-notice">{notice}</p>}
@@ -285,7 +323,7 @@ function Workspace({ api, team, accessError, close }: Props & { close: () => voi
       </div>}
       {busy && <p role="status">Загружаем…</p>}
       <fieldset className="cap-stack" disabled={busy || !!retry}>
-        {screen.kind === 'schedule' && <>
+        {!gameId && screen.kind === 'schedule' && <>
           <h1>Управление</h1>
           {settings && <>
             <small>{shortDate(weeks[0][0])} — {shortDate(weeks.at(-1)!.at(-1)!)} · {timeZone}</small>

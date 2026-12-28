@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError } from '../api/client';
 import type { Schema } from '../api/client';
-import type { GameTarget } from '../api/games';
 import { PlayerGames } from '../player/PlayerGames';
 import { Icon } from '../shared/Icon';
 import { StateMessage } from '../shared/StateMessage';
@@ -19,11 +18,10 @@ const roles = { PLAYER: 'Игрок', CAPTAIN: 'Капитан', ADMIN: 'Адм�
 
 type Profile = { me: Schema['Me']; signal: AbortSignal };
 
-export function Schedule({ session, expire, logout, onManageGame }: {
+export function Schedule({ session, expire, logout }: {
   session: Session;
   expire: () => void;
   logout: () => void;
-  onManageGame?: (target: GameTarget) => void;
 }) {
   const [tab, setTab] = useState<Tab>('mine');
   const [selected, setSelected] = useState<string>();
@@ -154,7 +152,6 @@ export function Schedule({ session, expire, logout, onManageGame }: {
               showAll={() => { selectTab('all'); allTab.current?.focus(); }}
               resetTeam={() => setSelected('')}
               opened={visibleGame} open={openCard} close={() => openCard()}
-              onManageGame={onManageGame}
             />
           )}
         </div>

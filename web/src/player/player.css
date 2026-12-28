@@ -87,8 +87,7 @@
 .game-link:focus-visible { outline: 2px solid var(--brand); }
 
 .card-actions,
-.game-details,
-.game-management {
+.game-details {
   display: grid;
   justify-items: start;
   gap: 8px;
@@ -102,7 +101,6 @@
 .game-detail-links:empty { display: none; }
 .game-lineup h4 { margin: 0 0 4px; font-size: 1rem; }
 .game-lineup :is(ul, ol) { margin: 0 0 8px; padding-left: 1.5em; }
-.game-management { border-radius: 20px; background: var(--paper); }
 
 .registration-actions,
 .leave-confirmation {

@@ -3,7 +3,7 @@ import { localTime, toInstant } from './time';
 
 export type EditorData = {
   team: Schema['Membership'];
-  defaults: Schema['Defaults'];
+  defaults: Pick<Schema['Defaults'], 'minToBook' | 'capacity' | 'waitlistEnabled' | 'reminders' | 'deadlineMinutesBeforeStart'>;
   members: Schema['Member'][];
   templates: Schema['Template'][];
   detail?: Schema['GameDetail'];

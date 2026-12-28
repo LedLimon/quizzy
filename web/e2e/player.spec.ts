@@ -257,7 +257,7 @@ test('refreshes only the cancelled game when two games of one team are on the sa
 
 test('groups by the team calendar, resets filters and opens management for a captain outside the lineup', async ({ page }) => {
   await page.clock.setFixedTime(monday);
-  const { north, other, items } = await serveSchedule(page, { otherJoined: true });
+  const { north, other, items, detail } = await serveSchedule(page, { otherJoined: true });
   const next = structuredClone(north);
   next.gameId = '00000000-0000-4000-8000-000000000013';
   next.conditions.title = 'Игра на границе недели';
@@ -294,6 +294,51 @@ test('groups by the team calendar, resets filters and opens management for a cap
   await expect(manage).toBeVisible();
   expect((await manage.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  const restricted: string[] = [];
+  page.on('request', req => {
+    if (/\/(settings|templates|manage\/games)(\?|$)/.test(req.url())) restricted.push(req.url());
+  });
+  const patches: unknown[] = [];
+  await page.route('**/api/v1/teams/' + north.teamId + '/members', route =>
+    route.fulfill({ json: { items: [north.captain] } }));
+  await page.route('**' + northPath, async route => {
+    if (route.request().method() !== 'PATCH') return route.fallback();
+    const body = route.request().postDataJSON();
+    patches.push(body);
+    expect(route.request().headers()['x-csrf-token']).toBe(csrfToken);
+    north.conditions.title = body.fields.title;
+    north.version++;
+    await route.fulfill({ json: detail });
+  });
+  const version = north.version;
   await manage.tap();
-  await expect(page.getByRole('heading', { name: 'Управление игрой' })).toBeVisible();
+  const dialog = page.getByRole('dialog', { name: 'Управление игрой' });
+  await expect(dialog.getByLabel('Название', { exact: true })).toHaveValue('60 секунд');
+  await dialog.getByLabel('Название', { exact: true }).fill('Квиз для Севера');
+  await dialog.getByRole('button', { name: 'Проверить изменения' }).tap();
+  await expect(dialog).toHaveCount(0);
+  expect(patches).toEqual([{ expectedVersion: version, fields: { title: 'Квиз для Севера' } }]);
+  await expect(card(page, 'Север')).toContainText('Квиз для Севера');
+  await manage.tap();
+  await expect(dialog.getByLabel('Название', { exact: true })).toHaveValue('Квиз для Севера');
+  await dialog.getByRole('button', { name: /К карточке игры/ }).tap();
+  await page.getByRole('button', { name: 'К расписанию' }).tap();
+  await expect(card(page, 'Север')).toContainText('Квиз для Севера');
+  expect(restricted).toEqual([]);
+  expect(patches).toHaveLength(1);
+});
+
+test('refuses to open the editor when the game captain was replaced after opening the card', async ({ page }) => {
+  await page.clock.setFixedTime(monday);
+  const { north, detail } = await serveSchedule(page);
+  await page.goto('/');
+  await nav(page, 'Все игры').tap();
+  await card(page, 'Север').getByRole('button', { name: '60 секунд' }).tap();
+  const manage = page.getByRole('button', { name: 'Управлять игрой' });
+  await expect(manage).toBeVisible();
+  north.actions.canManage = false;
+  detail.management = null;
+  await manage.tap();
+  await expect(page.getByText(/Нет доступа/)).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
 });
