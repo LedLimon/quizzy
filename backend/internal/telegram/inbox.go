@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"net/url"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -82,13 +81,6 @@ func (s Updates) prepare(ctx context.Context, id int64, kind string, e event) (o
 			}
 			return teams.BotPermissions(ctx, tx, e.ChatID, e.Date, id, e.Allowed, canSend)
 		}, nil
-	case "callback":
-		// Registration commands are connected in #19. Do not imply that a
-		// button changed the roster before that handler exists.
-		_ = s.Client.call(ctx, "answerCallbackQuery", url.Values{
-			"callback_query_id": {e.CallbackID}, "text": {"Запись пока недоступна."},
-		}, nil, 4*time.Second)
-		return nil, nil
 	default:
 		return nil, invalidUpdate
 	}
@@ -99,6 +91,7 @@ func (s Updates) ProcessOne(ctx context.Context) (bool, error) {
 	var attempt int
 	var kind string
 	var e event
+	var received time.Time
 	err := s.Pool.QueryRow(ctx, `
 		WITH candidate AS (
 			SELECT update_id FROM telegram_inbox i
@@ -113,7 +106,7 @@ func (s Updates) ProcessOne(ctx context.Context) (bool, error) {
 		UPDATE telegram_inbox AS i SET status='PROCESSING', attempts=attempts+1,
 			lease_until=now()+interval '1 minute'
 		FROM candidate AS c WHERE i.update_id=c.update_id
-		RETURNING i.update_id,i.attempts,i.kind,i.payload`).Scan(&id, &attempt, &kind, &e)
+		RETURNING i.update_id,i.attempts,i.kind,i.payload,i.created_at`).Scan(&id, &attempt, &kind, &e, &received)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return s.sendSetupHint(ctx)
 	}
@@ -123,7 +116,12 @@ func (s Updates) ProcessOne(ctx context.Context) (bool, error) {
 
 	work, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	apply, err := s.prepare(work, id, kind, e)
+	var apply operation
+	if kind == "callback" {
+		err = s.processCallback(work, id, attempt, e, received)
+	} else {
+		apply, err = s.prepare(work, id, kind, e)
+	}
 	if err == nil {
 		err = pgx.BeginFunc(work, s.Pool, func(tx pgx.Tx) error {
 			tag, err := tx.Exec(work, `UPDATE telegram_inbox SET status='DONE', processed_at=now(),
