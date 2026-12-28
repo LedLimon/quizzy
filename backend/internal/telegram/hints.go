@@ -35,15 +35,20 @@ func queueSetupHint(id, chatID int64, reason string) operation {
 func (s Updates) sendSetupHint(ctx context.Context) (bool, error) {
 	var id, chatID int64
 	var reason string
+	var send bool
 	err := s.Pool.QueryRow(ctx, `
 		WITH candidate AS (
 			SELECT update_id FROM telegram_setup_hint
 			WHERE status='PENDING' AND run_at<=now() ORDER BY run_at,update_id
 			LIMIT 1 FOR UPDATE SKIP LOCKED
 		)
-		UPDATE telegram_setup_hint h SET status='UNKNOWN', updated_at=now()
+		UPDATE telegram_setup_hint h SET status=CASE
+			WHEN EXISTS (SELECT FROM telegram_chat_migration WHERE old_chat_id=h.chat_id)
+				OR EXISTS (SELECT FROM team WHERE chat_id=h.chat_id
+					AND (status<>'ACTIVE' OR NOT bot_can_deliver))
+			THEN 'FAILED' ELSE 'UNKNOWN' END, updated_at=now()
 		FROM candidate c WHERE h.update_id=c.update_id
-		RETURNING h.update_id,h.chat_id,h.reason`).Scan(&id, &chatID, &reason)
+		RETURNING h.update_id,h.chat_id,h.reason,h.status='UNKNOWN'`).Scan(&id, &chatID, &reason, &send)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -51,6 +56,9 @@ func (s Updates) sendSetupHint(ctx context.Context) (bool, error) {
 		return false, err
 	}
 
+	if !send {
+		return true, nil
+	}
 	var result struct {
 		MessageID int64 `json:"message_id"`
 	}

@@ -25,6 +25,50 @@ func TestGameServiceMigrateExistingDatabase(t *testing.T) {
 	})
 }
 
+// Upgrade the last release with real application rows, not just an empty schema.
+func TestUpgradePublishedGame(t *testing.T) {
+	ctx := t.Context()
+	pool := gameDB(t)
+	db := stdlib.OpenDBFromPool(pool)
+	defer db.Close()
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.UpTo(ctx, 13); err != nil {
+		t.Fatal(err)
+	}
+	testutil.TwoTeams(t, pool)
+	_, err = pool.Exec(ctx, `
+		UPDATE team SET migrated_from_chat_id=-42 WHERE public_key='north';
+		INSERT INTO game(team_id, title, starts_at, time_zone, details, min_to_book,
+			capacity, waitlist_enabled, reminders, status)
+		SELECT id, 'Игра', now() + interval '1 day', time_zone, '{}', 2, 6, true, '{}', 'PUBLISHED'
+		FROM team WHERE public_key='north';
+		INSERT INTO delivery_job(team_id, kind, dedupe_key, status, last_error, attempts)
+		SELECT id, 'REFRESH_PIN', 'legacy-pin', 'UNKNOWN', 'timeout', 1 FROM team WHERE public_key='north'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := storage.Migrate(ctx, pool); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var ok bool
+	err = pool.QueryRow(ctx, `
+		SELECT g.city = t.city AND g.status = 'PUBLISHED' AND m.role = 'CAPTAIN'
+			AND m.role_granted_at IS NOT NULL AND j.status = 'UNKNOWN' AND j.attempts = 1
+		FROM team t JOIN game g ON g.team_id = t.id
+		JOIN telegram_chat_migration h ON h.new_chat_id = t.chat_id AND h.old_chat_id = -42
+		JOIN team_member m ON m.team_id = t.id AND m.user_id = $1
+		JOIN delivery_job j ON j.team_id = t.id AND j.dedupe_key = 'legacy-pin'
+		WHERE t.id = $2`, testutil.Dima, testutil.North).Scan(&ok)
+	if err != nil || !ok {
+		t.Fatalf("migration lost game, role, chat or unresolved delivery: %v", err)
+	}
+}
+
 func testMigrateExistingDatabase(t *testing.T, withTelegram bool) {
 	t.Helper()
 	ctx := t.Context()

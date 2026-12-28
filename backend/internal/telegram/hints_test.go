@@ -156,4 +156,21 @@ func TestSetupHints(t *testing.T) {
 			t.Fatalf("sent %d hints", sends)
 		}
 	})
+
+	t.Run("a delayed hint cannot target a disconnected or migrated chat", func(t *testing.T) {
+		before := sends
+		exec(`INSERT INTO telegram_inbox(update_id,kind,status,processed_at)
+			VALUES (5,'setup','DONE',now()),(6,'setup','DONE',now());
+			INSERT INTO telegram_setup_hint(update_id,chat_id,reason)
+			VALUES (5,-1,'ROLE_REQUIRED'),(6,-2,'ROLE_REQUIRED');
+			INSERT INTO team(name,chat_id,public_key,status) VALUES ('Тест',-1,'paused','DISCONNECTED');
+			INSERT INTO telegram_chat_migration(old_chat_id,new_chat_id) VALUES (-2,-3)`)
+		process(true)
+		process(true)
+		process(false)
+		check("SELECT count(*)=2 FROM telegram_setup_hint WHERE update_id IN (5,6) AND status='FAILED'")
+		if sends != before {
+			t.Fatal("sent a stale hint")
+		}
+	})
 }
