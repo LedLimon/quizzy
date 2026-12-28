@@ -29,6 +29,10 @@ func TestConfig(t *testing.T) {
 		valid            bool
 	}{
 		{"production", "HTTP_ADDR", ":9090", true},
+		{"missing port", "HTTP_ADDR", "localhost", false},
+		{"invalid port", "HTTP_ADDR", ":65536", false},
+		{"ephemeral port", "HTTP_ADDR", ":0", false},
+		{"invalid host", "HTTP_ADDR", "http://host:8080", false},
 		{"unknown profile", "APP_ENV", "prod", false},
 		{"test auth in production", "TEST_AUTH_ENABLED", "true", false},
 		{"database", "DATABASE_URL", "", false},
@@ -47,7 +51,17 @@ func TestConfig(t *testing.T) {
 		{"app name too short", "MINI_APP_SHORT_NAME", "ab", false},
 		{"app name too long", "MINI_APP_SHORT_NAME", strings.Repeat("q", 31), false},
 		{"webhook secret", "TELEGRAM_WEBHOOK_SECRET", "", false},
+		{"invalid secret", "TELEGRAM_WEBHOOK_SECRET", "bad/secret", false},
+		{"oversized secret", "TELEGRAM_WEBHOOK_SECRET", strings.Repeat("x", 257), false},
+		{"token path", "TELEGRAM_BOT_TOKEN", "fake/secret", false},
+		{"test recipients", "TEST_CHAT_IDS", "-123", false},
 		{"insecure base", "PUBLIC_BASE_URL", "http://example.org", false},
+		{"url credentials", "PUBLIC_BASE_URL", "https://secret@example.org", false},
+		{"url path", "PUBLIC_BASE_URL", "https://example.org/base", false},
+		{"url query", "PUBLIC_BASE_URL", "https://example.org/?secret", false},
+		{"url fragment", "PUBLIC_BASE_URL", "https://example.org/#secret", false},
+		{"invalid https port", "PUBLIC_BASE_URL", "https://example.org:65536", false},
+		{"webhook and polling", "TELEGRAM_UPDATE_MODE", "polling", false},
 		{"mode", "TELEGRAM_UPDATE_MODE", "both", false},
 		{"pin format", "PIN_FORMAT", "invalid", false},
 		{"duration", "IMPORT_INTERVAL", "3", false},
@@ -60,7 +74,7 @@ func TestConfig(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			env := map[string]string{
 				"APP_ENV":                 "production",
-				"DATABASE_URL":            "postgres://user:fake-secret@db/quizbot",
+				"DATABASE_URL":            "postgres://user:fake-secret@db/quizbot?sslmode=verify-full",
 				"TELEGRAM_BOT_TOKEN":      "fake-secret",
 				"TELEGRAM_BOT_USERNAME":   "quizbot",
 				"TELEGRAM_UPDATE_MODE":    "webhook",
@@ -79,6 +93,34 @@ func TestConfig(t *testing.T) {
 				t.Error("HTTP_ADDR ignored")
 			}
 		})
+	}
+}
+
+func TestWebhookAndTestDelivery(t *testing.T) {
+	env := map[string]string{
+		"APP_ENV": "test", "DATABASE_URL": "postgres://localhost/db",
+		"TELEGRAM_UPDATE_MODE": "webhook", "PUBLIC_BASE_URL": "https://127.0.0.1:46441/",
+		"TELEGRAM_BOT_TOKEN": "4400:synthetic", "TELEGRAM_BOT_USERNAME": "test_bot",
+	}
+	read := func(k string) string { return env[k] }
+	if _, err := Load(read); err == nil {
+		t.Fatal("webhook without a secret")
+	}
+	env["TELEGRAM_WEBHOOK_SECRET"] = "valid_test-secret"
+	if _, err := Load(read); err != nil {
+		t.Fatal(err)
+	}
+	env["EXTERNAL_DELIVERY_ENABLED"] = "true"
+	for _, invalid := range []string{"", "0", "123", "-1,", "unknown", "-1,-1"} {
+		env["TEST_CHAT_IDS"] = invalid
+		if _, err := Load(read); err == nil {
+			t.Errorf("accepted chat list %q", invalid)
+		}
+	}
+	env["TEST_CHAT_IDS"] = "-4401, -4402"
+	cfg, err := Load(read)
+	if err != nil || len(cfg.TestChatIDs) != 2 || !cfg.TestChatIDs[-4402] {
+		t.Fatalf("valid test groups: %v", err)
 	}
 }
 

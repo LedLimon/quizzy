@@ -67,6 +67,13 @@ func (m Membership) call(ctx context.Context, method string, form url.Values, re
 	if m.Token == "" {
 		return unavailable
 	}
+	// Recheck queued work even if the group list changed after admission.
+	if m.TestChatIDs != nil && form.Has("chat_id") {
+		id, err := strconv.ParseInt(form.Get("chat_id"), 10, 64)
+		if err != nil || !m.TestChatIDs[id] {
+			return unavailable
+		}
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.telegram.org/bot"+m.Token+"/"+method, strings.NewReader(form.Encode()))
 	if err != nil {
 		return unavailable

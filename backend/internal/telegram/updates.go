@@ -135,6 +135,9 @@ func (s Updates) save(ctx context.Context, u update) error {
 		return invalidUpdate
 	}
 	kind, e := s.Client.classify(u)
+	if allowed := s.Client.TestChatIDs; allowed != nil && (!allowed[e.ChatID] || e.NewChatID != 0 && !allowed[e.NewChatID]) {
+		return nil
+	}
 	if kind == "" {
 		return nil
 	}

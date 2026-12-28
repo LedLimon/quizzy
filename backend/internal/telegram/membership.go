@@ -9,8 +9,9 @@ import (
 )
 
 type Membership struct {
-	Token     string
-	Transport http.RoundTripper
+	Token       string
+	Transport   http.RoundTripper
+	TestChatIDs map[int64]bool
 }
 
 var unavailable = errors.New("chat membership unavailable")
