@@ -213,6 +213,32 @@ func TestNotificationSender(t *testing.T) {
 			t.Fatal(sent)
 		}
 	})
+	for _, rejoined := range []bool{false, true} {
+		name := "seat conflict addresses the removed player"
+		if rejoined {
+			name = "a new registration supersedes an old removal"
+		}
+		run(name, func(t *testing.T) {
+			id := join(t, &roster.Addition{MemberID: member(t, "Юля")})
+			exec(t, "UPDATE registration SET status='LEFT',left_at=now() WHERE id=$1", id)
+			exec(t, "UPDATE delivery_job SET status='SUPERSEDED'")
+			exec(t, `INSERT INTO delivery_job(team_id,game_id,kind,dedupe_key,payload)
+				SELECT team_id,game_id,'SEAT_REMOVED','seat-removed:'||id,jsonb_build_object('registrationId',id)
+				FROM registration WHERE id=$1`, id)
+			if rejoined {
+				exec(t, `INSERT INTO registration(team_id,game_id,member_id,added_by,status,queue_seq)
+					SELECT team_id,game_id,member_id,added_by,'MAIN',queue_seq+1 FROM registration WHERE id=$1`, id)
+			}
+			step(t, true)
+			if rejoined {
+				if len(sent) != 0 {
+					t.Fatal(sent)
+				}
+			} else if len(sent) != 1 || sent[0].chat != groupID || !strings.Contains(sent[0].text, "tg://user?id=5000000007") || !strings.Contains(sent[0].text, "снял") {
+				t.Fatal(sent)
+			}
+		})
+	}
 	run("transfer after prepare changes destination", func(t *testing.T) {
 		join(t, nil)
 		exec(t, "UPDATE app_user SET can_dm=true WHERE telegram_user_id=5000000007")

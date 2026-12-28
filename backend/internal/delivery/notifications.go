@@ -29,7 +29,7 @@ type NotificationSender struct {
 func (s NotificationSender) Worker(pool *pgxpool.Pool) Worker {
 	return Worker{
 		Pool: pool, Prepare: s.prepare,
-		kinds: []string{"PROMOTED", "BOOK_NOW", "LOW_ROSTER", "SEAT_CONFLICT", "BOOKING_DECLINED"},
+		kinds: []string{"PROMOTED", "SEAT_REMOVED", "BOOK_NOW", "LOW_ROSTER", "SEAT_CONFLICT", "BOOKING_DECLINED"},
 	}
 }
 
@@ -51,7 +51,12 @@ func (s NotificationSender) prepare(_ context.Context, j Job) (Request, error) {
 		return Request{}, ErrPermanent
 	}
 	n := &notification{appURL: s.MiniAppURL, eventID: e.TaskID}
-	if j.Kind == "PROMOTED" {
+	if j.Kind == "SEAT_REMOVED" {
+		n.eventID = e.RegistrationID
+		if j.DedupeKey != "seat-removed:"+n.eventID {
+			return Request{}, ErrPermanent
+		}
+	} else if j.Kind == "PROMOTED" {
 		n.eventID, n.number = e.RegistrationID, 1
 		if e.PromotionNumber != nil {
 			n.number = *e.PromotionNumber
@@ -109,7 +114,7 @@ func (n *notification) render(ctx context.Context, tx pgx.Tx, j Job) error {
 	var name, guest string
 	var dm bool
 	var err error
-	if j.Kind == "PROMOTED" {
+	if j.Kind == "PROMOTED" || j.Kind == "SEAT_REMOVED" {
 		// An unlinked guest has no Telegram recipient. In particular, never
 		// match guest_name to another member or substitute the person adding it.
 		err = tx.QueryRow(ctx, `
@@ -117,9 +122,13 @@ func (n *notification) render(ctx context.Context, tx pgx.Tx, j Job) error {
 			FROM registration r
 			JOIN team_member m ON m.team_id=r.team_id AND m.id=coalesce(r.member_id,r.invited_by) AND m.active
 			JOIN app_user u ON u.id=m.user_id
-			WHERE r.team_id=$1 AND r.game_id=$2 AND r.id=$3 AND r.status='MAIN'
-			  AND r.promoted_at IS NOT NULL AND r.promotion_number=$4
-			FOR SHARE OF m`, j.TeamID, j.GameID, n.eventID, n.number).Scan(&user, &name, &guest)
+			WHERE r.team_id=$1 AND r.game_id=$2 AND r.id=$3 AND (
+				($5='PROMOTED' AND r.status='MAIN' AND r.promoted_at IS NOT NULL AND r.promotion_number=$4)
+				OR ($5='SEAT_REMOVED' AND r.status='LEFT' AND NOT EXISTS (
+					SELECT FROM registration newer WHERE newer.game_id=r.game_id AND newer.team_id=r.team_id
+					  AND newer.member_id=r.member_id AND newer.queue_seq>r.queue_seq
+				)))
+			FOR SHARE OF m`, j.TeamID, j.GameID, n.eventID, n.number, j.Kind).Scan(&user, &name, &guest)
 	} else {
 		err = tx.QueryRow(ctx, `
 			SELECT u.telegram_user_id, m.display_name, u.can_dm, u.version
@@ -156,6 +165,11 @@ func (n *notification) render(ctx context.Context, tx pgx.Tx, j Job) error {
 
 	var body string
 	switch {
+	case j.Kind == "SEAT_REMOVED":
+		body = "капитан снял твою запись из-за нехватки мест."
+		if guest != "" {
+			body = fmt.Sprintf("капитан снял запись гостя «%s» из-за нехватки мест.", visible(guest))
+		}
 	case j.Kind == "PROMOTED" && booking != "DECLINED":
 		body = "освободилось место! Ты в основном составе."
 		if guest != "" {
