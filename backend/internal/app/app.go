@@ -19,6 +19,7 @@ func New(db *pgxpool.Pool, botToken string, now func() time.Time) *http.ServeMux
 	access := teams.Access{Pool: db, Members: telegram.Membership{Token: botToken}, Now: now}
 	sessions := identity.Sessions{Pool: db, Teams: access, BotToken: botToken, Now: now}
 	api.RegisterAuth(mux, sessions)
+	api.RegisterManagement(mux, sessions)
 	api.RegisterGames(mux, sessions, games.Service{Pool: db, Access: access})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)

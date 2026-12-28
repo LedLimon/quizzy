@@ -257,7 +257,7 @@ func Depart(ctx context.Context, tx pgx.Tx, chatID, userID, date int64) error {
 func BotRights(ctx context.Context, tx pgx.Tx, chatID, date, updateID int64, allowed bool) error {
 	_, err := tx.Exec(ctx, `
 		UPDATE team SET bot_can_deliver = $4, bot_checked_at = to_timestamp($2),
-			bot_update_id = $3, updated_at = now() WHERE chat_id = $1 AND
+			bot_update_id = $3, updated_at = now() WHERE chat_id = $1 AND status = 'ACTIVE' AND
 			(bot_checked_at IS NULL OR (date_trunc('second',bot_checked_at),coalesce(bot_update_id,-1))
 				< (to_timestamp($2),$3))`, chatID, date, updateID, allowed)
 	return err
