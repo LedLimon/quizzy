@@ -115,7 +115,7 @@ func (a Access) RequireAccess(ctx context.Context, teamID, actorID string, actio
 	}
 	if !present {
 		if _, err := a.Pool.Exec(ctx, deactivate, chatID, memberID, version, checked); err != nil {
-			return Membership{}, ErrUnavailable
+			return Membership{}, err
 		}
 		return Membership{}, ErrNotFound
 	}
@@ -146,7 +146,9 @@ func lookupError(err error) error {
 	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, ErrNotFound) {
 		return ErrNotFound
 	}
-	return ErrUnavailable
+	// Preserve SQLSTATE for the transaction owner. Only a failed membership
+	// check should be reported as Telegram being unavailable.
+	return err
 }
 
 // GameCaptain reads the current captain's team_member.id scoped to BOTH ids.
