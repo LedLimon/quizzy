@@ -184,10 +184,10 @@ func (g *game) mutate(ctx context.Context, tx pgx.Tx, userID string, m teams.Mem
 		return err
 	}
 	if g.action != "" {
-		if err := g.counts(ctx, tx); err != nil {
+		if err := g.saveRoster(ctx, tx, userID, before); err != nil {
 			return err
 		}
-		if err := g.finish(ctx, tx, userID, m, before); err != nil {
+		if err := g.refreshPin(ctx, tx, m); err != nil {
 			return err
 		}
 	}

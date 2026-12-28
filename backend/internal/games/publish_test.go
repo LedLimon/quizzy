@@ -13,7 +13,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/LedLimon/quizzy/backend/internal/games"
 	"github.com/LedLimon/quizzy/backend/internal/identity"
@@ -243,27 +242,8 @@ func TestPublishWeekConcurrent(t *testing.T) {
 	checkPublication(t, s, 1, 1, 1)
 }
 
-// A session-local fixture for the read contract, independent of the roster
-// migration and of any additional constraints on registration writes.
-func scheduleWithRoster(t *testing.T) gameFixture {
-	t.Helper()
-	s := setupGames(t)
-	cfg := s.Pool.Config()
-	cfg.MaxConns = 1
-	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	s.Pool = pool
-	execGameSQL(t, s, `CREATE TEMP TABLE registration (
-		id uuid PRIMARY KEY DEFAULT gen_random_uuid(), team_id uuid, game_id uuid, member_id uuid,
-		guest_name text, status text, queue_seq bigint)`)
-	return s
-}
-
 func TestPublishWeekRoster(t *testing.T) {
-	s := scheduleWithRoster(t)
+	s := setupGames(t)
 	ctx := t.Context()
 	id := createGame(t, s, command(draftBody)).Game.ID
 	publish(t, s, confirm(preview(t, s, id), id))
@@ -273,10 +253,10 @@ func TestPublishWeekRoster(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	execGameSQL(t, s, `INSERT INTO registration(team_id,game_id,member_id,guest_name,status,queue_seq)
-		VALUES ($1,$2,NULL,'Гость','MAIN',2),($1,$2,$3,NULL,'MAIN',1),
-			($1,$2,NULL,'Резервист','WAITLIST',3),($1,$2,NULL,'Ушёл','LEFT',4)`, testutil.North, id, memberID(t, s.Pool, testutil.North, testutil.Dima))
-	execGameSQL(t, s, `UPDATE game SET roster_version=3 WHERE id=$1`, id)
+	execGameSQL(t, s, `INSERT INTO registration(team_id,game_id,added_by,member_id,guest_name,status,queue_seq,left_at)
+		VALUES ($1,$2,$3,NULL,'Гость','MAIN',2,NULL),($1,$2,$3,$3,NULL,'MAIN',1,NULL),
+			($1,$2,$3,NULL,'Резервист','WAITLIST',3,NULL),($1,$2,$3,NULL,'Ушёл','LEFT',4,now())`, testutil.North, id, memberID(t, s.Pool, testutil.North, testutil.Dima))
+	execGameSQL(t, s, `UPDATE game SET roster_version=3, next_seq=5 WHERE id=$1`, id)
 	execGameSQL(t, s, `UPDATE team SET schedule_revision=2 WHERE id=$1`, testutil.North)
 	replay, err := s.Preview(ctx, testutil.North, s.dima, cmd)
 	// Nullable RawMessage fields round-trip from nil to the literal null.
@@ -310,7 +290,7 @@ func TestPublishWeekRoster(t *testing.T) {
 }
 
 func TestPublishWeekRosterCanOverflowAtConfirmation(t *testing.T) {
-	s := scheduleWithRoster(t)
+	s := setupGames(t)
 	ctx := t.Context()
 	s.PinFormat = telegram.PinText
 	// A full game without a reserve has only the leave button. A departure
@@ -318,9 +298,9 @@ func TestPublishWeekRosterCanOverflowAtConfirmation(t *testing.T) {
 	id := createGame(t, s, command(draftBody)).Game.ID
 	execGameSQL(t, s, `UPDATE game SET capacity=1,min_to_book=1,waitlist_enabled=false WHERE id=$1`, id)
 	publish(t, s, confirm(preview(t, s, id), id))
-	execGameSQL(t, s, `INSERT INTO registration(team_id,game_id,guest_name,status,queue_seq)
-		VALUES ($1,$2,'Гость','MAIN',1)`, testutil.North, id)
-	execGameSQL(t, s, `UPDATE game SET roster_version=1 WHERE id=$1`, id)
+	execGameSQL(t, s, `INSERT INTO registration(team_id,game_id,added_by,guest_name,status,queue_seq)
+		SELECT team_id,id,captain_id,'Гость','MAIN',1 FROM game WHERE id=$1`, id)
+	execGameSQL(t, s, `UPDATE game SET roster_version=1, next_seq=2 WHERE id=$1`, id)
 	rows, err := s.Pool.Query(ctx, `INSERT INTO game(team_id,captain_id,title,starts_at,time_zone,details,
 		min_to_book,capacity,waitlist_enabled,reminders)
 		SELECT team_id,captain_id,'Игра '||n,starts_at,time_zone,details,min_to_book,capacity,waitlist_enabled,reminders
@@ -333,7 +313,7 @@ func TestPublishWeekRosterCanOverflowAtConfirmation(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := preview(t, s, ids...)
-	execGameSQL(t, s, `UPDATE registration SET status='LEFT' WHERE game_id=$1`, id)
+	execGameSQL(t, s, `UPDATE registration SET status='LEFT', left_at=now() WHERE game_id=$1`, id)
 	execGameSQL(t, s, `UPDATE game SET roster_version=2 WHERE id=$1`, id)
 	if _, err := s.Publish(ctx, testutil.North, s.dima, confirm(p, ids...)); !errors.Is(err, telegram.ErrPinOverflow) {
 		t.Fatalf("missed overflow after roster change: %v", err)
@@ -367,8 +347,8 @@ func TestPublishWeekRepair(t *testing.T) {
 	ctx := t.Context()
 	id := createGame(t, s, command(strings.Replace(draftBody, `"joinCreator":false`, `"joinCreator":true`, 1))).Game.ID
 	p := preview(t, s, id)
-	if len(p.Warnings) != 1 || p.Games[0].Roster.MainCount != 0 {
-		t.Fatal("unconfirmed creator counted as a registration")
+	if len(p.Warnings) != 0 || p.Games[0].Roster.MainCount != 1 || p.Games[0].MyRegistration != nil {
+		t.Fatal("preview should count the creator without returning a fictitious registration")
 	}
 	pub := confirm(p, id)
 	result := publish(t, s, pub)

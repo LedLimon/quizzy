@@ -39,7 +39,10 @@ func (g *game) promote(ctx context.Context, tx pgx.Tx) error {
 	return err
 }
 
-func (g *game) finish(ctx context.Context, tx pgx.Tx, userID string, m teams.Membership, before Counts) error {
+func (g *game) saveRoster(ctx context.Context, tx pgx.Tx, userID string, before Counts) error {
+	if err := g.counts(ctx, tx); err != nil {
+		return err
+	}
 	if g.Registration != nil || len(g.promoted) > 0 {
 		g.RosterVersion++
 	}
@@ -75,8 +78,12 @@ func (g *game) finish(ctx context.Context, tx pgx.Tx, userID string, m teams.Mem
 		return err
 	}
 
+	return g.enqueuePromotions(ctx, tx)
+}
+
+func (g *game) refreshPin(ctx context.Context, tx pgx.Tx, m teams.Membership) error {
 	var revision, chatID int64
-	err = tx.QueryRow(ctx, `
+	err := tx.QueryRow(ctx, `
 		UPDATE team SET schedule_revision=schedule_revision+1, updated_at=clock_timestamp()
 		WHERE id=$1 AND status='ACTIVE' RETURNING schedule_revision, chat_id`, g.TeamID).Scan(&revision, &chatID)
 	if err != nil {
@@ -85,12 +92,8 @@ func (g *game) finish(ctx context.Context, tx pgx.Tx, userID string, m teams.Mem
 	if !m.VerifiedForChat(chatID) {
 		return teams.ErrNotFound
 	}
-	err = g.enqueue(ctx, tx, "REFRESH_PIN", fmt.Sprintf("pin:%s:%d", g.TeamID, revision),
+	return g.enqueue(ctx, tx, "REFRESH_PIN", fmt.Sprintf("pin:%s:%d", g.TeamID, revision),
 		map[string]any{"revision": revision, "reason": g.action})
-	if err != nil {
-		return err
-	}
-	return g.enqueuePromotions(ctx, tx)
 }
 
 func (g *game) enqueue(ctx context.Context, tx pgx.Tx, kind, key string, payload any) error {

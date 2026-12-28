@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/LedLimon/quizzy/backend/internal/identity"
@@ -34,26 +35,51 @@ type actor struct {
 	canManageTeam                                bool
 }
 
-// Verify Telegram membership before holding any transaction locks. Then lock
-// the current application role and game assignment for the database operation.
-func (s Service) withActor(ctx context.Context, teamID string, caller identity.Actor, action teams.Action,
-	run func(pgx.Tx, actor) error) error {
-	return s.withActorLock(ctx, teamID, caller, action, false, run)
+type gameTx struct {
+	snapshot     bool     // read games and lineups without blocking roster writers
+	readDefaults bool     // keep settings stable while creating a draft
+	writeIDs     []string // games to lock before taking the team revision lock
 }
 
-func (s Service) withActorLock(ctx context.Context, teamID string, caller identity.Actor, action teams.Action,
-	updateTeam bool, run func(pgx.Tx, actor) error) error {
+// Each attempt verifies Telegram membership outside the transaction, then
+// checks the current chat, role and session after waiting for game locks.
+func (s Service) withActor(ctx context.Context, teamID string, caller identity.Actor, action teams.Action,
+	plan gameTx, run func(pgx.Tx, actor) error) error {
+	for attempt := 1; ; attempt++ {
+		err := s.actorAttempt(ctx, teamID, caller, action, plan, run)
+		var dbErr *pgconn.PgError
+		if attempt == 3 || !errors.As(err, &dbErr) || (dbErr.Code != "40P01" && dbErr.Code != "40001") {
+			return err
+		}
+	}
+}
+
+func (s Service) actorAttempt(ctx context.Context, teamID string, caller identity.Actor, action teams.Action,
+	plan gameTx, run func(pgx.Tx, actor) error) error {
 	membership, err := s.Access.RequireAccess(ctx, teamID, caller.UserID, action)
 	if err != nil {
 		return err
 	}
-	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+	var opts pgx.TxOptions
+	if plan.snapshot {
+		opts.IsoLevel = pgx.RepeatableRead
+	}
+	return pgx.BeginTxFunc(ctx, s.Pool, opts, func(tx pgx.Tx) error {
 		a := actor{teamID: membership.TeamID, memberID: membership.MemberID, userID: caller.UserID}
-		// Serialize publishers before reading the set of visible games. Upgrading
-		// a shared lock later would deadlock even for two disjoint batches.
-		lock := " FOR SHARE OF t, m"
-		if updateTeam {
-			lock = " FOR NO KEY UPDATE OF t FOR SHARE OF m"
+		// Like Join/Leave, wait for the affected games first. Once we own
+		// the team revision, no writer can commit a schedule change. Reading
+		// other games must not wait on their locks while holding that revision.
+		if len(plan.writeIDs) > 0 {
+			if _, err := tx.Exec(ctx, `SELECT id FROM game WHERE team_id=$1 AND id=ANY($2::uuid[])
+				ORDER BY id FOR UPDATE`, a.teamID, plan.writeIDs); err != nil {
+				return err
+			}
+		}
+		lock := " FOR NO KEY UPDATE OF t FOR SHARE OF m"
+		if plan.snapshot {
+			lock = " FOR SHARE OF m"
+		} else if plan.readDefaults {
+			lock = " FOR SHARE OF t, m"
 		}
 		err := tx.QueryRow(ctx, `
 			SELECT t.name, t.time_zone, t.chat_id, t.public_key, t.version, m.role IN ('CAPTAIN', 'ADMIN')
@@ -85,7 +111,7 @@ func (a actor) manages(d draft) bool {
 
 func (s Service) CreateDraft(ctx context.Context, teamID string, caller identity.Actor, cmd Command) (Detail, error) {
 	var result Detail
-	err := s.withActor(ctx, teamID, caller, teams.ManageTeam, func(tx pgx.Tx, a actor) error {
+	err := s.withActor(ctx, teamID, caller, teams.ManageTeam, gameTx{readDefaults: true}, func(tx pgx.Tx, a actor) error {
 		var err error
 		result, err = runCommand(ctx, tx, a, "createDraft", cmd, func(body []byte) (Detail, error) {
 			return createDraft(ctx, tx, a, body)
@@ -176,8 +202,8 @@ func createDraft(ctx context.Context, tx pgx.Tx, a actor, body []byte) (Detail, 
 
 func (s Service) GetManagedGame(ctx context.Context, teamID, gameID string, caller identity.Actor) (Detail, error) {
 	var result Detail
-	err := s.withActor(ctx, teamID, caller, teams.Participate, func(tx pgx.Tx, a actor) error {
-		d, err := readDraft(ctx, tx, a.teamID, gameID, false)
+	err := s.withActor(ctx, teamID, caller, teams.Participate, gameTx{snapshot: true}, func(tx pgx.Tx, a actor) error {
+		d, err := readDraft(ctx, tx, a.teamID, gameID)
 		if err != nil {
 			return err
 		}
@@ -195,7 +221,7 @@ func (s Service) GetManagedGame(ctx context.Context, teamID, gameID string, call
 
 func (s Service) ListManagedGames(ctx context.Context, teamID string, caller identity.Actor, from, to *time.Time) ([]Game, error) {
 	var result []Game
-	err := s.withActor(ctx, teamID, caller, teams.ManageTeam, func(tx pgx.Tx, a actor) error {
+	err := s.withActor(ctx, teamID, caller, teams.ManageTeam, gameTx{snapshot: true}, func(tx pgx.Tx, a actor) error {
 		if from != nil && to != nil && !to.After(*from) {
 			return invalidField("to", "Верхняя граница должна быть позже нижней")
 		}
@@ -207,9 +233,13 @@ func (s Service) ListManagedGames(ctx context.Context, teamID string, caller ide
 }
 
 func (s Service) EditGame(ctx context.Context, teamID, gameID string, caller identity.Actor, cmd Command) (Detail, error) {
+	if !validID(gameID) {
+		return Detail{}, teams.ErrNotFound
+	}
 	var result Detail
-	err := s.withActorLock(ctx, teamID, caller, teams.Participate, true, func(tx pgx.Tx, a actor) error {
-		d, err := readDraft(ctx, tx, a.teamID, gameID, true)
+	plan := gameTx{writeIDs: []string{gameID}}
+	err := s.withActor(ctx, teamID, caller, teams.Participate, plan, func(tx pgx.Tx, a actor) error {
+		d, err := readDraft(ctx, tx, a.teamID, gameID)
 		if err != nil {
 			return err
 		}
@@ -259,6 +289,11 @@ func (s Service) editGame(ctx context.Context, tx pgx.Tx, a actor, d draft, body
 		return Detail{}, ErrVersion
 	}
 	previousMinimum := d.MinToBook
+	// Unmarshalling a PATCH can overwrite the integer behind the pointer.
+	var previousLimit int
+	if d.OrganizerLimit != nil {
+		previousLimit = *d.OrganizerLimit
+	}
 	before := fieldValues(d.draftFields)
 	previousCaptain := before["captainId"]
 	updates, err := d.apply(input.Fields, false)
@@ -267,6 +302,10 @@ func (s Service) editGame(ctx context.Context, tx pgx.Tx, a actor, d draft, body
 	}
 	if err := d.validate(d.TimeZone); err != nil {
 		return Detail{}, err
+	}
+	correctedLimit := previousLimit > 0 && (d.OrganizerLimit == nil || *d.OrganizerLimit > previousLimit)
+	if correctedLimit && !present(updates["limitCorrectionReason"]) {
+		return Detail{}, invalidField("fields.limitCorrectionReason", "Объясни повышение или снятие лимита организатора")
 	}
 	if published {
 		if err := ValidateForPublication(d.Conditions, d.TimeZone, now); err != nil {
@@ -308,6 +347,11 @@ func (s Service) editGame(ctx context.Context, tx pgx.Tx, a actor, d draft, body
 	}
 	action := "GAME_DRAFT_EDITED"
 	changes := map[string]any{"previousVersion": input.Version, "version": d.Version, "fields": changed}
+	if correctedLimit {
+		changes["previousOrganizerLimit"] = previousLimit
+		changes["organizerLimit"] = d.OrganizerLimit
+		changes["limitCorrectionReason"] = d.LimitCorrectionReason
+	}
 	if published {
 		action = "GAME_EDITED"
 		changes["confirmedStartsAt"] = input.ConfirmedStartsAt.UTC()
@@ -333,8 +377,7 @@ func (s Service) editGame(ctx context.Context, tx pgx.Tx, a actor, d draft, body
 	return d.managedDetail(ctx, tx, a, now)
 }
 
-// Fields are already typed and validated. Compare the normalized values, and
-// put only the changed field names in audit_log.
+// Compare the normalized values to determine which field names to audit.
 func fieldValues(f draftFields) map[string]json.RawMessage {
 	data, _ := json.Marshal(f)
 	var fields map[string]json.RawMessage

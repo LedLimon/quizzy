@@ -70,17 +70,13 @@ func (d *draft) normalizeInstants() {
 	d.BookingDeadlineAt = utc(d.BookingDeadlineAt)
 }
 
-func readDraft(ctx context.Context, tx pgx.Tx, teamID, gameID string, write bool) (draft, error) {
+func readDraft(ctx context.Context, tx pgx.Tx, teamID, gameID string) (draft, error) {
 	if !validID(gameID) {
 		return draft{}, teams.ErrNotFound
 	}
-	lock := " FOR SHARE"
-	if write {
-		lock = " FOR UPDATE"
-	}
 	d := draft{TeamID: teamID}
 	err := tx.QueryRow(ctx, `SELECT `+draftColumns+`, g.confirmed_seats, g.roster_frozen_at IS NOT NULL,
-		g.show_price, g.show_address FROM game g WHERE g.team_id = $1 AND g.id = $2`+lock, teamID, gameID).
+		g.show_price, g.show_address FROM game g WHERE g.team_id = $1 AND g.id = $2`, teamID, gameID).
 		Scan(append(d.scanFields(), &d.ConfirmedSeats, &d.Frozen, &d.ShowPrice, &d.ShowAddress)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return draft{}, teams.ErrNotFound
@@ -95,7 +91,7 @@ func listManagedGames(ctx context.Context, tx pgx.Tx, a actor, from, to *time.Ti
 		WHERE g.team_id = $1 AND g.status IN ('DRAFT','PUBLISHED')
 			AND ($2::timestamptz IS NULL OR g.starts_at >= $2)
 			AND ($3::timestamptz IS NULL OR g.starts_at < $3)
-		ORDER BY g.starts_at, g.id FOR SHARE OF g`, a.teamID, from, to)
+		ORDER BY g.starts_at, g.id`, a.teamID, from, to)
 	if err != nil {
 		return nil, err
 	}

@@ -292,6 +292,52 @@ func TestGameServicePermissionsAndValidation(t *testing.T) {
 	}
 }
 
+func TestEditOrganizerLimit(t *testing.T) {
+	s := setupGames(t)
+	ctx := t.Context()
+	id := createGame(t, s, command(draftBody)).Game.ID
+	edit := func(version, fields string) games.Command {
+		return command(`{"expectedVersion":` + version + `,"fields":{` + fields + `}}`)
+	}
+	for _, change := range []string{
+		`"organizerLimit":null,"capacity":8`,
+		`"organizerLimit":7`,
+		`"organizerLimit":8,"limitCorrectionReason":"  "`,
+	} {
+		var validation *games.ValidationError
+		if _, err := s.EditGame(ctx, testutil.North, id, s.dima, edit("1", change)); !errors.As(err, &validation) ||
+			validation.Field != "fields.limitCorrectionReason" {
+			t.Fatalf("unexplained change %s: %v", change, err)
+		}
+	}
+	raise := edit("1", `"organizerLimit":8,"capacity":8,"limitCorrectionReason":"Дополнительный стол"`)
+	for range 2 {
+		if _, err := s.EditGame(ctx, testutil.North, id, s.dima, raise); err != nil {
+			t.Fatal(err)
+		}
+	}
+	execGameSQL(t, s, "UPDATE game SET status='PUBLISHED' WHERE id=$1", id)
+	const published = `{"expectedVersion":2,"confirmedStartsAt":"2027-01-01T00:30:00+03:00","fields":{"organizerLimit":null`
+	if _, err := s.EditGame(ctx, testutil.North, id, s.dima, command(published+`}}`)); err == nil {
+		t.Fatal("removing the limit reused the previous correction reason")
+	}
+	remove := command(published + `,"limitCorrectionReason":"Ограничение снято"}}`)
+	if _, err := s.EditGame(ctx, testutil.North, id, s.dima, remove); err != nil {
+		t.Fatal(err)
+	}
+	var ok bool
+	err := s.Pool.QueryRow(ctx, `SELECT organizer_limit IS NULL AND limit_correction_reason='Ограничение снято'
+		AND version=3 AND (SELECT count(*) FROM audit_log WHERE entity_id=$1)=3
+		AND EXISTS(SELECT FROM audit_log WHERE entity_id=$1 AND action='GAME_DRAFT_EDITED'
+			AND changes @> '{"previousOrganizerLimit":6,"organizerLimit":8,"limitCorrectionReason":"Дополнительный стол"}')
+		AND EXISTS(SELECT FROM audit_log WHERE entity_id=$1 AND action='GAME_EDITED'
+			AND changes @> '{"previousOrganizerLimit":8,"organizerLimit":null,"limitCorrectionReason":"Ограничение снято"}')
+		FROM game WHERE id=$1`, id).Scan(&ok)
+	if err != nil || !ok {
+		t.Fatalf("missing organizer limit history: %v", err)
+	}
+}
+
 func TestGameServiceConcurrentEdits(t *testing.T) {
 	s := setupGames(t)
 	ctx := t.Context()

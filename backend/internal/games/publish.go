@@ -13,9 +13,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/LedLimon/quizzy/backend/internal/identity"
+	"github.com/LedLimon/quizzy/backend/internal/roster"
 	"github.com/LedLimon/quizzy/backend/internal/teams"
 	"github.com/LedLimon/quizzy/backend/internal/telegram"
 )
@@ -38,21 +38,16 @@ type Publication struct {
 	Pin     Pin      `json:"pin"`
 }
 
-// Each attempt rechecks access before opening a transaction, including replays.
 func scheduleCommand[T any](ctx context.Context, s Service, teamID string, caller identity.Actor, operation string, cmd Command,
-	apply func(pgx.Tx, actor, []byte) (T, error)) (T, error) {
+	apply func(pgx.Tx, actor, []byte) (T, error), writeIDs ...string) (T, error) {
 	var result T
-	for attempt := 1; ; attempt++ {
-		err := s.withActorLock(ctx, teamID, caller, teams.ManageTeam, operation != "previewSchedule", func(tx pgx.Tx, a actor) error {
-			var err error
-			result, err = runCommand(ctx, tx, a, operation, cmd, func(body []byte) (T, error) { return apply(tx, a, body) })
-			return err
-		})
-		var dbErr *pgconn.PgError
-		if attempt >= 3 || !errors.As(err, &dbErr) || (dbErr.Code != "40P01" && dbErr.Code != "40001") {
-			return result, err
-		}
-	}
+	plan := gameTx{snapshot: operation == "previewSchedule", writeIDs: writeIDs}
+	err := s.withActor(ctx, teamID, caller, teams.ManageTeam, plan, func(tx pgx.Tx, a actor) error {
+		var err error
+		result, err = runCommand(ctx, tx, a, operation, cmd, func(body []byte) (T, error) { return apply(tx, a, body) })
+		return err
+	})
+	return result, err
 }
 
 func (s Service) Preview(ctx context.Context, teamID string, caller identity.Actor, cmd Command) (Preview, error) {
@@ -66,25 +61,25 @@ func (s Service) Preview(ctx context.Context, teamID string, caller identity.Act
 }
 
 func (s Service) Publish(ctx context.Context, teamID string, caller identity.Actor, cmd Command) (Publication, error) {
-	return scheduleCommand(ctx, s, teamID, caller, "publishSchedule", cmd, func(tx pgx.Tx, a actor, body []byte) (Publication, error) {
-		batch, err := parseBatch(body, true)
-		if err != nil {
+	batch, parseErr := parseBatch(cmd.Body, true)
+	return scheduleCommand(ctx, s, teamID, caller, "publishSchedule", cmd, func(tx pgx.Tx, a actor, _ []byte) (Publication, error) {
+		if parseErr != nil {
+			return Publication{}, parseErr
+		}
+		if _, err := s.prepareSchedule(ctx, tx, a, batch); err != nil {
 			return Publication{}, err
 		}
-		if _, err = s.prepareSchedule(ctx, tx, a, batch); err != nil {
-			return Publication{}, err
-		}
-		// All effective settings already live on game. Keep those exact values
-		// instead of resolving defaults from a potentially changed template.
+		// Recheck kickoff after any wait for creator membership locks. The
+		// row-count check rolls back the entire batch if a game has started.
 		tag, err := tx.Exec(ctx, `
 			WITH published AS (
 				UPDATE game SET status = 'PUBLISHED', version = version + 1, updated_at = now()
-				WHERE team_id = $1 AND id = ANY($2::uuid[]) AND status = 'DRAFT'
+				WHERE team_id = $1 AND id = ANY($2::uuid[]) AND status = 'DRAFT' AND starts_at > $4
 				RETURNING team_id, id, version
 			)
 			INSERT INTO audit_log(team_id, actor_id, action, entity_type, entity_id, changes)
 			SELECT team_id, $3, 'GAME_PUBLISHED', 'GAME', id, jsonb_build_object('version', version)
-			FROM published`, a.teamID, batch.ids, a.userID)
+			FROM published`, a.teamID, batch.ids, a.userID, s.Access.Now())
 		if err != nil {
 			return Publication{}, err
 		}
@@ -96,7 +91,7 @@ func (s Service) Publish(ctx context.Context, teamID string, caller identity.Act
 			return Publication{}, err
 		}
 		return Publication{TeamID: a.teamID, GameIDs: batch.ids, Pin: pin}, nil
-	})
+	}, batch.ids...)
 }
 
 type draftBatch struct {
@@ -143,13 +138,10 @@ func parseBatch(body []byte, publish bool) (draftBatch, error) {
 type scheduledGame struct {
 	draft
 	confirmedSeats *int
+	creatorSeat    *roster.CreatorSeat
 }
 
-func lockSchedule(ctx context.Context, tx pgx.Tx, teamID string, batch draftBatch, now, end time.Time) ([]scheduledGame, error) {
-	lock := " FOR SHARE OF g"
-	if batch.expected != "" {
-		lock = " FOR UPDATE OF g"
-	}
+func readSchedule(ctx context.Context, tx pgx.Tx, teamID string, batch draftBatch, now, end time.Time) ([]scheduledGame, error) {
 	rows, err := tx.Query(ctx, `SELECT `+draftColumns+`, g.confirmed_seats, g.show_price,
 			g.show_address, g.join_creator_id, captain.display_name
 		FROM game g LEFT JOIN LATERAL (
@@ -159,7 +151,7 @@ func lockSchedule(ctx context.Context, tx pgx.Tx, teamID string, batch draftBatc
 		WHERE g.team_id = $1 AND (
 			g.id = ANY($2::uuid[]) OR (g.status = 'PUBLISHED' AND g.starts_at < $3
 			AND coalesce(g.ends_at, g.starts_at + interval '3 hours') > $4))
-		ORDER BY g.id`+lock, teamID, batch.ids, end, now)
+		ORDER BY g.id`, teamID, batch.ids, end, now)
 	if err != nil {
 		return nil, err
 	}
@@ -200,7 +192,7 @@ func (s Service) prepareSchedule(ctx context.Context, tx pgx.Tx, a actor, batch 
 	now := s.Access.Now().In(loc)
 	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
 	end := start.AddDate(0, 0, 14)
-	games, err := lockSchedule(ctx, tx, a.teamID, batch, now, end)
+	games, err := readSchedule(ctx, tx, a.teamID, batch, now, end)
 	if err != nil {
 		return Preview{}, err
 	}
@@ -256,6 +248,21 @@ func (s Service) prepareSchedule(ctx context.Context, tx pgx.Tx, a actor, batch 
 	slices.SortFunc(games, func(x, y scheduledGame) int {
 		return cmp.Or(x.StartsAt.Compare(y.StartsAt), strings.Compare(x.ID, y.ID))
 	})
+	for i := range games {
+		g := &games[i]
+		if g.Status != "DRAFT" || g.JoinCreatorID == nil {
+			continue
+		}
+		g.creatorSeat, err = roster.JoinCreator(ctx, tx, a.teamID, g.ID, batch.expected == "")
+		switch {
+		case errors.Is(err, teams.ErrNotFound):
+			return Preview{}, invalidField("drafts", "Создатель игры должен быть активным участником команды")
+		case errors.Is(err, roster.ErrClosed), errors.Is(err, roster.ErrFull):
+			return Preview{}, invalidField("drafts", "Не удалось записать создателя игры. Проверь состав и лимит")
+		case err != nil:
+			return Preview{}, err
+		}
+	}
 	lineups, err := scheduleLineups(ctx, tx, a.teamID, games)
 	if err != nil {
 		return Preview{}, err
@@ -267,7 +274,7 @@ func (s Service) prepareSchedule(ctx context.Context, tx pgx.Tx, a actor, batch 
 	return renderSchedule(a, games, lineups, schedule, now, format, version)
 }
 
-// The rows are locked in UUID order. Only conditions go into this version.
+// The rows are read in UUID order. Only conditions go into this version.
 // Roster and delivery changes must survive confirmation without another preview.
 func scheduleVersion(a actor, start time.Time, format telegram.PinFormat, games []scheduledGame) (string, error) {
 	digest := sha256.New()

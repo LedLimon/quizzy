@@ -118,57 +118,64 @@ func (s Service) Join(ctx context.Context, cmd JoinCommand) (RosterResult, error
 		}
 	}
 	return s.run(ctx, cmd.Command, op, cmd, cmd.Add != nil, func(tx pgx.Tx, g *game) error {
-		if g.BookingStatus == "DECLINED" || g.Roster.MainCount > g.Roster.Capacity {
-			return ErrClosed
-		}
-		member, guest, inviter := g.memberID, "", ""
-		if a := cmd.Add; a != nil {
-			member, guest, inviter = a.MemberID, strings.TrimSpace(a.GuestName), a.InvitedBy
-			if target := cmp.Or(member, inviter); target != "" {
-				var active string
-				err := tx.QueryRow(ctx, `
-					SELECT id FROM team_member WHERE team_id=$1 AND id=$2 AND active FOR SHARE`,
-					g.TeamID, target).Scan(&active)
-				if err != nil {
-					return lookup(err)
-				}
-			}
-		}
+		return g.join(ctx, tx, cmd.Add, false)
+	})
+}
 
-		r := &Registration{}
-		g.Registration = r
-		if member != "" {
+func (g *game) join(ctx context.Context, tx pgx.Tx, add *Addition, preview bool) error {
+	if g.BookingStatus == "DECLINED" || g.Roster.MainCount > g.Roster.Capacity {
+		return ErrClosed
+	}
+	member, guest, inviter := g.memberID, "", ""
+	if add != nil {
+		member, guest, inviter = add.MemberID, strings.TrimSpace(add.GuestName), add.InvitedBy
+		if target := cmp.Or(member, inviter); target != "" {
+			var active string
 			err := tx.QueryRow(ctx, `
-				SELECT id, status FROM registration
-				WHERE team_id=$1 AND game_id=$2 AND member_id=$3 AND status IN ('MAIN','WAITLIST')`,
-				g.TeamID, g.GameID, member).Scan(&r.ID, &r.Status)
-			if err == nil {
-				return nil // a new key for an existing member does not move them
-			}
-			if !errors.Is(err, pgx.ErrNoRows) {
-				return err
+				SELECT id FROM team_member WHERE team_id=$1 AND id=$2 AND active FOR SHARE`,
+				g.TeamID, target).Scan(&active)
+			if err != nil {
+				return lookup(err)
 			}
 		}
+	}
 
-		// If booking was reopened, older waiters have first claim on vacancies.
-		r.Status = "MAIN"
-		if g.Roster.MainCount+g.Roster.WaitingCount >= g.Roster.Capacity {
-			if !g.waitlist {
-				return ErrFull
-			}
-			r.Status = "WAITLIST"
+	r := &Registration{}
+	g.Registration = r
+	if member != "" {
+		err := tx.QueryRow(ctx, `
+			SELECT id, status FROM registration
+			WHERE team_id=$1 AND game_id=$2 AND member_id=$3 AND status IN ('MAIN','WAITLIST')`,
+			g.TeamID, g.GameID, member).Scan(&r.ID, &r.Status)
+		if err == nil {
+			return nil // a new key for an existing member does not move them
 		}
-		if err := g.promote(ctx, tx); err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		g.action = "REGISTRATION_JOINED"
-		err := tx.QueryRow(ctx, `
-			INSERT INTO registration(team_id, game_id, member_id, guest_name, invited_by, added_by, status, queue_seq)
-			VALUES ($1, $2, nullif($3,'')::uuid, nullif($4,''), nullif($5,'')::uuid, $6, $7, $8)
-			RETURNING id`, g.TeamID, g.GameID, member, guest, inviter, g.memberID, r.Status, g.nextSeq).Scan(&r.ID)
-		g.nextSeq++
+	}
+
+	// If booking was reopened, older waiters have first claim on vacancies.
+	r.Status = "MAIN"
+	if g.Roster.MainCount+g.Roster.WaitingCount >= g.Roster.Capacity {
+		if !g.waitlist {
+			return ErrFull
+		}
+		r.Status = "WAITLIST"
+	}
+	if preview {
+		return nil
+	}
+	if err := g.promote(ctx, tx); err != nil {
 		return err
-	})
+	}
+	g.action = "REGISTRATION_JOINED"
+	err := tx.QueryRow(ctx, `
+		INSERT INTO registration(team_id, game_id, member_id, guest_name, invited_by, added_by, status, queue_seq)
+		VALUES ($1, $2, nullif($3,'')::uuid, nullif($4,''), nullif($5,'')::uuid, $6, $7, $8)
+		RETURNING id`, g.TeamID, g.GameID, member, guest, inviter, g.memberID, r.Status, g.nextSeq).Scan(&r.ID)
+	g.nextSeq++
+	return err
 }
 
 func (s Service) Leave(ctx context.Context, cmd LeaveCommand) (RosterResult, error) {
