@@ -26,7 +26,7 @@ function validContent(body, rich) {
     && body.text.length <= 4096 && (rows === undefined || (Array.isArray(rows) && validButtons(rows)));
 }
 
-export async function startMock(port = 0) {
+export async function startMock(port = 0, options = {}) {
   const calls = [];
   const messages = new Map();
   const pins = new Map();
@@ -37,6 +37,8 @@ export async function startMock(port = 0) {
     const badRequest = description => reply(400, { ok: false, error_code: 400, description });
     const ok = result => reply(200, { ok: true, result });
     const { chat_id: chatId, message_id: messageId, ...content } = body;
+    const custom = options.handle?.(method, body);
+    if (custom) return reply(custom.error_code ?? 200, custom);
     const key = messageKey(chatId, messageId);
 
     if (method === "answerCallbackQuery") {
@@ -58,6 +60,7 @@ export async function startMock(port = 0) {
           message_id: nextMessageId++,
           date: 1780272000,
           chat: { id: chatId, type: "supergroup", title: "Тест Quizzy" },
+          ...(options.bot && { from: options.bot }),
           ...content,
         };
         messages.set(messageKey(chatId, message.message_id), message);
@@ -67,11 +70,11 @@ export async function startMock(port = 0) {
         const current = messages.get(key);
         if (!current) return badRequest("message to edit not found");
         if (!validContent(content, content.rich_message !== undefined)) return badRequest("invalid edit content");
-        const { message_id, date, chat, ...previousContent } = current;
+        const { message_id, date, chat, from, ...previousContent } = current;
         if (isDeepStrictEqual(content, previousContent)) {
           return badRequest("message is not modified");
         }
-        const message = { message_id, date, chat, ...content };
+        const message = { message_id, date, chat, ...(from && { from }), ...content };
         messages.set(key, message);
         return ok(message);
       }
@@ -106,7 +109,15 @@ export async function startMock(port = 0) {
           return;
         }
       }
-      body = JSON.parse(json);
+      if (request.headers["content-type"] === "application/x-www-form-urlencoded") {
+        // The Go client posts forms, including JSON-encoded keyboard objects.
+        body = Object.fromEntries(new URLSearchParams(json));
+        for (const key of ["chat_id", "user_id", "message_id", "rich_message", "reply_markup"]) {
+          if (key in body) body[key] = JSON.parse(body[key]);
+        }
+      } else {
+        body = JSON.parse(json);
+      }
       if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("expected JSON object");
     } catch {
       reply(400, { ok: false, error_code: 400, description: "expected JSON object" });

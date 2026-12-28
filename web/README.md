@@ -31,4 +31,6 @@ npm run e2e -- session.spec.ts
 npm run e2e -- shell.spec.ts
 ```
 
-Playwright собирает production-версию и подменяет SDK и HTTP-ответы в браузере по [примерам контракта](../contracts/examples/). Данные для тестов и обработчики запросов находятся вне точки входа приложения. Сценарии проверяют вход, права, повторы после сбоя, навигацию, обе темы и отступы при ширине 320 px. Реальные клиенты Telegram проверяются отдельно в [#58](https://github.com/LedLimon/quizzy/issues/58).
+Playwright собирает production-версию. Сценарии отдельных экранов подменяют SDK и HTTP-ответы в браузере по [примерам контракта](../contracts/examples/). Они проверяют вход, права, повторы после сбоя, навигацию, обе темы и отступы при ширине 320 px.
+
+Полный `npm run e2e` включает [сквозную проверку двух команд](../docs/acceptance.md). Для неё нужны Docker и на Linux также Go из `backend/go.mod`. В Windows сборка Go выполняется в Docker. Отдельный запуск из `web/` — `npm run e2e -- two-teams.spec.ts`. Приложение обращается к настоящему API на временной PostgreSQL. Telegram заменён локальной заглушкой. Реальные клиенты проверяются отдельно в [#58](https://github.com/LedLimon/quizzy/issues/58) и [#60](https://github.com/LedLimon/quizzy/issues/60).
