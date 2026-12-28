@@ -138,7 +138,7 @@ func TestArchive(t *testing.T) {
 			g := item.Game
 			var r roster.Registration
 			if json.Unmarshal(g.MyRegistration, &r) != nil || item.Overlaps == nil || len(item.Overlaps) != 0 ||
-				g.ArchivedAt == nil || g.Actions != (games.Actions{}) || string(g.Result) != "null" {
+				g.ArchivedAt == nil || g.Actions != (games.Actions{}) || g.Result != nil {
 				t.Fatal(body)
 			}
 			switch g.ID {

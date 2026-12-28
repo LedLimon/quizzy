@@ -15,10 +15,14 @@ import (
 // Limit before pagination so repeated joins never consume extra page slots.
 const archiveFields = `g.archived_at, g.cancellation_reason, viewer.role,
 	coalesce(current_captain(g, viewer), false),
-	CASE WHEN own.status='LEFT' THEN own.id END`
+	CASE WHEN own.status='LEFT' THEN own.id END,
+	gr.score::text, gr.place, gr.total_teams, coalesce(gr.version,0), gr.updated_at,
+	ARRAY(SELECT a.registration_id::text FROM game_attendance a
+		WHERE a.team_id=gr.team_id AND a.game_id=gr.game_id ORDER BY a.registration_id)`
 
 const archiveFrom = `
 	FROM game g JOIN team_member viewer ON viewer.team_id=g.team_id AND viewer.id=ANY(@members::uuid[])
+	LEFT JOIN game_result gr ON g.status='FINISHED' AND gr.team_id=g.team_id AND gr.game_id=g.id
 	LEFT JOIN LATERAL (
 		SELECT r.id, r.status FROM registration r
 		WHERE @personal AND r.member_id=viewer.id AND r.game_id=g.id
@@ -31,10 +35,13 @@ type archiveInfo struct {
 	viewer   teams.Membership
 	assigned bool
 	leftID   *string
+	result   Result
+	resultAt *time.Time
 }
 
 func (i *archiveInfo) scanFields() []any {
-	return []any{&i.at, &i.reason, &i.viewer.Role, &i.assigned, &i.leftID}
+	return []any{&i.at, &i.reason, &i.viewer.Role, &i.assigned, &i.leftID,
+		&i.result.Score, &i.result.Place, &i.result.TotalTeams, &i.result.Version, &i.resultAt, &i.result.AttendedRegistrationIDs}
 }
 
 func (i archiveInfo) detail(d draft, a actor) (Detail, error) {
@@ -48,6 +55,10 @@ func (i archiveInfo) detail(d draft, a actor) (Detail, error) {
 	game.ArchivedAt = utc(i.at)
 	game.CancellationReason = i.reason
 	game.CanEditResult = game.Status == "FINISHED" && i.viewer.CanEditResult(i.assigned)
+	if i.resultAt != nil {
+		i.result.UpdatedAt = i.resultAt.UTC()
+		game.Result = &i.result
+	}
 	if i.leftID != nil {
 		game.MyRegistration, _ = json.Marshal(map[string]any{"registrationId": *i.leftID, "status": "LEFT", "position": nil})
 	}

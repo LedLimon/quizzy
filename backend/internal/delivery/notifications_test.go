@@ -150,7 +150,7 @@ func TestNotificationSender(t *testing.T) {
 			sent, sendErr = nil, nil
 			worker = sender.Worker(pool)
 			exec(t, `
-				TRUNCATE delivery_job,delivery_attempt,registration,captain_task,game;
+				TRUNCATE delivery_job,delivery_attempt,game_attendance,game_result,registration,captain_task,game;
 				UPDATE app_user SET can_dm=false;
 				UPDATE team SET bot_can_send=true,bot_can_deliver=true;
 				UPDATE team_member SET active=true;`)
