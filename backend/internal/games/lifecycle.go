@@ -41,6 +41,10 @@ func (s Service) ProcessLifecycle(ctx context.Context) error {
 		}
 		err := retryTransaction(func() error {
 			return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+				// Bound waits on related rows (e.g. the captain during a role change).
+				if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout='500ms'"); err != nil {
+					return err
+				}
 				return s.advanceGame(ctx, tx, g.teamID, g.id)
 			})
 		})
@@ -60,7 +64,10 @@ func (s Service) advanceGame(ctx context.Context, tx pgx.Tx, teamID, gameID stri
 		return err
 	}
 	a := actor{teamID: teamID}
-	if err := tx.QueryRow(ctx, "SELECT name FROM team WHERE id=$1 FOR NO KEY UPDATE", teamID).Scan(&a.teamName); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT name FROM team WHERE id=$1 FOR NO KEY UPDATE SKIP LOCKED", teamID).Scan(&a.teamName); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil // another writer owns this team; retry on the next tick
+		}
 		return err
 	}
 	d, err := readDraft(ctx, tx, teamID, gameID)

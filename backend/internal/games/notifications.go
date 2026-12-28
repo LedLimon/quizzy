@@ -47,7 +47,7 @@ func (d draft) revokeNotifications(ctx context.Context, tx pgx.Tx, closed bool) 
 	_, err := tx.Exec(ctx, `UPDATE delivery_job SET status='SUPERSEDED', lease_until=NULL, updated_at=clock_timestamp()
 		WHERE team_id=$1 AND game_id=$2 AND status IN ('PENDING','LEASED')
 		  AND (kind IN ('REMINDER','BOOKING_CHECK') OR ($3 AND (
-			kind IN ('GAME_CHANGED','PROMOTED','BOOK_NOW','LOW_ROSTER','SEAT_CONFLICT','BOOKING_DECLINED')
+			kind IN ('GAME_CHANGED','PROMOTED','SEAT_REMOVED','BOOK_NOW','LOW_ROSTER','SEAT_CONFLICT','BOOKING_DECLINED')
 			OR payload ? 'taskId')))`, d.TeamID, d.ID, closed)
 	return err
 }

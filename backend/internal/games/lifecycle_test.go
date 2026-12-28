@@ -1,6 +1,7 @@
 package games_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"reflect"
@@ -79,6 +80,42 @@ func assertClosed(t *testing.T, s gameFixture, id string) {
 			t.Fatalf("unprotected history: %s", query)
 		}
 	}
+}
+
+func TestGameLifecycleBusyTeam(t *testing.T) {
+	s := setupGames(t)
+	ctx := t.Context()
+	first := createGame(t, s, command(draftBody)).Game
+	second, err := s.CreateDraft(ctx, testutil.Bridges, s.eva, command(draftBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	execGameSQL(t, s, "UPDATE game SET status='PUBLISHED', starts_at=starts_at-interval '1 minute' WHERE id=$1", first.ID)
+	execGameSQL(t, s, "UPDATE game SET status='PUBLISHED' WHERE id=$1", second.Game.ID)
+	s.Access.Now = func() time.Time { return first.Conditions.StartsAt.Add(4 * time.Hour) }
+
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "SELECT id FROM team WHERE id=$1 FOR UPDATE", testutil.North); err != nil {
+		t.Fatal(err)
+	}
+	pass, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := s.ProcessLifecycle(pass); err != nil {
+		t.Fatal(err)
+	}
+	checkLifecycle(t, s, "SELECT status='FINISHED' FROM game WHERE id=$1", second.Game.ID)
+	checkLifecycle(t, s, "SELECT status='PUBLISHED' FROM game WHERE id=$1", first.ID)
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ProcessLifecycle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	checkLifecycle(t, s, "SELECT status='FINISHED' FROM game WHERE id=$1", first.ID)
 }
 
 func TestGameLifecycleStartRestartFinish(t *testing.T) {
