@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { isArchivedGame } from '../api/archive';
 import type { Schema } from '../api/client';
 import { activeRegistration, canJoin, gameKey, isNotFound, loadGame, loadGames } from '../api/games';
 import type { ScheduleItem } from '../api/games';
 import { ManagedGame } from '../captain/Schedule';
 import { Tasks } from '../captain/Tasks';
+import { ArchiveCard } from '../shared/ArchiveCard';
 import { GameCard } from '../shared/GameCard';
 import { StateMessage } from '../shared/StateMessage';
 import type { Session } from '../telegram/session';
+import { Archive } from './Archive';
 import { GameActions } from './GameActions';
 import { MyGames } from './MyGames';
 import { TeamGames } from './TeamGames';
@@ -62,7 +65,7 @@ function overlapWarning(item?: ScheduleItem) {
   return possible ? 'Возможное пересечение по времени' : 'Пересечение по времени';
 }
 
-export function PlayerGames({ session, profile, tab, filter, opened, open, close, accessError, showAll, resetTeam }: {
+type PlayerGamesProps = {
   session: Session;
   profile: Profile;
   tab: Tab;
@@ -73,7 +76,39 @@ export function PlayerGames({ session, profile, tab, filter, opened, open, close
   accessError: (error: unknown) => boolean;
   showAll: () => void;
   resetTeam: () => void;
-}) {
+};
+
+export function PlayerGames(props: PlayerGamesProps) {
+  const { session, profile, tab, filter, opened, close, accessError } = props;
+  const [archived, setArchived] = useState(false);
+  const scheduleButton = useRef<HTMLButtonElement>(null);
+  const membership = JSON.stringify(profile.me.teams.map(team =>
+    [team.teamId, team.memberId, team.role, team.canManageTeam]));
+
+  function showArchive(next: boolean) {
+    if (next === archived) return;
+    close();
+    setArchived(next);
+  }
+
+  return (
+    <div className="player-games">
+      {!opened && <div className="player-game-view" role="group" aria-label="Период игр">
+        <button ref={scheduleButton} type="button" aria-pressed={!archived} onClick={() => showArchive(false)}>
+          Расписание
+        </button>
+        <button type="button" aria-pressed={archived} onClick={() => showArchive(true)}>Архив</button>
+      </div>}
+      {archived && <Archive key={`archive:${membership}`} session={session} profile={profile} tab={tab} filter={filter}
+        resetTeam={props.resetTeam} accessError={accessError}
+        showSchedule={() => { showArchive(false); scheduleButton.current?.focus(); }} />}
+      <PlayerSchedule key={membership} {...props} archived={archived} />
+    </div>
+  );
+}
+
+function PlayerSchedule({ session, profile, tab, filter, opened, open, close, accessError, showAll, resetTeam,
+  archived }: PlayerGamesProps & { archived: boolean }) {
   const [feeds, setFeeds] = useState<Feeds>({});
   const [failed, setFailed] = useState('');
   const [detail, setDetail] = useState<Detail>();
@@ -101,6 +136,7 @@ export function PlayerGames({ session, profile, tab, filter, opened, open, close
   const { observe } = registration;
 
   useEffect(() => {
+    if (archived) return;
     const controller = new AbortController();
     const signal = AbortSignal.any([profile.signal, controller.signal]);
     if (signal.aborted) return;
@@ -129,7 +165,7 @@ export function PlayerGames({ session, profile, tab, filter, opened, open, close
       },
     );
     return () => controller.abort();
-  }, [session, profile, tab, filter, viewKey, revision, accessError, observe]);
+  }, [session, profile, tab, filter, viewKey, revision, accessError, observe, archived]);
 
   useEffect(() => {
     if (!opened) return;
@@ -188,7 +224,8 @@ export function PlayerGames({ session, profile, tab, filter, opened, open, close
   }
 
   const selectedItem = items?.find(item => gameKey(item.game) === requestKey);
-  const game = shownDetail?.value?.game;
+  const gameDetail = shownDetail?.value;
+  const game = gameDetail?.game;
   const team = profile.me.teams.find(t => t.teamId === game?.teamId);
   const now = Date.now();
   const canEdit = game?.actions.canManage && game.status === 'PUBLISHED' && !!shownDetail?.value?.management &&
@@ -198,6 +235,9 @@ export function PlayerGames({ session, profile, tab, filter, opened, open, close
   const assigned = useMemo(() => items?.map(item => item.game).filter(g =>
     g.teamId === filter && g.actions.canManage && g.captain?.memberId === selectedTeam?.memberId) ?? [],
   [items, filter, selectedTeam]);
+
+  // Keep the registration command and its retry key alive while the archive is open.
+  if (archived) return null;
 
   return (
     <div className="player-games">
@@ -222,15 +262,17 @@ export function PlayerGames({ session, profile, tab, filter, opened, open, close
             <ManagedGame key={requestKey} team={team} api={session.api} gameId={game.gameId}
               accessError={accessError} close={() => { setManaging(undefined); refresh(); }} />
           )}
-          {game && (
-            <GameCard game={game} details={shownDetail?.value} overlap={overlapWarning(selectedItem)}
+          {game && (isArchivedGame(game) ? (
+            <ArchiveCard game={game} personal={tab === 'mine'} detail={gameDetail} />
+          ) : (
+            <GameCard game={game} details={gameDetail} overlap={overlapWarning(selectedItem)}
               onShowOverlap={selectedItem ? () => showOverlap(selectedItem) : undefined}
               action={renderAction(game)} manage={canEdit && (
                 <button className="game-text-action" type="button" onClick={() => setManaging(requestKey)}>
                   Управлять игрой
                 </button>
               )} />
-          )}
+          ))}
         </div>
       ) : (
         <>

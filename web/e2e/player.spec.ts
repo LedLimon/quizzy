@@ -610,3 +610,38 @@ test('refuses to open the editor when the game captain was replaced after openin
   await expect(page.getByText(/Нет доступа/)).toBeVisible();
   await expect(page.getByRole('dialog')).toHaveCount(0);
 });
+
+test('preserves pending signup and its retry key across archive visits', async ({ page }) => {
+  const { north } = await serveSchedule(page);
+  const keys: string[] = [];
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**' + registrationPath, async route => {
+    keys.push(route.request().headers()['idempotency-key']);
+    if (keys.length === 1) {
+      await pending;
+      return route.abort('timedout');
+    }
+    change(north, lastSeat as Schema['RegistrationChange']);
+    return route.fulfill({ json: lastSeat });
+  });
+  const visitArchive = async () => {
+    await page.getByRole('button', { name: 'Архив', exact: true }).tap();
+    await expect(page.getByText('В архиве пока нет игр')).toBeVisible();
+    await page.getByRole('button', { name: 'К расписанию' }).tap();
+  };
+  await page.goto('/');
+  await nav(page, 'Все игры').tap();
+  const ticket = card(page, 'Север');
+  await ticket.getByRole('button', { name: 'Записаться' }).tap();
+  await visitArchive();
+  await expect(ticket.getByRole('button', { name: 'Отправляем…' })).toBeDisabled();
+  release();
+  const retry = ticket.getByRole('button', { name: 'Повторить запрос' });
+  await expect(retry).toBeVisible();
+  await visitArchive();
+  await retry.tap();
+  await expect(ticket.getByText('В составе', { exact: true })).toBeVisible();
+  expect(keys[0]).toBeTruthy();
+  expect(keys).toEqual([keys[0], keys[0]]);
+});

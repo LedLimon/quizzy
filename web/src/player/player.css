@@ -95,6 +95,8 @@
 }
 
 .card-actions { padding-top: 0; }
+.game-card-notices { padding: 0 16px 12px; }
+.game-card-notices > :first-child { margin-top: 0; }
 .card-actions .action:disabled { opacity: 0.65; cursor: default; }
 .game-details { border-top: 1px solid var(--line); font-size: 0.9375rem; }
 .game-detail-links { display: flex; flex-wrap: wrap; column-gap: 12px; }
