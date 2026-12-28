@@ -351,15 +351,23 @@ func (s Service) editGame(ctx context.Context, tx pgx.Tx, a actor, d draft, body
 		return Detail{}, err
 	}
 	if assignedAt != nil {
+		// Open tasks may have been routed to an administrator during a
+		// vacancy. Assign the whole game and retire its vacancy warning.
 		if _, err := tx.Exec(ctx, `
-			UPDATE captain_task SET assignee_id = $4, updated_at = now(), version = version + 1
-			WHERE team_id = $1 AND game_id = $2 AND (assignee_id IS NULL OR assignee_id = $3) AND status = 'OPEN'`,
-			d.TeamID, d.ID, d.storedCaptainID, d.CaptainID); err != nil {
+			UPDATE captain_task SET
+				assignee_id = CASE WHEN kind='NO_CAPTAIN' THEN assignee_id ELSE $3 END,
+				status = CASE WHEN kind='NO_CAPTAIN' THEN 'DONE' ELSE 'OPEN' END,
+				updated_at = clock_timestamp(), version = version + 1
+			WHERE team_id = $1 AND game_id = $2 AND status = 'OPEN'`,
+			d.TeamID, d.ID, d.CaptainID); err != nil {
 			return Detail{}, err
 		}
 	}
 	action := "GAME_DRAFT_EDITED"
 	changes := map[string]any{"previousVersion": input.Version, "version": d.Version, "fields": changed}
+	if assignedAt != nil {
+		changes["previousCaptainId"], changes["captainId"] = d.storedCaptainID, d.CaptainID
+	}
 	if correctedLimit {
 		changes["previousOrganizerLimit"] = previousLimit
 		changes["organizerLimit"] = d.OrganizerLimit
@@ -379,6 +387,12 @@ func (s Service) editGame(ctx context.Context, tx pgx.Tx, a actor, d draft, body
 		}
 		if _, err := s.prepareSchedule(ctx, tx, a, draftBatch{}); err != nil {
 			return Detail{}, err
+		}
+		// Target membership and schedule locks may have outlasted the
+		// original start. Roll back the edit and any promotions together.
+		now = s.Access.Now()
+		if !input.ConfirmedStartsAt.After(now) || !d.StartsAt.After(now) {
+			return Detail{}, ErrState
 		}
 		if _, err := enqueuePin(ctx, tx, a, "edit", d.ID+":"+strconv.FormatInt(d.Version, 10)); err != nil {
 			return Detail{}, err

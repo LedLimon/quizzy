@@ -2,9 +2,15 @@ package roster
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/LedLimon/quizzy/backend/internal/roster/queue"
+	"github.com/LedLimon/quizzy/backend/internal/teams"
 )
+
+var ErrMinimumAboveSeats = errors.New("minimum exceeds confirmed seats")
 
 // ReconcileSettings runs after the caller has locked and updated one published
 // game. A failure rolls back the edit, promotions and booking task together.
@@ -20,44 +26,41 @@ func ReconcileBooking(ctx context.Context, tx pgx.Tx, teamID, gameID string) err
 }
 
 func reconcile(ctx context.Context, tx pgx.Tx, teamID, gameID string, previousMinimum int, bookingChanged bool) error {
-	g := game{}
-	err := tx.QueryRow(ctx, `
-		SELECT team_id, id, capacity, min_to_book, waitlist_enabled, booking_status, confirmed_seats
-		FROM game WHERE team_id=$1 AND id=$2 AND status='PUBLISHED' AND roster_frozen_at IS NULL
-		FOR UPDATE`, teamID, gameID).Scan(&g.TeamID, &g.GameID, &g.capacity, &g.minimum,
-		&g.waitlist, &g.BookingStatus, &g.seats)
+	g, err := queue.Lock(ctx, tx, teamID, gameID)
 	if err != nil {
 		return lookup(err)
 	}
-	if err := g.counts(ctx, tx); err != nil {
+	if g.Status != "PUBLISHED" || g.Frozen {
+		return teams.ErrNotFound
+	}
+	if err := g.Counts(ctx, tx); err != nil {
 		return err
 	}
-	if g.capacity < g.Roster.MainCount {
+	if g.Capacity < g.Roster.MainCount {
 		return ErrCapacity
 	}
-	if !g.waitlist && g.Roster.WaitingCount > 0 {
+	if !g.Waitlist && g.Roster.WaitingCount > 0 {
 		return ErrWaitlistNotEmpty
 	}
 	before := g.Roster.MainCount
-	g.Roster.Capacity = g.effectiveCapacity()
-	if !bookingChanged && g.minimum != previousMinimum && g.minimum > g.Roster.Capacity {
+	if !bookingChanged && g.Minimum != previousMinimum && g.Minimum > g.Roster.Capacity {
 		return ErrMinimumAboveSeats
 	}
-	if err := g.promote(ctx, tx); err != nil {
+	if err := g.Promote(ctx, tx); err != nil {
 		return err
 	}
-	if len(g.promoted) > 0 {
+	if len(g.Promoted) > 0 {
 		if _, err := tx.Exec(ctx, `UPDATE game SET roster_version=roster_version+1
 			WHERE team_id=$1 AND id=$2`, teamID, gameID); err != nil {
 			return err
 		}
-		if err := g.enqueuePromotions(ctx, tx); err != nil {
+		if err := g.EnqueuePromotions(ctx, tx); err != nil {
 			return err
 		}
-		g.Roster.MainCount += len(g.promoted)
+		g.Roster.MainCount += len(g.Promoted)
 	}
 	if bookingChanged {
-		return g.bookingTasks(ctx, tx, true)
+		return g.BookingTasks(ctx, tx, true)
 	}
-	return g.threshold(ctx, tx, before, previousMinimum)
+	return g.Threshold(ctx, tx, before, previousMinimum)
 }

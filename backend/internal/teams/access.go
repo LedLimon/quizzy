@@ -120,7 +120,9 @@ func (a Access) RequireAccess(ctx context.Context, teamID, actorID string, actio
 		return Membership{}, ErrUnavailable
 	}
 	if !present {
-		if _, err := a.Pool.Exec(ctx, deactivate, chatID, memberID, version, checked, true); err != nil {
+		if err := membershipTransaction(ctx, a.Pool, func(tx pgx.Tx) error {
+			return deactivateMember(ctx, tx, chatID, memberID, version, checked, true)
+		}); err != nil {
 			return Membership{}, err
 		}
 		return Membership{}, ErrNotFound

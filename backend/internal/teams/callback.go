@@ -29,7 +29,8 @@ func (c CallbackMember) Apply(ctx context.Context, tx pgx.Tx, teamID string, pre
 	if !present {
 		var err error
 		if c.candidate.memberID != nil {
-			_, err = tx.Exec(ctx, deactivate, c.chatID, *c.candidate.memberID, c.candidate.version, c.checked, true)
+			// The callback already retries its savepoint on lock_not_available.
+			err = deactivateMember(ctx, tx, c.chatID, *c.candidate.memberID, c.candidate.version, c.checked, true)
 		} else {
 			_, err = advanceUnbound(ctx, tx, c.chatID)
 		}

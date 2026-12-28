@@ -27,7 +27,7 @@ func (s Service) ApplyCallback(ctx context.Context, tx pgx.Tx, m teams.Membershi
 	if err != nil {
 		return CallbackChange{}, err
 	}
-	err = g.mutate(ctx, tx, userID, m, false, func(tx pgx.Tx, g *game) error {
+	err = g.mutate(ctx, tx, userID, false, func(tx pgx.Tx, g *game) error {
 		if !leave {
 			return g.join(ctx, tx, nil, false)
 		}
@@ -50,5 +50,5 @@ func (s Service) ApplyCallback(ctx context.Context, tx pgx.Tx, m teams.Membershi
 		return g.leave(ctx, tx, LeaveCommand{RegistrationID: id})
 	})
 	return CallbackChange{RosterResult: g.RosterResult,
-		JoinedMain: err == nil && g.action == "REGISTRATION_JOINED" && g.Registration.Status == "MAIN"}, err
+		JoinedMain: err == nil && g.Action == "REGISTRATION_JOINED" && g.Registration.Status == "MAIN"}, err
 }

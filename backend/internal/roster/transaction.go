@@ -5,32 +5,19 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/LedLimon/quizzy/backend/internal/identity"
+	"github.com/LedLimon/quizzy/backend/internal/roster/queue"
 	"github.com/LedLimon/quizzy/backend/internal/teams"
 )
 
 type game struct {
-	RosterResult
-	status, memberID      string
-	startsAt              time.Time
-	frozen, waitlist      bool
-	minimum, capacity     int
-	seats, organizerLimit *int
-	nextSeq, version      int64
-	action, reason        string
-	promoted              []promotion
-}
-
-func (g *game) effectiveCapacity() int {
-	if g.BookingStatus == "CONFIRMED" && g.seats != nil {
-		return min(g.capacity, *g.seats)
-	}
-	return g.capacity
+	queue.Game
+	memberID string
+	chatID   int64
 }
 
 func lookup(err error) error {
@@ -41,31 +28,22 @@ func lookup(err error) error {
 }
 
 func (s Service) lock(ctx context.Context, tx pgx.Tx, cmd Command, m teams.Membership, manual bool) (*game, error) {
-	g := &game{memberID: m.MemberID}
-	var assigned bool
-	err := tx.QueryRow(ctx, `
-		SELECT team_id, id, status, starts_at, roster_frozen_at IS NOT NULL,
-			booking_status, confirmed_seats, min_to_book,
-			capacity, organizer_limit, waitlist_enabled, next_seq, version, roster_version
-		FROM game WHERE team_id=$1 AND id=$2 FOR UPDATE`, m.TeamID, cmd.GameID).
-		Scan(&g.TeamID, &g.GameID, &g.status, &g.startsAt, &g.frozen,
-			&g.BookingStatus, &g.seats, &g.minimum, &g.capacity, &g.organizerLimit,
-			&g.waitlist, &g.nextSeq, &g.version, &g.RosterVersion)
+	locked, err := queue.Lock(ctx, tx, m.TeamID, cmd.GameID)
 	if err != nil {
 		return nil, lookup(err)
 	}
-	g.Roster.Capacity = g.effectiveCapacity()
+	g := &game{Game: locked, memberID: m.MemberID}
 
 	// Protect the team key before locking the membership. KEY SHARE is
 	// compatible with ordinary revision updates on unrelated games.
 	// Callbacks also wait for the membership before taking the revision.
-	var chatID int64
+	var assigned bool
 	err = tx.QueryRow(ctx, `SELECT chat_id FROM team WHERE id=$1 AND status='ACTIVE'
-		FOR KEY SHARE`, g.TeamID).Scan(&chatID)
+		FOR KEY SHARE`, g.TeamID).Scan(&g.chatID)
 	if err != nil {
 		return nil, lookup(err)
 	}
-	if !m.VerifiedForChat(chatID) {
+	if !m.VerifiedForChat(g.chatID) {
 		return nil, teams.ErrNotFound
 	}
 	var manager bool
@@ -137,7 +115,7 @@ func (s Service) run(ctx context.Context, cmd Command, op string, body any, manu
 				return nil
 			}
 
-			err = g.mutate(ctx, tx, cmd.Caller.userID, m, manual, apply)
+			err = g.mutate(ctx, tx, cmd.Caller.userID, manual, apply)
 			if err == nil {
 				out.Result = g.RosterResult
 			} else if !errors.As(err, &out.Rejection) {
@@ -164,36 +142,34 @@ func (s Service) run(ctx context.Context, cmd Command, op string, body any, manu
 	}
 }
 
-func (g *game) counts(ctx context.Context, tx pgx.Tx) error {
-	return tx.QueryRow(ctx, `
-		SELECT count(*) FILTER (WHERE status='MAIN'), count(*) FILTER (WHERE status='WAITLIST')
-		FROM registration WHERE team_id=$1 AND game_id=$2 AND status IN ('MAIN','WAITLIST')`,
-		g.TeamID, g.GameID).Scan(&g.Roster.MainCount, &g.Roster.WaitingCount)
-}
-
-func (g *game) mutate(ctx context.Context, tx pgx.Tx, userID string, m teams.Membership,
-	manual bool, apply func(pgx.Tx, *game) error) error {
-	// Use the database clock after acquiring the lock. now() is fixed at
-	// transaction start and a queued writer may have waited past kickoff.
-	var started bool
-	if err := tx.QueryRow(ctx, "SELECT clock_timestamp() >= $1::timestamptz", g.startsAt).Scan(&started); err != nil {
+func (g *game) requireOpen(ctx context.Context, tx pgx.Tx) error {
+	open, err := g.Open(ctx, tx)
+	if err != nil {
 		return err
 	}
-	if g.status != "PUBLISHED" || g.frozen || started {
+	if !open {
 		return ErrClosed
 	}
-	if err := g.counts(ctx, tx); err != nil {
+	return nil
+}
+
+func (g *game) mutate(ctx context.Context, tx pgx.Tx, userID string,
+	manual bool, apply func(pgx.Tx, *game) error) error {
+	if err := g.requireOpen(ctx, tx); err != nil {
+		return err
+	}
+	if err := g.Counts(ctx, tx); err != nil {
 		return err
 	}
 	before := g.Roster
 	if err := apply(tx, g); err != nil {
 		return err
 	}
-	if g.action != "" {
-		if err := g.saveRoster(ctx, tx, userID, before); err != nil {
+	if g.Action != "" {
+		if err := g.SaveRoster(ctx, tx, userID, before); err != nil {
 			return err
 		}
-		if err := g.refreshPin(ctx, tx, m); err != nil {
+		if err := g.RefreshPin(ctx, tx, g.chatID); err != nil {
 			return err
 		}
 	}

@@ -26,13 +26,13 @@ func JoinCreator(ctx context.Context, tx pgx.Tx, teamID, gameID string, preview 
 			m.id, m.user_id, m.display_name
 		FROM game g JOIN team_member m ON m.team_id=g.team_id AND m.id=g.join_creator_id AND m.active
 		WHERE g.team_id=$1 AND g.id=$2 AND g.status='DRAFT' AND g.roster_frozen_at IS NULL
-		FOR SHARE OF m`, teamID, gameID).Scan(&g.TeamID, &g.GameID, &g.BookingStatus, &g.seats, &g.minimum,
-		&g.capacity, &g.waitlist, &g.nextSeq, &g.version, &g.RosterVersion, &g.memberID, &userID, &name)
+		FOR SHARE OF m`, teamID, gameID).Scan(&g.TeamID, &g.GameID, &g.BookingStatus, &g.Seats, &g.Minimum,
+		&g.Capacity, &g.Waitlist, &g.NextSeq, &g.Version, &g.RosterVersion, &g.memberID, &userID, &name)
 	if err != nil {
 		return nil, lookup(err)
 	}
-	g.Roster.Capacity = g.effectiveCapacity()
-	if err := g.counts(ctx, tx); err != nil {
+	g.Roster.Capacity = g.EffectiveCapacity()
+	if err := g.Counts(ctx, tx); err != nil {
 		return nil, err
 	}
 	before := g.Roster
@@ -43,8 +43,8 @@ func JoinCreator(ctx context.Context, tx pgx.Tx, teamID, gameID string, preview 
 		return &CreatorSeat{DisplayName: name, Status: g.Registration.Status,
 			Promotions: min(before.WaitingCount, before.Capacity-before.MainCount)}, nil
 	}
-	if g.action == "" {
+	if g.Action == "" {
 		return nil, nil // already registered
 	}
-	return nil, g.saveRoster(ctx, tx, userID, before)
+	return nil, g.SaveRoster(ctx, tx, userID, before)
 }

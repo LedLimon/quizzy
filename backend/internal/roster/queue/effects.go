@@ -1,4 +1,4 @@
-package roster
+package queue
 
 import (
 	"context"
@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/LedLimon/quizzy/backend/internal/delivery"
-	"github.com/LedLimon/quizzy/backend/internal/teams"
 )
 
 type promotion struct {
@@ -17,7 +16,7 @@ type promotion struct {
 }
 
 // The game is already locked. Never skip a locked waiter or use a client's time.
-func (g *game) promote(ctx context.Context, tx pgx.Tx) error {
+func (g *Game) Promote(ctx context.Context, tx pgx.Tx) error {
 	free := g.Roster.Capacity - g.Roster.MainCount
 	if free <= 0 || g.Roster.WaitingCount == 0 || g.BookingStatus == "DECLINED" {
 		return nil
@@ -35,25 +34,25 @@ func (g *game) promote(ctx context.Context, tx pgx.Tx) error {
 	if err != nil {
 		return err
 	}
-	g.promoted, err = pgx.CollectRows(rows, pgx.RowToStructByPos[promotion])
+	g.Promoted, err = pgx.CollectRows(rows, pgx.RowToStructByPos[promotion])
 	return err
 }
 
-func (g *game) saveRoster(ctx context.Context, tx pgx.Tx, userID string, before Counts) error {
-	if err := g.counts(ctx, tx); err != nil {
+func (g *Game) SaveRoster(ctx context.Context, tx pgx.Tx, userID string, before Counts) error {
+	if err := g.Counts(ctx, tx); err != nil {
 		return err
 	}
-	if g.Registration != nil || len(g.promoted) > 0 {
+	if g.Registration != nil || len(g.Promoted) > 0 {
 		g.RosterVersion++
 	}
 	_, err := tx.Exec(ctx, `
 		UPDATE game SET next_seq=$3, roster_version=$4, capacity=$5, waitlist_enabled=$6,
 			version=$7, updated_at=clock_timestamp() WHERE team_id=$1 AND id=$2`,
-		g.TeamID, g.GameID, g.nextSeq, g.RosterVersion, g.capacity, g.waitlist, g.version)
+		g.TeamID, g.GameID, g.NextSeq, g.RosterVersion, g.Capacity, g.Waitlist, g.Version)
 	if err != nil {
 		return err
 	}
-	if err := g.threshold(ctx, tx, before.MainCount, g.minimum); err != nil {
+	if err := g.Threshold(ctx, tx, before.MainCount, g.Minimum); err != nil {
 		return err
 	}
 	changes := map[string]any{
@@ -63,40 +62,37 @@ func (g *game) saveRoster(ctx context.Context, tx pgx.Tx, userID string, before 
 		changes["registrationId"] = g.Registration.ID
 		changes["status"] = g.Registration.Status
 	} else {
-		changes["version"], changes["capacity"], changes["waitlistEnabled"] = g.version, g.capacity, g.waitlist
+		changes["version"], changes["capacity"], changes["waitlistEnabled"] = g.Version, g.Capacity, g.Waitlist
 	}
-	if g.reason != "" {
-		changes["reason"] = g.reason
+	if g.Reason != "" {
+		changes["reason"] = g.Reason
 	}
-	if len(g.promoted) > 0 {
-		changes["promoted"] = g.promoted
+	if len(g.Promoted) > 0 {
+		changes["promoted"] = g.Promoted
 	}
 	_, err = tx.Exec(ctx, `
 		INSERT INTO audit_log(team_id, actor_id, action, entity_type, entity_id, changes)
-		VALUES ($1, $2, $3, 'GAME', $4, $5)`, g.TeamID, userID, g.action, g.GameID, changes)
+		VALUES ($1, $2, $3, 'GAME', $4, $5)`, g.TeamID, userID, g.Action, g.GameID, changes)
 	if err != nil {
 		return err
 	}
 
-	return g.enqueuePromotions(ctx, tx)
+	return g.EnqueuePromotions(ctx, tx)
 }
 
-func (g *game) refreshPin(ctx context.Context, tx pgx.Tx, m teams.Membership) error {
-	var revision, chatID int64
+func (g *Game) RefreshPin(ctx context.Context, tx pgx.Tx, chatID int64) error {
+	var revision int64
 	err := tx.QueryRow(ctx, `
 		UPDATE team SET schedule_revision=schedule_revision+1, updated_at=clock_timestamp()
-		WHERE id=$1 AND status='ACTIVE' RETURNING schedule_revision, chat_id`, g.TeamID).Scan(&revision, &chatID)
+		WHERE id=$1 AND chat_id=$2 AND status='ACTIVE' RETURNING schedule_revision`, g.TeamID, chatID).Scan(&revision)
 	if err != nil {
-		return lookup(err)
-	}
-	if !m.VerifiedForChat(chatID) {
-		return teams.ErrNotFound
+		return err
 	}
 	return g.enqueue(ctx, tx, "REFRESH_PIN", fmt.Sprintf("pin:%s:%d", g.TeamID, revision),
-		map[string]any{"revision": revision, "reason": g.action})
+		map[string]any{"revision": revision, "reason": g.Action})
 }
 
-func (g *game) enqueue(ctx context.Context, tx pgx.Tx, kind, key string, payload any) error {
+func (g *Game) enqueue(ctx context.Context, tx pgx.Tx, kind, key string, payload any) error {
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -106,8 +102,8 @@ func (g *game) enqueue(ctx context.Context, tx pgx.Tx, kind, key string, payload
 	})
 }
 
-func (g *game) enqueuePromotions(ctx context.Context, tx pgx.Tx) error {
-	for _, p := range g.promoted {
+func (g *Game) EnqueuePromotions(ctx context.Context, tx pgx.Tx) error {
+	for _, p := range g.Promoted {
 		if err := g.enqueue(ctx, tx, "PROMOTED", "promoted:"+p.ID, p); err != nil {
 			return err
 		}
@@ -117,16 +113,16 @@ func (g *game) enqueuePromotions(ctx context.Context, tx pgx.Tx) error {
 
 // Compare only the two committed lineups. In particular a departure immediately
 // filled from the waitlist cannot close and reopen the same booking task.
-func (g *game) threshold(ctx context.Context, tx pgx.Tx, before, previousMinimum int) error {
+func (g *Game) Threshold(ctx context.Context, tx pgx.Tx, before, previousMinimum int) error {
 	after := g.Roster.MainCount
-	if before == after && previousMinimum == g.minimum {
+	if before == after && previousMinimum == g.Minimum {
 		return nil
 	}
 	if g.BookingStatus != "NOT_REQUESTED" {
-		return g.bookingTasks(ctx, tx, g.minimum-after > previousMinimum-before)
+		return g.BookingTasks(ctx, tx, g.Minimum-after > previousMinimum-before)
 	}
 	switch {
-	case before < previousMinimum && after >= g.minimum:
+	case before < previousMinimum && after >= g.Minimum:
 		var cycle int64
 		err := tx.QueryRow(ctx, `UPDATE game SET threshold_cycle=threshold_cycle+1
 			WHERE team_id=$1 AND id=$2 RETURNING threshold_cycle`, g.TeamID, g.GameID).Scan(&cycle)
@@ -141,7 +137,7 @@ func (g *game) threshold(ctx context.Context, tx pgx.Tx, before, previousMinimum
 				status=CASE WHEN $3 < $4 THEN 'DISMISSED' ELSE 'OPEN' END,
 				version=version+1, updated_at=clock_timestamp()
 			WHERE team_id=$1 AND game_id=$2 AND kind='BOOK_NOW' AND status='OPEN'`,
-			g.TeamID, g.GameID, after, g.minimum)
+			g.TeamID, g.GameID, after, g.Minimum)
 		return err
 	}
 	return nil

@@ -144,7 +144,9 @@ func (c Connector) PrepareSetup(ctx context.Context, chatID, actorID int64) (Set
 		// administrator is present, the lease expires or the candidate
 		// leaves before Apply. Commit it with the same version and chat
 		// checks used by RequireAccess, outside the grant transaction.
-		if _, err := c.Pool.Exec(ctx, deactivate, chatID, a.ID, a.Version, checked, true); err != nil {
+		if err := membershipTransaction(ctx, c.Pool, func(tx pgx.Tx) error {
+			return deactivateMember(ctx, tx, chatID, a.ID, a.Version, checked, true)
+		}); err != nil {
 			return SetupPlan{}, err
 		}
 	}
@@ -257,6 +259,15 @@ func (p SetupPlan) grant(ctx context.Context, tx pgx.Tx, teamID string, create b
 			TeamID: teamID, Kind: "REFRESH_PIN", DedupeKey: "setup:" + teamID,
 			Payload: []byte(`{"revision":1,"reason":"setup"}`),
 		})
+	}
+	// A vacancy can outlive the last administrator. Give the recovered
+	// admin the open work that could not be routed at departure.
+	if _, err = tx.Exec(ctx, `
+		UPDATE captain_task c SET assignee_id=$2,version=c.version+1,updated_at=clock_timestamp()
+		FROM game g WHERE c.team_id=$1 AND c.game_id=g.id AND g.team_id=c.team_id
+			AND c.status='OPEN' AND c.assignee_id IS NULL AND g.captain_id IS NULL
+			AND g.status='PUBLISHED' AND g.roster_frozen_at IS NULL AND g.starts_at>clock_timestamp()`, teamID, member); err != nil {
+		return err
 	}
 	_, err = tx.Exec(ctx, `
 		INSERT INTO audit_log(team_id,actor_id,action,entity_type,entity_id,changes)
