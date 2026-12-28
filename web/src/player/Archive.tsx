@@ -1,15 +1,17 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { isArchivedGame, loadArchivePage } from '../api/archive';
 import type { Client, Schema } from '../api/client';
 import { gameKey, loadGame } from '../api/games';
 import { ArchiveCard, archiveGameButtonId } from '../shared/ArchiveCard';
 import { StateMessage } from '../shared/StateMessage';
+import { watchActivity } from '../telegram/session';
+import type { Session } from '../telegram/session';
 import { localDay } from './GameDays';
 import './archive.css';
 
 type Game = Schema['Game'];
 type ArchiveProps = {
-  api: Client;
+  session: Session;
   profile: { me: Schema['Me']; signal: AbortSignal };
   tab: 'mine' | 'all';
   filter: string;
@@ -54,22 +56,36 @@ export function Archive(props: ArchiveProps) {
 
 type ArchivePage = Schema['GamesPage'] & { depth: number; signal: AbortSignal };
 
-function ArchiveFeed({ api, profile, tab, filter, accessError, showSchedule, resetTeam }: ArchiveProps) {
+function ArchiveFeed({ session, profile, tab, filter, accessError, showSchedule, resetTeam }: ArchiveProps) {
+  const { api, telegram } = session;
   const [page, setPage] = useState<ArchivePage>();
   const [request, setRequest] = useState({ depth: 1 });
   const [pending, setPending] = useState(true);
   const [failed, setFailed] = useState(false);
   const [opened, setOpened] = useState<{ game: Game; results: boolean }>();
   const returnTo = useRef<string>(null);
+  const loading = useRef<AbortController>(null);
+  const latestProfileSignal = useEffectEvent(() => profile.signal);
+
+  // The feed is keyed by membership, tab and team. A profile poll with the
+  // same access must not interrupt a sequence of slow cursor requests.
+  useEffect(() => {
+    function cancel() {
+      loading.current?.abort();
+      loading.current = null;
+    }
+    const unwatch = watchActivity(telegram, active => { if (!active) cancel(); });
+    return () => { unwatch(); cancel(); };
+  }, [telegram, opened, request]);
 
   useEffect(() => {
-    if (opened || profile.signal.aborted) return;
+    if (opened || profile.signal.aborted || loading.current) return;
     // Only "Show more" may reuse a cursor. A new profile refreshes every visible
     // page from the start, so moved or removed games cannot leave stale entries.
     const current = page?.signal === profile.signal ? page : undefined;
     if (current && current.depth >= request.depth) return;
-    const controller = new AbortController();
-    const signal = AbortSignal.any([profile.signal, controller.signal]);
+    loading.current = new AbortController();
+    const { signal } = loading.current;
 
     async function load() {
       const available = new Set(profile.me.teams.map(team => team.teamId));
@@ -85,7 +101,7 @@ function ArchiveFeed({ api, profile, tab, filter, accessError, showSchedule, res
         cursor = next.nextCursor;
         if (!cursor) break;
       }
-      setPage({ items: [...unique.values()], nextCursor: cursor ?? null, depth: request.depth, signal: profile.signal });
+      setPage({ items: [...unique.values()], nextCursor: cursor ?? null, depth: request.depth, signal: latestProfileSignal() });
       setFailed(false);
       setPending(false);
     }
@@ -94,8 +110,9 @@ function ArchiveFeed({ api, profile, tab, filter, accessError, showSchedule, res
       if (signal.aborted || accessError(error)) return;
       setPending(false);
       setFailed(true);
+    }).finally(() => {
+      if (!signal.aborted) loading.current = null;
     });
-    return () => controller.abort();
   }, [api, tab, filter, profile, request, page, opened, accessError]);
 
   useLayoutEffect(() => {

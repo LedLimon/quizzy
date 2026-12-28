@@ -304,3 +304,64 @@ test('resets empty archive team filters on both tabs without returning to the sc
     await expect(archiveView(page)).toHaveAttribute('aria-pressed', 'true');
   }
 });
+
+test('finishes slow archive pagination across profile polls and aborts it in the background', async ({ page }) => {
+  await page.clock.install();
+  const { teams } = await serveArchive(page);
+  const profile = structuredClone(me);
+  await page.route('**/api/v1/me', route => route.fulfill({ json: profile }));
+  const requests: number[] = [];
+  let slow = false;
+  let release!: () => void;
+  await page.route('**/api/v1/games?view=archive*', async route => {
+    const index = Number(new URL(route.request().url()).searchParams.get('cursor'));
+    requests.push(index);
+    if (slow) await new Promise<void>(resolve => { release = resolve; });
+    await route.fulfill({ json: {
+      items: [teams.items[index]], nextCursor: index < 2 ? String(index + 1) : null,
+    } });
+  });
+
+  await page.goto('/');
+  await all(page).tap();
+  const team = page.getByRole('combobox', { name: 'Команда' });
+  await team.selectOption('');
+  await archiveView(page).tap();
+  const more = page.getByRole('button', { name: 'Показать ещё' });
+  await more.tap();
+  await expect(page.getByRole('article')).toHaveCount(2);
+
+  slow = true;
+  await page.clock.runFor(12000);
+  await more.tap();
+  await expect.poll(() => requests.length).toBe(3);
+  profile.teams[0].teamName = 'Обновлённый Север';
+  await page.clock.runFor(6000);
+  await expect(team).toContainText('Обновлённый Север');
+  release();
+  await expect(page.getByRole('article')).toHaveCount(3);
+  await expect(page.getByText('Загружаем архив…')).toHaveCount(0);
+
+  teams.items[2].conditions.title = 'Свежие итоги';
+  await page.clock.runFor(15000);
+  for (let i = 0; i < 3; i++) {
+    await expect.poll(() => requests.length).toBe(4 + i);
+    await page.clock.runFor(6000);
+    release();
+  }
+  await expect(page.getByText('Свежие итоги')).toBeVisible();
+  expect(requests).toEqual([0, 1, 2, 0, 1, 2]);
+
+  await page.clock.runFor(15000);
+  await expect.poll(() => requests.length).toBe(7);
+  const aborted = page.waitForEvent('requestfailed', req => req.url().includes('view=archive'));
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  release();
+  await aborted;
+  await page.clock.runFor(30000);
+  expect(requests).toHaveLength(7);
+  slow = false;
+  teams.items[2].conditions.title = 'После паузы';
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(page.getByText('После паузы')).toBeVisible();
+});

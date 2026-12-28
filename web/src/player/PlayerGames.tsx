@@ -99,7 +99,7 @@ export function PlayerGames(props: PlayerGamesProps) {
         </button>
         <button type="button" aria-pressed={archived} onClick={() => showArchive(true)}>Архив</button>
       </div>}
-      {archived && <Archive key={`archive:${membership}`} api={session.api} profile={profile} tab={tab} filter={filter}
+      {archived && <Archive key={`archive:${membership}`} session={session} profile={profile} tab={tab} filter={filter}
         resetTeam={props.resetTeam} accessError={accessError}
         showSchedule={() => { showArchive(false); scheduleButton.current?.focus(); }} />}
       <PlayerSchedule key={membership} {...props} archived={archived} />
