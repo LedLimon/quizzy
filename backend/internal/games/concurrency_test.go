@@ -8,9 +8,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/LedLimon/quizzy/backend/internal/roster"
+	"github.com/LedLimon/quizzy/backend/internal/teams"
 	"github.com/LedLimon/quizzy/backend/internal/testutil"
 )
 
@@ -102,6 +104,14 @@ func TestEditAndReadDuringRosterChange(t *testing.T) {
 			before, err := s.GetManagedGame(ctx, testutil.North, id, s.dima)
 			if err != nil || len(before.Lineup.Main) != phase || before.Game.RosterVersion != int64(phase) {
 				t.Fatalf("reading game while editing: %+v %v", before, err)
+			}
+			manager := teams.Manager{Access: s.Access, UserID: s.dima.UserID,
+				CheckSession: func(ctx context.Context, tx pgx.Tx) error { return s.dima.RequireActive(ctx, tx, s.Access.Now) }}
+			readCtx, stop := context.WithTimeout(ctx, 3*time.Second)
+			members, err := manager.Members(readCtx, testutil.North, id)
+			stop()
+			if err != nil || len(members) == 0 {
+				t.Fatalf("opening the editor blocked on roster writers: %v", err)
 			}
 			unrelated, err = change(ctx, other, unrelated)
 			if err != nil {

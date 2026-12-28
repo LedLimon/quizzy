@@ -22,9 +22,12 @@ func (m Manager) Members(ctx context.Context, teamID, gameID string) ([]Member, 
 			if !validID(gameID) {
 				return ErrInvalid
 			}
+			// withTeam already holds the team row FOR SHARE. Captain changes
+			// need that row for writing. Waiting for the game here would invert
+			// the game -> team lock order used by roster changes.
 			err := tx.QueryRow(ctx, `
 				SELECT captain_id IS NOT DISTINCT FROM $3::uuid FROM game
-				WHERE team_id = $1 AND id = $2 FOR SHARE`, actor.TeamID, gameID, actor.MemberID).Scan(&assigned)
+				WHERE team_id = $1 AND id = $2`, actor.TeamID, gameID, actor.MemberID).Scan(&assigned)
 			if err != nil {
 				return lookupError(err)
 			}
