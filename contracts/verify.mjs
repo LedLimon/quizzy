@@ -46,6 +46,10 @@ for (const path of Object.values(api.paths)) {
 assert.deepEqual(readdirSync("examples").sort(), [...files.keys()].map(n => n + ".json").sort());
 
 // Ограничения между полями и между запросом и снимком выходят за рамки JSON Schema.
+const confirmed = files.get("confirmed-edit");
+const published = files.get("game").game;
+assert.equal(confirmed.confirmedStartsAt, published.conditions.startsAt);
+assert.equal(confirmed.expectedVersion, published.version);
 const snapshot = files.get("archived-game").snapshot;
 const ids = new Set([...snapshot.lineup.main, ...snapshot.lineup.waitlist].map(p => p.registrationId));
 function validResult(value) {

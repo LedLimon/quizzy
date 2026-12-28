@@ -1,0 +1,8 @@
+{
+  "expectedVersion": 4,
+  "confirmedStartsAt": "2026-12-22T16:30:00Z",
+  "fields": {
+    "minToBook": 5,
+    "showPrice": false
+  }
+}

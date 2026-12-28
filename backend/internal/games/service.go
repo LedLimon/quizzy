@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/LedLimon/quizzy/backend/internal/identity"
+	"github.com/LedLimon/quizzy/backend/internal/roster"
 	"github.com/LedLimon/quizzy/backend/internal/teams"
 	"github.com/LedLimon/quizzy/backend/internal/telegram"
 )
@@ -172,41 +174,41 @@ func createDraft(ctx context.Context, tx pgx.Tx, a actor, body []byte) (Detail, 
 	return d.detail(a), nil
 }
 
-func (s Service) GetDraft(ctx context.Context, teamID, gameID string, caller identity.Actor) (Detail, error) {
+func (s Service) GetManagedGame(ctx context.Context, teamID, gameID string, caller identity.Actor) (Detail, error) {
 	var result Detail
 	err := s.withActor(ctx, teamID, caller, teams.Participate, func(tx pgx.Tx, a actor) error {
 		d, err := readDraft(ctx, tx, a.teamID, gameID, false)
 		if err != nil {
 			return err
 		}
-		if !a.manages(d) || d.Status != "DRAFT" {
+		if !a.manages(d) || (d.Status != "DRAFT" && d.Status != "PUBLISHED") {
 			return teams.ErrNotFound
 		}
 		if err := d.loadCaptain(ctx, tx, false); err != nil {
 			return err
 		}
-		result = d.detail(a)
-		return nil
+		result, err = d.managedDetail(ctx, tx, a, s.Access.Now())
+		return err
 	})
 	return result, err
 }
 
-func (s Service) ListDrafts(ctx context.Context, teamID string, caller identity.Actor, from, to *time.Time) ([]Game, error) {
+func (s Service) ListManagedGames(ctx context.Context, teamID string, caller identity.Actor, from, to *time.Time) ([]Game, error) {
 	var result []Game
 	err := s.withActor(ctx, teamID, caller, teams.ManageTeam, func(tx pgx.Tx, a actor) error {
 		if from != nil && to != nil && !to.After(*from) {
 			return invalidField("to", "Верхняя граница должна быть позже нижней")
 		}
 		var err error
-		result, err = listDrafts(ctx, tx, a, from, to)
+		result, err = listManagedGames(ctx, tx, a, from, to, s.Access.Now())
 		return err
 	})
 	return result, err
 }
 
-func (s Service) EditDraft(ctx context.Context, teamID, gameID string, caller identity.Actor, cmd Command) (Detail, error) {
+func (s Service) EditGame(ctx context.Context, teamID, gameID string, caller identity.Actor, cmd Command) (Detail, error) {
 	var result Detail
-	err := s.withActor(ctx, teamID, caller, teams.Participate, func(tx pgx.Tx, a actor) error {
+	err := s.withActorLock(ctx, teamID, caller, teams.Participate, true, func(tx pgx.Tx, a actor) error {
 		d, err := readDraft(ctx, tx, a.teamID, gameID, true)
 		if err != nil {
 			return err
@@ -215,34 +217,48 @@ func (s Service) EditDraft(ctx context.Context, teamID, gameID string, caller id
 			return teams.ErrNotFound
 		}
 		result, err = runCommand(ctx, tx, a, "editGame", cmd, func(body []byte) (Detail, error) {
-			return editDraft(ctx, tx, a, d, body)
+			return s.editGame(ctx, tx, a, d, body)
 		})
 		return err
 	})
 	return result, err
 }
 
-func editDraft(ctx context.Context, tx pgx.Tx, a actor, d draft, body []byte) (Detail, error) {
+func (s Service) editGame(ctx context.Context, tx pgx.Tx, a actor, d draft, body []byte) (Detail, error) {
 	var input struct {
-		Version int64           `json:"expectedVersion"`
-		Fields  json.RawMessage `json:"fields"`
+		Version           int64           `json:"expectedVersion"`
+		ConfirmedStartsAt *time.Time      `json:"confirmedStartsAt"`
+		Fields            json.RawMessage `json:"fields"`
 	}
 	request, err := decodeObject(body, &input, "expectedVersion", "fields")
 	if err != nil {
 		return Detail{}, err
 	}
-	if !exactFields(request, "expectedVersion", "fields") {
+	published := d.Status == "PUBLISHED"
+	now := s.Access.Now()
+	switch {
+	case published:
+		if d.Frozen || !d.StartsAt.After(now) {
+			return Detail{}, ErrState
+		}
+		if !exactFields(request, "expectedVersion", "fields", "confirmedStartsAt") || input.ConfirmedStartsAt == nil {
+			return Detail{}, invalidField("confirmedStartsAt", "Подтверди дату и время опубликованной игры")
+		}
+		if !d.StartsAt.Equal(*input.ConfirmedStartsAt) {
+			return Detail{}, ErrVersion
+		}
+	case d.Status != "DRAFT":
+		return Detail{}, ErrState
+	case !exactFields(request, "expectedVersion", "fields"):
 		return Detail{}, invalidField("", "Проверь поля запроса")
 	}
 	if input.Version < 1 || input.Version > maxExactInteger {
 		return Detail{}, invalidField("expectedVersion", "Укажи прочитанную версию игры")
 	}
-	if d.Status != "DRAFT" {
-		return Detail{}, ErrState
-	}
 	if d.Version != input.Version {
 		return Detail{}, ErrVersion
 	}
+	previousMinimum := d.MinToBook
 	before := fieldValues(d.draftFields)
 	previousCaptain := before["captainId"]
 	updates, err := d.apply(input.Fields, false)
@@ -251,6 +267,11 @@ func editDraft(ctx context.Context, tx pgx.Tx, a actor, d draft, body []byte) (D
 	}
 	if err := d.validate(d.TimeZone); err != nil {
 		return Detail{}, err
+	}
+	if published {
+		if err := ValidateForPublication(d.Conditions, d.TimeZone, now); err != nil {
+			return Detail{}, err
+		}
 	}
 	_, assigned := updates["captainId"]
 	if err := d.loadCaptain(ctx, tx, assigned); err != nil {
@@ -264,7 +285,7 @@ func editDraft(ctx context.Context, tx pgx.Tx, a actor, d draft, body []byte) (D
 		}
 	}
 	if len(changed) == 0 {
-		return d.detail(a), nil
+		return d.managedDetail(ctx, tx, a, now)
 	}
 	slices.Sort(changed)
 	timingChanged := slices.ContainsFunc(changed, func(field string) bool {
@@ -285,10 +306,31 @@ func editDraft(ctx context.Context, tx pgx.Tx, a actor, d draft, body []byte) (D
 			return Detail{}, err
 		}
 	}
-	err = audit(ctx, tx, a, d, "GAME_DRAFT_EDITED", map[string]any{
-		"previousVersion": input.Version, "version": d.Version, "fields": changed,
-	})
-	return d.detail(a), err
+	action := "GAME_DRAFT_EDITED"
+	changes := map[string]any{"previousVersion": input.Version, "version": d.Version, "fields": changed}
+	if published {
+		action = "GAME_EDITED"
+		changes["confirmedStartsAt"] = input.ConfirmedStartsAt.UTC()
+		if slices.Contains(changed, "capacity") || slices.Contains(changed, "waitlistEnabled") || previousMinimum != d.MinToBook {
+			if err := roster.ReconcileSettings(ctx, tx, a.teamID, d.ID, previousMinimum); err != nil {
+				return Detail{}, err
+			}
+			// Promotions advance the roster version independently of the edit.
+			if err := tx.QueryRow(ctx, "SELECT roster_version FROM game WHERE team_id=$1 AND id=$2", a.teamID, d.ID).Scan(&d.RosterVersion); err != nil {
+				return Detail{}, err
+			}
+		}
+		if _, err := s.prepareSchedule(ctx, tx, a, draftBatch{}); err != nil {
+			return Detail{}, err
+		}
+		if _, err := enqueuePin(ctx, tx, a, "edit", d.ID+":"+strconv.FormatInt(d.Version, 10)); err != nil {
+			return Detail{}, err
+		}
+	}
+	if err := audit(ctx, tx, a, d, action, changes); err != nil {
+		return Detail{}, err
+	}
+	return d.managedDetail(ctx, tx, a, now)
 }
 
 // Fields are already typed and validated. Compare the normalized values, and

@@ -95,8 +95,8 @@ func (g scheduledGame) scheduleEntry(a actor, lineup Lineup, now time.Time) (Gam
 	join := future && g.BookingStatus != "DECLINED" && (game.Roster.MainCount < game.Roster.Capacity ||
 		game.Roster.MainCount == game.Roster.Capacity && g.WaitlistEnabled)
 	if g.Status == "PUBLISHED" {
-		game.Actions.CanCancel = true
-		game.Actions.CanRemind = future
+		game.Actions.CanCancel = game.Actions.CanManage
+		game.Actions.CanRemind = game.Actions.CanManage && future
 		game.Actions.CanJoin = join
 	}
 	pin := telegram.PinGame{

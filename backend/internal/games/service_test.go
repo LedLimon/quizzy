@@ -150,12 +150,12 @@ func TestGameServiceNewYearAndIndependentDrafts(t *testing.T) {
 	}
 
 	update := command(`{"expectedVersion":1,"fields":{"note":null,"startsAt":"2027-01-01T02:30:00+03:00"}}`)
-	edited, err := s.EditDraft(ctx, testutil.North, first.Game.ID, s.dima, update)
+	edited, err := s.EditGame(ctx, testutil.North, first.Game.ID, s.dima, update)
 	if err != nil || edited.Game.Version != 2 || edited.Game.RosterVersion != 0 ||
 		edited.Game.Note != nil || !edited.Game.Conditions.StartsAt.Equal(c.StartsAt.Add(2*time.Hour)) {
 		t.Fatalf("time change: %+v, %v", edited, err)
 	}
-	got, err := s.GetDraft(ctx, testutil.North, second.Game.ID, s.dima)
+	got, err := s.GetManagedGame(ctx, testutil.North, second.Game.ID, s.dima)
 	if err != nil || got.Game.Version != 1 || got.Game.Conditions.Title != "Музыка" ||
 		!got.Game.Conditions.StartsAt.Equal(c.StartsAt) || !reflect.DeepEqual(got.Game.Conditions.Price, c.Price) {
 		t.Fatalf("second game changed: %+v, %v", got, err)
@@ -220,19 +220,19 @@ func TestGameServicePermissionsAndValidation(t *testing.T) {
 	id := created.Game.ID
 	mismatched := s.eva
 	mismatched.UserID = s.dima.UserID
-	if _, err := s.GetDraft(ctx, testutil.North, id, mismatched); !errors.Is(err, identity.ErrExpired) {
+	if _, err := s.GetManagedGame(ctx, testutil.North, id, mismatched); !errors.Is(err, identity.ErrExpired) {
 		t.Fatalf("session accepted for another user: %v", err)
 	}
-	if _, err := s.GetDraft(ctx, testutil.North, id, s.eva); !errors.Is(err, teams.ErrNotFound) {
+	if _, err := s.GetManagedGame(ctx, testutil.North, id, s.eva); !errors.Is(err, teams.ErrNotFound) {
 		t.Fatalf("other team's manager can see the game: %v", err)
 	}
-	if _, err := s.EditDraft(ctx, testutil.Bridges, id, s.eva, command(`{}`)); !errors.Is(err, teams.ErrNotFound) {
+	if _, err := s.EditGame(ctx, testutil.Bridges, id, s.eva, command(`{}`)); !errors.Is(err, teams.ErrNotFound) {
 		t.Fatalf("other team's manager can edit the game: %v", err)
 	}
 	if _, err := s.CreateDraft(ctx, testutil.Bridges, s.dima, command(draftBody)); !errors.Is(err, teams.ErrRoleRequired) {
 		t.Fatalf("player can create draft: %v", err)
 	}
-	if _, err := s.GetDraft(ctx, testutil.North, id, s.julia); !errors.Is(err, teams.ErrNotFound) {
+	if _, err := s.GetManagedGame(ctx, testutil.North, id, s.julia); !errors.Is(err, teams.ErrNotFound) {
 		t.Fatalf("unassigned player can see draft: %v", err)
 	}
 	foreign := memberID(t, s.Pool, testutil.Bridges, testutil.Eva)
@@ -249,7 +249,7 @@ func TestGameServicePermissionsAndValidation(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			body := `{"expectedVersion":1,"fields":{` + fields + `}}`
 			var validation *games.ValidationError
-			if _, err := s.EditDraft(ctx, testutil.North, id, s.dima, command(body)); !errors.As(err, &validation) {
+			if _, err := s.EditGame(ctx, testutil.North, id, s.dima, command(body)); !errors.As(err, &validation) {
 				t.Fatalf("expected validation error, got %v", err)
 			}
 		})
@@ -263,19 +263,19 @@ func TestGameServicePermissionsAndValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	firstTransfer := command(`{"expectedVersion":1,"fields":{"captainId":"` + juliaID + `"}}`)
-	assigned, err := s.EditDraft(ctx, testutil.North, id, s.dima, firstTransfer)
+	assigned, err := s.EditGame(ctx, testutil.North, id, s.dima, firstTransfer)
 	if err != nil || assigned.Game.Captain == nil || assigned.Game.Captain.MemberID != juliaID ||
 		assigned.Game.Roster.MainCount != 0 || assigned.Game.RosterVersion != 0 {
 		t.Fatalf("assignment incorrectly changed the roster: %+v, %v", assigned, err)
 	}
-	if _, err := s.GetDraft(ctx, testutil.North, id, s.julia); err != nil {
+	if _, err := s.GetManagedGame(ctx, testutil.North, id, s.julia); err != nil {
 		t.Fatalf("assigned captain cannot manage: %v", err)
 	}
 	secondTransfer := command(`{"expectedVersion":2,"fields":{"captainId":"` + peterID + `"}}`)
-	if _, err := s.EditDraft(ctx, testutil.North, id, s.julia, secondTransfer); err != nil {
+	if _, err := s.EditGame(ctx, testutil.North, id, s.julia, secondTransfer); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.EditDraft(ctx, testutil.North, id, s.julia, secondTransfer); !errors.Is(err, teams.ErrNotFound) {
+	if _, err := s.EditGame(ctx, testutil.North, id, s.julia, secondTransfer); !errors.Is(err, teams.ErrNotFound) {
 		t.Fatalf("former captain retained edit rights on retry: %v", err)
 	}
 	var assignee string
@@ -307,7 +307,7 @@ func TestGameServiceConcurrentEdits(t *testing.T) {
 	for _, cmd := range commands {
 		go func() {
 			<-start
-			_, err := s.EditDraft(ctx, testutil.North, id, s.dima, cmd)
+			_, err := s.EditGame(ctx, testutil.North, id, s.dima, cmd)
 			results <- err
 		}()
 	}
@@ -323,7 +323,7 @@ func TestGameServiceConcurrentEdits(t *testing.T) {
 			t.Fatalf("unexpected concurrent response: %v", err)
 		}
 	}
-	stored, err := s.GetDraft(ctx, testutil.North, id, s.dima)
+	stored, err := s.GetManagedGame(ctx, testutil.North, id, s.dima)
 	if err != nil || succeeded != 1 || conflicted != 1 || stored.Game.Version != 2 ||
 		stored.Game.RosterVersion != 0 || stored.Game.Note == nil {
 		t.Fatalf("concurrent edit: success=%d conflicts=%d game=%+v err=%v", succeeded, conflicted, stored.Game, err)
@@ -368,7 +368,7 @@ func TestGameServiceDefaultsAndHistory(t *testing.T) {
 		t.Fatalf("defaults or explicit overrides lost: %+v", created)
 	}
 	from, to := game.Conditions.StartsAt, game.Conditions.StartsAt.Add(time.Hour)
-	items, err := s.ListDrafts(ctx, testutil.North, s.dima, &from, &to)
+	items, err := s.ListManagedGames(ctx, testutil.North, s.dima, &from, &to)
 	if err != nil || len(items) != 1 || items[0].ID != game.ID || items[0].Captain == nil ||
 		items[0].Captain.MemberID != captain {
 		t.Fatalf("unexpected management list: %+v, %v", items, err)
@@ -377,7 +377,7 @@ func TestGameServiceDefaultsAndHistory(t *testing.T) {
 	if _, err := s.Pool.Exec(ctx, "UPDATE quiz_template SET series = 'Новая серия' WHERE team_id = $1", testutil.North); err != nil {
 		t.Fatal(err)
 	}
-	detail, err := s.GetDraft(ctx, testutil.North, game.ID, s.dima)
+	detail, err := s.GetManagedGame(ctx, testutil.North, game.ID, s.dima)
 	if err != nil || detail.Game.Conditions.Series == nil || *detail.Game.Conditions.Series != "Кино" {
 		t.Fatalf("changing a template changed a saved game: %+v, %v", detail, err)
 	}
@@ -389,11 +389,11 @@ func TestGameServiceDefaultsAndHistory(t *testing.T) {
 		WHERE id = $1`, game.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.EditDraft(ctx, testutil.North, game.ID, s.dima,
+	if _, err := s.EditGame(ctx, testutil.North, game.ID, s.dima,
 		command(`{"expectedVersion":1,"fields":{"title":"Изменено"}}`)); !errors.Is(err, games.ErrState) {
 		t.Fatalf("archived game can be edited: %v", err)
 	}
-	if _, err := s.ListDrafts(ctx, testutil.North, s.julia, nil, nil); !errors.Is(err, teams.ErrRoleRequired) {
+	if _, err := s.ListManagedGames(ctx, testutil.North, s.julia, nil, nil); !errors.Is(err, teams.ErrRoleRequired) {
 		t.Fatalf("a player can access team management: %v", err)
 	}
 }

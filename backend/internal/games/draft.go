@@ -16,7 +16,7 @@ import (
 
 var (
 	ErrVersion = errors.New("game version conflict")
-	ErrState   = errors.New("game is not a draft")
+	ErrState   = errors.New("game cannot be edited")
 )
 
 type ValidationError struct {
@@ -79,6 +79,8 @@ type draftFields struct {
 	WaitlistEnabled       bool       `json:"waitlistEnabled"`
 	BookingDeadlineAt     *time.Time `json:"bookingDeadlineAt"`
 	Reminders             Reminders  `json:"reminders"`
+	ShowPrice             bool       `json:"showPrice"`
+	ShowAddress           bool       `json:"showAddress"`
 	Note                  *string    `json:"note"`
 }
 
@@ -86,7 +88,8 @@ type draft struct {
 	draftFields
 	ID, TeamID, TimeZone, Status, BookingStatus string
 	JoinCreatorID                               *string
-	ShowPrice, ShowAddress                      bool
+	Frozen                                      bool
+	ConfirmedSeats                              *int
 	Version, RosterVersion, TimingVersion       int64
 	Captain                                     *Person
 }
@@ -139,7 +142,7 @@ func (f *draftFields) apply(data json.RawMessage, creating bool) (map[string]jso
 	for key, value := range updates {
 		switch key {
 		case "title", "startsAt", "format", "price", "minToBook", "capacity", "captainId",
-			"limitCorrectionReason", "waitlistEnabled", "reminders":
+			"limitCorrectionReason", "waitlistEnabled", "reminders", "showPrice", "showAddress":
 			if !present(value) {
 				return nil, invalidField("fields."+key, "Заполни поле")
 			}

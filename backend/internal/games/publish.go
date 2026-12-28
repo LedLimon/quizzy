@@ -274,7 +274,7 @@ func scheduleVersion(a actor, start time.Time, format telegram.PinFormat, games 
 		return "", err
 	}
 	for _, g := range games {
-		if err := encode.Encode([]any{g.ID, g.Status, g.Version, g.TimeZone, g.draftFields, g.ShowPrice, g.ShowAddress,
+		if err := encode.Encode([]any{g.ID, g.Status, g.Version, g.TimeZone, g.draftFields,
 			g.BookingStatus, g.confirmedSeats, g.JoinCreatorID, g.Captain != nil}); err != nil {
 			return "", err
 		}

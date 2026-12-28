@@ -430,6 +430,121 @@ func TestTeamSettingsTemplates(t *testing.T) {
 	}
 }
 
+func TestTeamSettingsPublished(t *testing.T) {
+	f := setup(t)
+	c := f.dima
+	create := func(start string) string {
+		t.Helper()
+		body := fmt.Sprintf(`{"joinCreator":false,"fields":{"title":"Игра","format":"ONLINE",
+			"instructions":"В чате","startsAt":%q}}`, start)
+		return decode[games.Detail](t, c.call(t, "POST", north+"games", body, 201, "")).Game.ID
+	}
+	const first = "2026-12-24T18:00:00Z"
+	const second = "2026-12-25T18:00:00Z"
+	a, b, untouched := create(first), create(second), create(second)
+	drafts := fmt.Sprintf(`"drafts":[{"gameId":%q,"expectedVersion":1},{"gameId":%q,"expectedVersion":1},{"gameId":%q,"expectedVersion":1}]`, a, b, untouched)
+	preview := decode[games.Preview](t, c.call(t, "POST", north+"schedule/preview", "{"+drafts+"}", 200, ""))
+	c.call(t, "POST", north+"schedule/publish", "{"+drafts+`,"expectedPreviewVersion":"`+preview.PreviewVersion+`"}`, 200, "")
+	const snapshot = `SELECT jsonb_agg(g ORDER BY id)::text FROM game g WHERE team_id=$1`
+	before := f.scalar(t, snapshot, testutil.North)
+	c.call(t, "PATCH", north+"settings", `{"expectedVersion":1,"defaults":`+customDefaults+`}`, 200, "")
+	if before != f.scalar(t, snapshot, testutil.North) {
+		t.Fatal("saving defaults changed published dates")
+	}
+
+	// The confirmation screen gets dates and versions from the management list.
+	list := decode[struct{ Items []games.Game }](t, c.call(t, "GET", north+"manage/games", "", 200, ""))
+	if len(list.Items) != 3 || list.Items[0].ID != a || list.Items[0].Version != 2 || list.Items[0].Conditions.StartsAt.Format(time.RFC3339) != first {
+		t.Fatalf("expected the three published dates: %+v", list.Items)
+	}
+	const fields = `"fields":{"capacity":7,"minToBook":3,"waitlistEnabled":false,"bookingDeadlineAt":"2026-12-24T16:00:00Z",
+		"reminders":{"localTime":null,"dayBefore":true,"twoHoursBefore":true}}`
+	confirmed := func(start string) string {
+		return `{"expectedVersion":2,"confirmedStartsAt":"` + start + `",` + fields + "}"
+	}
+	path := north + "games/" + a
+	c.call(t, "PATCH", path, `{"expectedVersion":2,`+fields+"}", 422, "VALIDATION_ERROR")
+	c.call(t, "PATCH", path, confirmed(second), 409, "VERSION_CONFLICT")
+	c.call(t, "PATCH", bridges+"games/"+a, confirmed(first), 404, "NOT_FOUND")
+	if before != f.scalar(t, snapshot, testutil.North) {
+		t.Fatal("invalid confirmation changed data")
+	}
+	key := uuid.NewString()
+	applied := c.request("PATCH", path, key, confirmed(first))
+	checkResponse(t, applied, 200, "")
+	replay := c.request("PATCH", path, key, confirmed(first))
+	checkResponse(t, replay, 200, "")
+	if replay.Body.String() != applied.Body.String() {
+		t.Fatal("retry changed response")
+	}
+	detail := decode[games.Detail](t, c.call(t, "GET", path, "", 200, ""))
+	if detail.Game.Version != 3 || detail.Game.MinToBook != 3 || detail.Game.WaitlistEnabled ||
+		detail.Management.Capacity != 7 || !detail.Management.Reminders.DayBefore || detail.Management.BookingDeadlineAt == nil {
+		t.Fatalf("confirmed changes missing: %+v", detail)
+	}
+	c.call(t, "PATCH", path, confirmed(first), 409, "VERSION_CONFLICT")
+	c.call(t, "PATCH", north+"games/"+b, confirmed(second), 200, "")
+	if f.scalar(t, "SELECT count(*)::text FROM game WHERE id IN ($1,$2) AND capacity=7 AND version=3", a, b) != "2" {
+		t.Fatal("each confirmed game must be updated once")
+	}
+	if got := f.scalar(t, "SELECT version::text||':'||capacity::text FROM game WHERE id=$1", untouched); got != "2:8" {
+		t.Fatal("changed another game on the same day", got)
+	}
+	if f.scalar(t, "SELECT count(*)::text FROM audit_log WHERE action='GAME_EDITED'") != "2" ||
+		f.scalar(t, "SELECT count(*)::text FROM delivery_job WHERE kind='REFRESH_PIN'") != "3" ||
+		f.scalar(t, "SELECT timing_version::text FROM game WHERE id=$1", a) != "2" {
+		t.Fatal("expected one audit and pin refresh per confirmed date and a new timing version")
+	}
+	f.exec(t, "UPDATE game SET starts_at='2026-12-19',roster_frozen_at=now(),roster_snapshot='{}' WHERE id=$1", untouched)
+	c.call(t, "PATCH", north+"games/"+untouched, confirmed("2026-12-19T00:00:00Z"), 409, "INVALID_STATE")
+}
+
+func TestTeamSettingsPublishedRoster(t *testing.T) {
+	f := setup(t)
+	// A game-only captain must be able to confirm an edit without team settings access.
+	id := f.scalar(t, `INSERT INTO game(team_id, captain_id, title, starts_at, time_zone, details,
+		min_to_book, capacity, waitlist_enabled, reminders, status, next_seq)
+		VALUES($1,$2,'Вечер','2026-12-24T18:00:00Z','Europe/Moscow',
+			'{"format":"ONLINE","instructions":"В чате","price":{"unit":"UNKNOWN"}}',
+			2,2,true,'{}','PUBLISHED',5) RETURNING id`, testutil.Bridges, bridgesDima)
+	f.exec(t, `INSERT INTO registration(team_id, game_id, guest_name, added_by, status, queue_seq)
+		SELECT $1,$2,'Гость '||n,$3,CASE WHEN n<=2 THEN 'MAIN' ELSE 'WAITLIST' END,n
+		FROM generate_series(1,4) n`, testutil.Bridges, id, bridgesDima)
+	c := f.dima
+	path := bridges + "games/" + id
+	c.call(t, "GET", bridges+"settings", "", 403, "ROLE_REQUIRED")
+	current := decode[games.Detail](t, c.call(t, "GET", path, "", 200, ""))
+	if string(current.Game.MyRegistration) != "null" || !current.Game.Actions.CanManage || len(current.Lineup.Waitlist) != 2 {
+		t.Fatal(current)
+	}
+	const confirm = `{"expectedVersion":1,"confirmedStartsAt":"2026-12-24T21:00:00+03:00","fields":`
+	c.call(t, "PATCH", path, confirm+`{"minToBook":1,"capacity":1}}`, 409, "CAPACITY_BELOW_ROSTER")
+	c.call(t, "PATCH", path, confirm+`{"waitlistEnabled":false}}`, 409, "WAITLIST_NOT_EMPTY")
+	const increase = confirm + `{"capacity":3,"showPrice":false}}`
+	f.exec(t, "ALTER TABLE delivery_job ADD CONSTRAINT stop_pin CHECK (kind <> 'REFRESH_PIN')")
+	c.call(t, "PATCH", path, increase, 503, "MEMBERSHIP_UNAVAILABLE")
+	f.exec(t, "ALTER TABLE delivery_job DROP CONSTRAINT stop_pin")
+	if f.scalar(t, "SELECT count(*)::text FROM delivery_job") != "0" ||
+		f.scalar(t, "SELECT count(*)::text FROM registration WHERE game_id=$1 AND status='WAITLIST'", id) != "2" {
+		t.Fatal("failed pin refresh committed a promotion")
+	}
+	result := decode[games.Detail](t, c.call(t, "PATCH", path, increase, 200, ""))
+	if result.Game.Version != 2 || result.Game.RosterVersion != 1 || len(result.Lineup.Main) != 3 ||
+		result.Lineup.Main[2].DisplayName != "Гость 3" || len(result.Lineup.Waitlist) != 1 ||
+		f.scalar(t, "SELECT show_price::text FROM game WHERE id=$1", id) != "false" ||
+		f.scalar(t, "SELECT count(*)::text FROM delivery_job WHERE kind='PROMOTED'") != "1" {
+		t.Fatal("expected a single FIFO promotion and updated conditions")
+	}
+	other := f.scalar(t, "SELECT id FROM team_member WHERE team_id=$1 AND id<>$2 LIMIT 1", testutil.Bridges, bridgesDima)
+	transfer := fmt.Sprintf(`{"expectedVersion":2,"confirmedStartsAt":"2026-12-24T18:00:00Z","fields":{"captainId":%q}}`, other)
+	lost := decode[games.Detail](t, c.call(t, "PATCH", path, transfer, 200, ""))
+	if lost.Management != nil || lost.Game.Actions.CanManage || lost.Game.Actions.CanCancel || lost.Game.Actions.CanRemind {
+		t.Fatal("returned managerial actions to the previous captain")
+	}
+	c.call(t, "GET", path, "", 404, "NOT_FOUND")
+	c.call(t, "PATCH", path, increase, 404, "NOT_FOUND")
+}
+
 func TestTeamSettingsTransactions(t *testing.T) {
 	f := setup(t)
 	const path = north + "settings"

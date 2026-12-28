@@ -50,7 +50,7 @@ func (g *game) finish(ctx context.Context, tx pgx.Tx, userID string, m teams.Mem
 	if err != nil {
 		return err
 	}
-	if err := g.threshold(ctx, tx, before.MainCount); err != nil {
+	if err := g.threshold(ctx, tx, before.MainCount, g.minimum); err != nil {
 		return err
 	}
 	changes := map[string]any{
@@ -85,22 +85,27 @@ func (g *game) finish(ctx context.Context, tx pgx.Tx, userID string, m teams.Mem
 	if !m.VerifiedForChat(chatID) {
 		return teams.ErrNotFound
 	}
-	enqueue := func(kind, key string, payload any) error {
-		data, err := json.Marshal(payload)
-		if err != nil {
-			return err
-		}
-		return (delivery.Queue{}).Enqueue(ctx, tx, delivery.Job{
-			TeamID: g.TeamID, GameID: &g.GameID, Kind: kind, DedupeKey: key, Payload: data,
-		})
-	}
-	err = enqueue("REFRESH_PIN", fmt.Sprintf("pin:%s:%d", g.TeamID, revision),
+	err = g.enqueue(ctx, tx, "REFRESH_PIN", fmt.Sprintf("pin:%s:%d", g.TeamID, revision),
 		map[string]any{"revision": revision, "reason": g.action})
 	if err != nil {
 		return err
 	}
+	return g.enqueuePromotions(ctx, tx)
+}
+
+func (g *game) enqueue(ctx context.Context, tx pgx.Tx, kind, key string, payload any) error {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	return (delivery.Queue{}).Enqueue(ctx, tx, delivery.Job{
+		TeamID: g.TeamID, GameID: &g.GameID, Kind: kind, DedupeKey: key, Payload: data,
+	})
+}
+
+func (g *game) enqueuePromotions(ctx context.Context, tx pgx.Tx) error {
 	for _, p := range g.promoted {
-		if err := enqueue("PROMOTED", "promoted:"+p.ID, p); err != nil {
+		if err := g.enqueue(ctx, tx, "PROMOTED", "promoted:"+p.ID, p); err != nil {
 			return err
 		}
 	}
@@ -109,13 +114,13 @@ func (g *game) finish(ctx context.Context, tx pgx.Tx, userID string, m teams.Mem
 
 // Compare only the two committed lineups. In particular a departure immediately
 // filled from the waitlist cannot close and reopen the same booking task.
-func (g *game) threshold(ctx context.Context, tx pgx.Tx, before int) error {
+func (g *game) threshold(ctx context.Context, tx pgx.Tx, before, previousMinimum int) error {
 	after := g.Roster.MainCount
-	if g.BookingStatus != "NOT_REQUESTED" || before == after {
+	if g.BookingStatus != "NOT_REQUESTED" || (before == after && previousMinimum == g.minimum) {
 		return nil
 	}
 	switch {
-	case before < g.minimum && after >= g.minimum:
+	case before < previousMinimum && after >= g.minimum:
 		_, err := tx.Exec(ctx, `
 			WITH cycle AS (
 				UPDATE game SET threshold_cycle=threshold_cycle+1 WHERE team_id=$1 AND id=$2
@@ -125,7 +130,7 @@ func (g *game) threshold(ctx context.Context, tx pgx.Tx, before int) error {
 			SELECT team_id, id, captain_id, 'BOOK_NOW', 'book:' || id || ':' || threshold_cycle,
 				jsonb_build_object('mainCount', $3::int) FROM cycle`, g.TeamID, g.GameID, after)
 		return err
-	case before >= g.minimum:
+	case before >= previousMinimum:
 		_, err := tx.Exec(ctx, `
 			UPDATE captain_task SET data=data || jsonb_build_object('mainCount', $3::int),
 				status=CASE WHEN $3 < $4 THEN 'DISMISSED' ELSE 'OPEN' END,

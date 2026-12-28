@@ -123,7 +123,7 @@ func TestPublishWeek(t *testing.T) {
 		t.Fatalf("reused key: %v", err)
 	}
 	checkPublication(t, s, 4, 2, 2)
-	if _, err := s.GetDraft(ctx, testutil.North, other.ID, s.dima); err != nil {
+	if _, err := s.GetManagedGame(ctx, testutil.North, other.ID, s.dima); err != nil {
 		t.Fatal(err)
 	}
 	var count int
@@ -207,7 +207,7 @@ func TestPublishWeekOvernight(t *testing.T) {
 	if _, err := s.Publish(ctx, testutil.North, s.dima, confirm(p, upcoming)); !errors.As(err, &validation) || validation.Field != "fields.startsAt" {
 		t.Fatalf("game started after preview: %v", err)
 	}
-	if _, err := s.GetDraft(ctx, testutil.North, upcoming, s.dima); err != nil {
+	if _, err := s.GetManagedGame(ctx, testutil.North, upcoming, s.dima); err != nil {
 		t.Fatal(err)
 	}
 }
