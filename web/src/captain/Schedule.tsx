@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { ApiError } from '../api/client';
 import type { Client, Schema } from '../api/client';
 import { Icon } from '../shared/Icon';
-import { Catalog } from './Catalog';
+import { Catalog, type CatalogSelection } from './Catalog';
 import { GameEditor } from './GameEditor';
 import { GameManagement } from './GameManagement';
 import type { Change, ManagedDetail } from './GameManagement';
@@ -209,10 +209,11 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
     setSettings(config);
   }
 
-  async function afterChange(signal: AbortSignal, refresh: 'pin' | 'games') {
+  async function afterChange(signal: AbortSignal, refresh: 'pin' | 'games' | 'schedule') {
     // Saving succeeded. A failed read must never trigger another write.
     try {
-      if (refresh === 'pin') await refreshPin(signal);
+      if (refresh === 'schedule') await load(signal);
+      else if (refresh === 'pin') await refreshPin(signal);
       else setGames(await readGames(signal));
     } catch (error) {
       if (!signal.aborted && !accessError(error)) {
@@ -315,8 +316,8 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
     };
   }, []);
 
-  function addCatalogDrafts(events: Schema['CatalogEvent'][]) {
-    const commands = events.map(event => {
+  function addCatalogDrafts(selections: CatalogSelection[]) {
+    const commands = selections.map(({ event, joinCreator }) => {
       const { catalogEventId, version: catalogVersion, selectedGameId } = event;
       if (selectedGameId) {
         return async () => {
@@ -326,7 +327,7 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
         };
       }
       return api.command('post', '/teams/{teamId}/games', {
-        path, body: { catalogEventId, catalogVersion, fields: {}, joinCreator: false },
+        path, body: { catalogEventId, catalogVersion, fields: {}, joinCreator },
       });
     });
     // Keep progress and the prepared commands when retrying after an uncertain response.
@@ -346,7 +347,7 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
             setSelected(ids => ids.includes(game.gameId) ? ids : [...ids, game.gameId]);
             if (weekToShow < 0) weekToShow = gameWeek;
           }
-          if (!events[index].selectedGameId) added++;
+          if (!selections[index].event.selectedGameId) added++;
         } catch (error) {
           if (!(error instanceof ApiError) || ![404, 409, 422].includes(error.status)) throw error;
           setCatalogRevision(n => n + 1);
@@ -354,7 +355,7 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
           signal.throwIfAborted();
           const problem = error.status === 404 ? 'Карточка больше недоступна.' : error.status === 409
             ? 'Данные каталога изменились или игра уже добавлена.' : 'Проверьте условия игры или создайте её вручную.';
-          setFailure('«' + events[index].conditions.title + '». ' + problem +
+          setFailure('«' + selections[index].event.conditions.title + '». ' + problem +
             ' Проверьте обновлённый каталог. Черновики добавлены · ' + added);
           return;
         }
@@ -515,7 +516,7 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
           {settings && <>
             <small>{shortDate(weeks[0][0])} — {shortDate(weeks.at(-1)!.at(-1)!)} · {timeZone}</small>
             <Tasks api={api} team={team} games={games} accessError={accessError}
-              open={id => run(signal => manage(id, signal))} refreshGames={() => run(signal => afterChange(signal, 'games'))} />
+              open={id => run(signal => manage(id, signal))} refreshGames={refresh => run(signal => afterChange(signal, refresh))} />
             <button className="action" onClick={() => show({ kind: 'catalog' })}>Найти игры</button>
             <button className="cap-primary" onClick={() => edit()}>＋ Создать вручную</button>
             <Delivery key={settings.pin.review?.jobId + ':' + settings.pin.review?.attempt}

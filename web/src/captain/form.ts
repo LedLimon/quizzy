@@ -82,7 +82,7 @@ export function readForm(f: Form, data: EditorData) {
   if (f.format === 'UNKNOWN') errors.format = 'Выберите формат';
   if (offline && !text(f.venue)) errors.venue = 'Укажите площадку';
   if (offline && !text(f.address)) errors.address = 'Укажите адрес';
-  if (!offline && !text(f.instructions)) errors.instructions = 'Укажите, как подключиться';
+  if (f.format === 'ONLINE' && !text(f.instructions)) errors.instructions = 'Укажите, как подключиться';
   if (text(f.organizerUrl) && !domain(f.organizerUrl.trim())) errors.organizerUrl = 'Нужна ссылка HTTPS без логина и пароля';
   if (!members.some(m => m.memberId === f.captainId)) errors.captainId = 'Выберите действующего участника';
 
@@ -111,8 +111,9 @@ export function readForm(f: Form, data: EditorData) {
   const fields: Schema['GameFields'] = {
     title: f.title.trim(), organizer: text(f.organizer), series: text(f.series), league: text(f.league),
     number: text(f.number), season: text(f.season), startsAt: startsAt ?? undefined, endsAt,
-    format: offline ? 'OFFLINE' : 'ONLINE', venue: offline ? text(f.venue) : null,
-    address: offline ? text(f.address) : null, instructions: offline ? null : text(f.instructions),
+    format: f.format === 'UNKNOWN' ? undefined : f.format,
+    venue: f.format === 'ONLINE' ? null : text(f.venue), address: f.format === 'ONLINE' ? null : text(f.address),
+    instructions: offline ? null : text(f.instructions),
     organizerUrl: text(f.organizerUrl), price, captainId: f.captainId, minToBook, capacity, organizerLimit,
     ...(correction && { limitCorrectionReason: f.limitCorrectionReason.trim() }),
     bookingDeadlineAt, waitlistEnabled: f.waitlistEnabled, note: text(f.note),

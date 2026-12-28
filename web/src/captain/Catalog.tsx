@@ -5,6 +5,7 @@ import { MissingConditions } from './SchedulePreview';
 import { toInstant, when } from './time';
 
 type Event = Schema['CatalogEvent'];
+export type CatalogSelection = { event: Event; joinCreator: boolean };
 type Format = 'OFFLINE' | 'ONLINE';
 type Filters = { city: string; first: string; last: string; league?: string; format?: Format };
 
@@ -15,7 +16,7 @@ type Props = {
   games: Schema['Game'][];
   weeks: string[][];
   accessError: (error: unknown) => boolean;
-  add: (events: Event[]) => void;
+  add: (selections: CatalogSelection[]) => void;
   manual: () => void;
   openPublished: (game: Schema['Game']) => void;
 };
@@ -31,7 +32,7 @@ export function Catalog({ api, team, settings, games, weeks, accessError, add, m
   const [organizer, setOrganizer] = useState('');
   const [favorites, setFavorites] = useState(false);
   const [catalog, setCatalog] = useState<Schema['Catalog']>();
-  const [selected, setSelected] = useState<string[]>([]);
+  const [selected, setSelected] = useState(new Map<string, boolean>());
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
 
@@ -65,9 +66,9 @@ export function Catalog({ api, team, settings, games, weeks, accessError, add, m
     return event.status === 'ACTIVE' && Date.parse(event.conditions.startsAt) > Date.now() &&
       (!event.selectedGameId || (game?.status === 'DRAFT' && game.actions.canManage));
   };
-  const chosen = selected.flatMap(id => {
+  const chosen = [...selected].flatMap(([id, joinCreator]) => {
     const event = items.get(id);
-    return event && selectable(event) ? [event] : [];
+    return event && selectable(event) ? [{ event, joinCreator }] : [];
   });
   const organizerQuery = organizer.trim().toLocaleLowerCase('ru');
   const matches = [...items.values()].filter(event => (!favorites || event.favorite) &&
@@ -88,7 +89,7 @@ export function Catalog({ api, team, settings, games, weeks, accessError, add, m
       }
       setError('');
       setCatalog(undefined);
-      setSelected([]);
+      setSelected(new Map());
       setFilters({
         first, last, city: String(data.get('city')).trim(), league: String(data.get('league')).trim() || undefined,
         format: (data.get('format') || undefined) as Format | undefined,
@@ -157,12 +158,23 @@ export function Catalog({ api, team, settings, games, weeks, accessError, add, m
           {event.warnings.map((message, index) => <p key={index} className="warning">{message}</p>)}
           {game?.status !== 'PUBLISHED' && <MissingConditions conditions={game?.conditions ?? c} />}
           {game?.status === 'PUBLISHED' ? <button className="action" onClick={() => openPublished(game)}>Уже в расписании</button>
-            : selectable(event) ? <label className="cap-check">
-              <input type="checkbox" aria-label={'Выбрать «' + c.title + (c.number ? ' №' + c.number : '') + '»'}
-                checked={selected.includes(id)} onChange={e =>
-                setSelected(ids => e.target.checked ? [...ids, id] : ids.filter(value => value !== id))} />
-              {game ? 'Выбрать существующий черновик' : 'Выбрать игру'}
-            </label> : event.selectedGameId && <strong>Уже добавлена в команду</strong>}
+            : selectable(event) ? <>
+              <label className="cap-check">
+                <input type="checkbox" aria-label={'Выбрать «' + c.title + (c.number ? ' №' + c.number : '') + '»'}
+                  checked={selected.has(id)} onChange={e => {
+                    const next = new Map(selected);
+                    if (e.target.checked) next.set(id, false);
+                    else next.delete(id);
+                    setSelected(next);
+                  }} />
+                {game ? 'Выбрать существующий черновик' : 'Выбрать игру'}
+              </label>
+              {!game && selected.has(id) && <label className="cap-check">
+                <input type="checkbox" checked={selected.get(id)}
+                  onChange={e => setSelected(new Map(selected).set(id, e.target.checked))} />
+                Я тоже играю
+              </label>}
+            </> : event.selectedGameId && <strong>Уже добавлена в команду</strong>}
         </article>;
       })}
       {chosen.length > 0 && <button className="cap-primary cap-preview" onClick={() => add(chosen)}>

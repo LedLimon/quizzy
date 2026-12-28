@@ -9,7 +9,7 @@ type Props = {
   team: Schema['Membership'];
   games: Schema['Game'][];
   open: (gameId: string) => void;
-  refreshGames: () => void;
+  refreshGames: (refresh: 'games' | 'schedule') => void;
   accessError: (error: unknown) => boolean;
 };
 
@@ -60,14 +60,16 @@ export function Tasks({ api, team, games, open, refreshGames, accessError }: Pro
         if (result.teamId !== teamId || result.taskId !== task.taskId) throw new ApiError(403);
         setTasks(items => items?.filter(item => item.taskId !== task.taskId || item.version > result.version));
         setNotice(decision === 'ACCEPT_SOURCE' ? 'Изменение принято' : 'Изменение отклонено');
-        refreshGames();
+        refreshGames(decision === 'ACCEPT_SOURCE' ? 'schedule' : 'games');
       } catch (error) {
         if (signal.aborted || accessError(error)) return;
-        if (error instanceof ApiError && error.status === 409) {
+        if (error instanceof ApiError && (error.status === 409 || error.status === 422)) {
           setTasks(undefined);
           setAttempt(n => n + 1);
-          setProblem('Предложение источника устарело. Сравните обновлённые условия перед решением.');
-          refreshGames();
+          setProblem(error.status === 409
+            ? 'Предложение источника устарело. Сравните обновлённые условия перед решением.'
+            : 'Не удалось применить решение. Проверьте условия игры или отклоните изменение.');
+          refreshGames('games');
         } else {
           setProblem('Не удалось подтвердить решение по источнику.');
           setRetry(() => submit);

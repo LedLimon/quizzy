@@ -72,7 +72,8 @@ async function setup(page: Page) {
     }
     if (path === '/settings') return ok({
       city: 'Санкт-Петербург', timeZone: team.timeZone, defaults, providers: ['club60', 'findquiz'],
-      favoriteOrganizers: [], favoriteLeagues: [], version: 1, pin: { ...publication.pin, status: 'DELIVERED' },
+      favoriteOrganizers: [], favoriteLeagues: [], version: 1,
+      pin: sourceTask.status === 'DONE' ? publication.pin : { ...publication.pin, status: 'DELIVERED' },
     });
     if (path === '/tasks') return ok({ items: tasks });
     if (path === '/manage/games') return ok({ items: games });
@@ -125,7 +126,7 @@ async function setup(page: Page) {
   await page.goto('/');
   await page.getByRole('button', { name: 'Все игры', exact: true }).tap();
   await page.getByRole('button', { name: 'Управление', exact: true }).tap();
-  return { queries, writes, games, sourceTask };
+  return { queries, writes, games, sourceTask, catalog };
 }
 
 test('фильтры, три игры из каталога, дубль, правка и общий выпуск с ручной игрой', async ({ page }) => {
@@ -241,6 +242,62 @@ test('устаревший предпросмотр требует новой п
   expect(writes.filter(w => w.path === '/schedule/publish')).toHaveLength(0);
 });
 
+test('формат онлайн сохраняется у импортированной игры без формата и открывает предпросмотр', async ({ page }) => {
+  const { catalog, writes } = await setup(page);
+  Object.assign(catalog.items[2].conditions, { format: 'UNKNOWN', venue: null, address: null });
+  await button(page, 'Найти игры').tap();
+  await field(page, 'Выбрать «Наука»').check();
+  await button(page, 'Добавить в черновики · 1').tap();
+  await expect(button(page, 'Предпросмотр · 1')).toBeDisabled();
+  await dialog(page).getByRole('article').filter({ hasText: 'Наука' }).getByRole('button', { name: 'Изменить' }).tap();
+  await field(page, 'Формат').selectOption('ONLINE');
+  await field(page, 'Как подключиться').fill('В чате команды');
+  await button(page, 'Сохранить черновик').tap();
+  await expect.poll(() => writes.length).toBe(2);
+  expect(writes[1].body.fields).toMatchObject({ format: 'ONLINE', instructions: 'В чате команды' });
+  await button(page, 'Предпросмотр · 1').tap();
+  await expect(dialog(page)).toContainText('Онлайн · В чате команды');
+});
+
+test('капитан выбирает участие отдельно для каждой новой игры, повторный выбор черновика не меняет состав', async ({ page }) => {
+  const { writes } = await setup(page);
+  await button(page, 'Найти игры').tap();
+  const join = (title: string) => dialog(page).getByRole('article').filter({ hasText: title })
+    .getByRole('checkbox', { name: 'Я тоже играю' });
+  for (const title of ['Музыка', 'Наука']) {
+    await field(page, 'Выбрать «' + title + '»').check();
+    await expect(join(title)).not.toBeChecked();
+  }
+  await join('Наука').check();
+  await button(page, 'Добавить в черновики · 2').tap();
+  await expect(dialog(page)).toContainText('Черновики добавлены · 2');
+  expect(writes.map(w => [w.body.catalogEventId, w.body.joinCreator])).toEqual([[id(53), false], [id(54), true]]);
+  await button(page, 'Найти игры').tap();
+  await field(page, 'Выбрать «Наука»').check();
+  await expect(join('Наука')).toHaveCount(0);
+  await button(page, 'Добавить в черновики · 1').tap();
+  await expect(dialog(page)).toContainText('Черновики выбраны');
+  expect(writes).toHaveLength(2);
+});
+
+test('после ошибки 422 капитан видит свежие условия и может отклонить изменение', async ({ page }) => {
+  const { writes, sourceTask } = await setup(page);
+  await expect(dialog(page)).toContainText('Тестовая улица, 2');
+  await page.route('**/tasks/' + sourceTask.taskId + '/resolve', route => {
+    expect(route.request().postDataJSON().decision).toBe('ACCEPT_SOURCE');
+    sourceTask.version++;
+    sourceTask.sourceChange!.changes[0].after = 'Новая улица, 3';
+    return route.fulfill({ json: { ...conflict, code: 'VALIDATION_ERROR' }, status: 422 });
+  }, { times: 1 });
+  await button(page, 'Принять изменение').tap();
+  await expect(dialog(page).getByRole('alert')).toBeVisible();
+  await expect(button(page, 'Повторить решение')).toHaveCount(0);
+  await expect(dialog(page)).toContainText('Новая улица, 3');
+  await button(page, 'Отклонить изменение').tap();
+  await expect(dialog(page)).toContainText('Изменение отклонено');
+  expect(writes.map(w => w.body)).toEqual([{ expectedVersion: sourceTask.version, decision: 'REJECT_SOURCE' }]);
+});
+
 for (const decision of ['ACCEPT_SOURCE', 'REJECT_SOURCE'] as const) {
   test('сравнение условий и сохранение ручного лимита при ' + decision, async ({ page }) => {
     const { writes, games, sourceTask } = await setup(page);
@@ -259,6 +316,7 @@ for (const decision of ['ACCEPT_SOURCE', 'REJECT_SOURCE'] as const) {
     const game = dialog(page).getByRole('article').filter({ hasText: games[0].conditions.title });
     await expect(game).toContainText(decision === 'ACCEPT_SOURCE' ? 'Тестовая улица, 2' : address!);
     await expect(game).toContainText('Состав 6/6');
+    await expect(dialog(page)).toContainText(decision === 'ACCEPT_SOURCE' ? 'Сохранено, обновляем закреп' : 'Закреп в чате');
   });
 }
 
