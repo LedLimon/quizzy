@@ -3,12 +3,13 @@ import { createPortal } from 'react-dom';
 import { ApiError } from '../api/client';
 import type { Client, Schema } from '../api/client';
 import { Icon } from '../shared/Icon';
+import { Catalog, type CatalogSelection } from './Catalog';
 import { GameEditor } from './GameEditor';
 import { GameManagement } from './GameManagement';
 import type { Change, ManagedDetail } from './GameManagement';
 import { Tasks } from './Tasks';
 import type { EditorData, Errors, Form } from './form';
-import { Delivery, GameSummary, SchedulePreview } from './SchedulePreview';
+import { Delivery, GameSummary, missingConditions, SchedulePreview } from './SchedulePreview';
 import { localTime, pinPeriod, shortDate, when } from './time';
 import './captain.css';
 
@@ -20,6 +21,7 @@ type Props = {
 type Game = Schema['Game'];
 type Screen =
   | { kind: 'schedule' }
+  | { kind: 'catalog' }
   | { kind: 'game'; detail: ManagedDetail; members: Schema['Member'][] }
   | { kind: 'edit'; data: EditorData }
   | { kind: 'cancel'; game: Game }
@@ -50,11 +52,14 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
   const [week, setWeek] = useState(0);
   const [selected, setSelected] = useState<string[]>([]);
   const [reason, setReason] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [resolving, setResolving] = useState(false);
+  const busy = running || resolving;
   const [failure, setFailure] = useState('');
   const [fieldErrors, setFieldErrors] = useState<Errors>({});
   const [notice, setNotice] = useState('');
   const [retry, setRetry] = useState<() => void>();
+  const [catalogRevision, setCatalogRevision] = useState(0);
   const { teamId, teamName, timeZone } = team;
   const path = { teamId };
   const { weeks, from, to } = pinPeriod(localTime(Date.now(), timeZone).slice(0, 10), timeZone);
@@ -77,8 +82,9 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
     if (!byDay.has(day)) byDay.set(day, []);
     byDay.get(day)!.push(game);
   }
-  const drafts = games.filter(g => g.status === 'DRAFT' && selected.includes(g.gameId))
-    .map(g => ({ gameId: g.gameId, expectedVersion: g.version }));
+  const selectedDrafts = games.filter(g => g.status === 'DRAFT' && selected.includes(g.gameId));
+  const drafts = selectedDrafts.map(g => ({ gameId: g.gameId, expectedVersion: g.version }));
+  const hasIncompleteDraft = selectedDrafts.some(g => missingConditions(g.conditions).length);
 
   function clearError() {
     setFailure('');
@@ -205,10 +211,11 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
     setSettings(config);
   }
 
-  async function afterChange(signal: AbortSignal, refresh: 'pin' | 'games') {
+  async function afterChange(signal: AbortSignal, refresh: 'pin' | 'games' | 'schedule') {
     // Saving succeeded. A failed read must never trigger another write.
     try {
-      if (refresh === 'pin') await refreshPin(signal);
+      if (refresh === 'schedule') await load(signal);
+      else if (refresh === 'pin') await refreshPin(signal);
       else setGames(await readGames(signal));
     } catch (error) {
       if (!signal.aborted && !accessError(error)) {
@@ -223,7 +230,7 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
     const request = new AbortController();
     controller.current = request;
     const { signal } = request;
-    setBusy(true);
+    setRunning(true);
     clearError();
     setNotice('');
     try {
@@ -265,15 +272,16 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
         setFieldErrors({ waitlistEnabled: 'Оставьте резерв включённым, пока в нём есть игроки.' });
         setFailure('В резерве есть игроки. Сначала освободите резерв.');
       } else if (error instanceof ApiError && error.status === 409) {
+        const stalePreview = screen.kind === 'preview' ? 'Предпросмотр устарел. ' : '';
         setGames([]);
         setSettings(undefined);
         show({ kind: 'schedule' });
         try {
           await load(signal);
           setFailure(gameId ? 'Условия изменились. Проверьте актуальные данные игры.' :
-            'Условия изменились. Загружены актуальные игры. Проверьте их и откройте предпросмотр заново.');
+            stalePreview + 'Условия изменились. Загружены актуальные игры. Проверьте их и откройте предпросмотр заново.');
         } catch (reloadError) {
-          if (!signal.aborted && !accessError(reloadError)) setFailure('Условия изменились. Обновите расписание.');
+          if (!signal.aborted && !accessError(reloadError)) setFailure(stalePreview + 'Условия изменились. Обновите расписание.');
         }
       } else if (error instanceof ApiError && error.status === 422) {
         const fields = error.detail?.fieldErrors ?? [];
@@ -294,7 +302,7 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
     } finally {
       if (controller.current === request) {
         controller.current = null;
-        setBusy(false);
+        setRunning(false);
       }
     }
   }
@@ -309,6 +317,55 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
       modal.close();
     };
   }, []);
+
+  function addCatalogDrafts(selections: CatalogSelection[]) {
+    const commands = selections.map(({ event, joinCreator }) => {
+      const { catalogEventId, version: catalogVersion, selectedGameId } = event;
+      if (selectedGameId) {
+        return async () => {
+          const game = games.find(g => g.gameId === selectedGameId);
+          if (game?.status !== 'DRAFT' || !game.actions.canManage) throw new ApiError(409);
+          return { game };
+        };
+      }
+      return api.command('post', '/teams/{teamId}/games', {
+        path, body: { catalogEventId, catalogVersion, fields: {}, joinCreator },
+      });
+    });
+    // Keep progress and the prepared commands when retrying after an uncertain response.
+    let index = 0;
+    let added = 0;
+    let weekToShow = -1;
+    void run(async signal => {
+      for (; index < commands.length; index++) {
+        try {
+          const { game } = await commands[index](signal);
+          signal.throwIfAborted();
+          if (game.teamId !== teamId || game.status !== 'DRAFT' || !game.actions.canManage) throw new ApiError(403);
+          const gameWeek = weekOf(game);
+          if (gameWeek >= 0) {
+            setGames(old => old.some(g => g.gameId === game.gameId)
+              ? old.map(g => g.gameId === game.gameId ? game : g) : [...old, game]);
+            setSelected(ids => ids.includes(game.gameId) ? ids : [...ids, game.gameId]);
+            if (weekToShow < 0) weekToShow = gameWeek;
+          }
+          if (!selections[index].event.selectedGameId) added++;
+        } catch (error) {
+          if (!(error instanceof ApiError) || ![404, 409, 422].includes(error.status)) throw error;
+          setCatalogRevision(n => n + 1);
+          await afterChange(signal, 'games');
+          signal.throwIfAborted();
+          const problem = error.status === 404 ? 'Карточка больше недоступна.' : error.status === 409
+            ? 'Данные каталога изменились или игра уже добавлена.' : 'Проверьте условия игры или создайте её вручную.';
+          setFailure('«' + selections[index].event.conditions.title + '». ' + problem +
+            ' Проверьте обновлённый каталог. Черновики добавлены · ' + added);
+          return;
+        }
+      }
+      if (weekToShow >= 0) setWeek(weekToShow);
+      show({ kind: 'schedule' }, added ? 'Черновики добавлены · ' + added : 'Черновики выбраны');
+    });
+  }
 
   function edit(game?: Game) {
     void run(async signal => {
@@ -460,8 +517,9 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
           <h1>Управление</h1>
           {settings && <>
             <small>{shortDate(weeks[0][0])} — {shortDate(weeks.at(-1)!.at(-1)!)} · {timeZone}</small>
-            <Tasks api={api} team={team} games={games} accessError={accessError}
-              open={id => run(signal => manage(id, signal))} />
+            <Tasks api={api} team={team} games={games} accessError={accessError} onPendingChange={setResolving}
+              open={id => run(signal => manage(id, signal))} refreshGames={refresh => run(signal => afterChange(signal, refresh))} />
+            <button className="action" onClick={() => show({ kind: 'catalog' })}>Найти игры</button>
             <button className="cap-primary" onClick={() => edit()}>＋ Создать вручную</button>
             <Delivery key={settings.pin.review?.jobId + ':' + settings.pin.review?.attempt}
               pin={settings.pin} repair={repair} refresh={() => run(refreshPin)} />
@@ -494,10 +552,18 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
                 </article>)}
               </section>;
             })}
-            {drafts.length > 0 && <button className="cap-primary cap-preview" onClick={preview}>Предпросмотр · {drafts.length}</button>}
+            {hasIncompleteDraft && <p className="warning">Заполните недостающие поля выбранных черновиков.</p>}
+            {drafts.length > 0 && <button className="cap-primary cap-preview" disabled={hasIncompleteDraft}
+              onClick={preview}>Предпросмотр · {drafts.length}</button>}
           </>}
           <button className="action" onClick={() => run(load)}>Обновить расписание</button>
         </>}
+        {screen.kind === 'catalog' && settings && <Catalog key={catalogRevision}
+          api={api} team={team} settings={settings} games={games} weeks={weeks} accessError={accessError}
+          add={addCatalogDrafts} manual={() => edit()} openPublished={game => {
+            setWeek(weekOf(game));
+            show({ kind: 'schedule' });
+          }} />}
         {screen.kind === 'game' && <GameManagement api={api} detail={screen.detail} members={screen.members}
           submit={submit} edit={editManagedGame} refresh={() => run(signal => manage(screen.detail.game.gameId, signal))}
           cancel={() => { setReason(''); show({ kind: 'cancel', game: screen.detail.game }); }} />}

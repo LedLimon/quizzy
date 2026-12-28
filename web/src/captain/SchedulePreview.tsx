@@ -16,6 +16,22 @@ export function gameCount(n: number) {
   return n + (word === 'one' ? ' игру' : word === 'few' ? ' игры' : ' игр');
 }
 
+export function missingConditions({ title, startsAt, format, venue, address, instructions }: Schema['Conditions']) {
+  return [
+    !title.trim() && 'название',
+    !Number.isFinite(Date.parse(startsAt)) && 'время начала',
+    format === 'UNKNOWN' && 'формат',
+    format === 'OFFLINE' && !venue?.trim() && 'площадка',
+    format === 'OFFLINE' && !address?.trim() && 'адрес',
+    format === 'ONLINE' && !instructions?.trim() && 'инструкции для подключения',
+  ].filter(Boolean);
+}
+
+export function MissingConditions({ conditions }: { conditions: Schema['Conditions'] }) {
+  const fields = missingConditions(conditions);
+  return fields.length > 0 && <p className="warning">Заполните поля · {fields.join(', ')}</p>;
+}
+
 export function GameSummary({ game, games }: { game: Game; games: Game[] }) {
   const { conditions: c, roster, captain, timeZone } = game;
   const host = c.organizerUrl && domain(c.organizerUrl);
@@ -29,6 +45,7 @@ export function GameSummary({ game, games }: { game: Game; games: Game[] }) {
     <p>Капитан · {captain?.displayName ?? 'Не назначен'}</p>
     <p>Состав {roster.mainCount}/{roster.capacity} · минимум {game.minToBook} · резерв {game.waitlistEnabled ? roster.waitingCount : 'выключен'}</p>
     {game.note && <p>{game.note}</p>}
+    {game.status === 'DRAFT' && <MissingConditions conditions={c} />}
     {overlaps(game, games) && <strong className="warning">Пересечение по времени</strong>}
   </>;
 }
@@ -41,7 +58,7 @@ export function SchedulePreview({ preview, drafts, publish }: {
   const size = preview.pinSize;
   return <>
     <section className="cap-panel">
-      <h2>Будущий закреп</h2>
+      <h2>Будущий закреп · {preview.teamName}</h2>
       <small>{preview.compact ? 'Компактный' : 'Полный'}
         {size && ` · ${size.format === 'rich' ? 'Rich' : 'Текст'} · ${size.used} из ${size.limit}`}</small>
       {preview.warnings.map((message, i) => <p key={i} className="warning">{message}</p>)}

@@ -110,6 +110,15 @@ button.cap-task::after {
 }
 .cap-task small, .cap-tasks > small { color: var(--muted); font-size: .85rem; }
 .cap-task small.cap-urgent, .cap-urgent, .cap-warning { color: var(--wait); font-weight: 600; }
+.cap-source {
+  display: grid;
+  gap: 6px;
+  padding: 10px;
+  overflow-wrap: anywhere;
+}
+.cap-source-diff { display: grid; gap: 8px; margin: 0; }
+.cap-source-diff dt { font-weight: 650; }
+.cap-source-diff dd { margin: 0; }
 .cap-warning { padding: 12px; border: 1px solid; border-radius: 14px; }
 .cap-warning p { font-size: .91rem; font-weight: 400; margin-top: 6px; }
 .cap-stats { display: flex; padding: 12px 0; border-radius: 16px; background: var(--tint); }

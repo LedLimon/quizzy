@@ -243,7 +243,7 @@ function PlayerSchedule({ session, profile, tab, filter, opened, open, close, ac
     <div className="player-games">
       {registration.notice && <p className="registration-result" role="status">{registration.notice}</p>}
       {!opened && selectedTeam && !selectedTeam.canManageTeam && assigned.length > 0 &&
-        <Tasks key={filter} team={selectedTeam} api={session.api} games={assigned} accessError={accessError}
+        <Tasks key={filter} team={selectedTeam} api={session.api} games={assigned} accessError={accessError} refreshGames={refresh}
           open={id => {
             const target = assigned.find(g => g.gameId === id);
             if (target) { openCard(target); setManaging(gameKey(target)); }
