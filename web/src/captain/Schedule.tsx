@@ -132,6 +132,7 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
 
   async function refreshPin(signal: AbortSignal) {
     const config = await api.get('/teams/{teamId}/settings', { path }, signal);
+    signal.throwIfAborted();
     setSettings(config);
   }
 
@@ -339,9 +340,25 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
     });
   }
 
-  function repair() {
-    const send = api.command('post', '/teams/{teamId}/pin/repair', { path });
-    void run(async signal => setSettings({ ...settings!, pin: await send(signal) }));
+  function repair(body?: Schema['PinDecision']) {
+    const send = api.command('post', '/teams/{teamId}/pin/repair', { path, body });
+    void run(async signal => {
+      try {
+        const pin = await send(signal);
+        setSettings({ ...settings!, pin });
+      } catch (error) {
+        if (!(error instanceof ApiError && error.status === 409)) throw error;
+        // A decision for an old delivery must never be resubmitted for a new one.
+        try {
+          await refreshPin(signal);
+          setFailure('Статус доставки закрепа изменился. Если доставка не подтверждена, проверьте сообщение в чате ещё раз.');
+        } catch (reloadError) {
+          if (signal.aborted || accessError(reloadError)) return;
+          setFailure('Не удалось обновить статус доставки закрепа. Повторите проверку.');
+          setRetry(() => () => run(refreshPin));
+        }
+      }
+    });
   }
 
   return <dialog className="captain shell" ref={dialog} aria-label={gameId ? 'Управление игрой' : 'Управление расписанием'}
@@ -363,7 +380,8 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
           {settings && <>
             <small>{shortDate(weeks[0][0])} — {shortDate(weeks.at(-1)!.at(-1)!)} · {timeZone}</small>
             <button className="cap-primary" onClick={() => edit()}>＋ Создать вручную</button>
-            <Delivery pin={settings.pin} repair={repair} refresh={() => run(refreshPin)} />
+            <Delivery key={settings.pin.review?.jobId + ':' + settings.pin.review?.attempt}
+              pin={settings.pin} repair={repair} refresh={() => run(refreshPin)} />
             <div className="cap-weeks" aria-label="Недели закрепа">
               {weeks.map((w, index) => <button key={w[0]} aria-pressed={currentWeek === index} onClick={() => setWeek(index)}>
                 {index === 0 ? 'Эта неделя' : index === 1 ? 'Следующая' : 'С ' + shortDate(w[0])}

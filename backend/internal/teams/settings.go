@@ -11,6 +11,8 @@ import (
 	_ "time/tzdata"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/LedLimon/quizzy/backend/internal/delivery"
 )
 
 type Reminders struct {
@@ -40,13 +42,7 @@ type Settings struct {
 	Pin                Pin      `json:"pin"`
 }
 
-type Pin struct {
-	Status           string     `json:"status"`
-	CanPin           bool       `json:"canPin"`
-	LastSuccessAt    *time.Time `json:"lastSuccessAt"`
-	ScheduleRevision int64      `json:"scheduleRevision"`
-	RenderedRevision *int64     `json:"renderedRevision"`
-}
+type Pin = delivery.Pin
 
 func validText(s string) bool { return strings.TrimSpace(s) != "" && !strings.ContainsRune(s, 0) }
 
@@ -154,29 +150,11 @@ func readSettings(ctx context.Context, tx pgx.Tx, teamID string) (Settings, erro
 	if err != nil {
 		return Settings{}, err
 	}
-	p := &s.Pin
-	// A failed or pending refresh must not erase the last delivered revision.
-	err = tx.QueryRow(ctx, `
-		WITH jobs AS (
-			SELECT status, created_at, updated_at,
-				CASE WHEN payload->>'revision' ~ '^[0-9]{1,18}$'
-					THEN (payload->>'revision')::bigint END AS revision
-			FROM delivery_job WHERE team_id = $1 AND kind = 'REFRESH_PIN'
-		)
-		SELECT city, time_zone, bot_can_deliver, schedule_revision,
-			coalesce((SELECT status FROM jobs WHERE revision = schedule_revision
-				ORDER BY created_at DESC, updated_at DESC LIMIT 1), 'PENDING'),
-			(SELECT max(updated_at) FROM jobs WHERE status = 'SENT'),
-			(SELECT max(revision) FROM jobs WHERE status = 'SENT')
-		FROM team WHERE id = $1`, teamID).Scan(&s.City, &s.TimeZone, &p.CanPin, &p.ScheduleRevision,
-		&p.Status, &p.LastSuccessAt, &p.RenderedRevision)
-	switch p.Status {
-	case "SENT":
-		p.Status = "DELIVERED"
-	case "UNKNOWN", "FAILED":
-	default:
-		p.Status = "PENDING"
+	err = tx.QueryRow(ctx, "SELECT city, time_zone FROM team WHERE id = $1", teamID).Scan(&s.City, &s.TimeZone)
+	if err != nil {
+		return Settings{}, err
 	}
+	s.Pin, _, err = delivery.ReadPin(ctx, tx, teamID)
 	return s, err
 }
 

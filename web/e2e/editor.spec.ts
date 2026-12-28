@@ -374,13 +374,13 @@ test('при потере ответа публикация сверяется �
   await button(page, /Предпросмотр/).tap();
   await page.route('**/schedule/publish', route => {
     draft.status = 'PUBLISHED';
-    settings.pin.status = 'UNKNOWN';
+    Object.assign(settings.pin, { status: 'UNKNOWN', review: { jobId: crypto.randomUUID(), attempt: 1 } });
     return route.abort('timedout');
   }, { times: 1 });
   await button(page, /Опубликовать/).tap();
   await button(page, 'Повторить запрос').tap();
   await expect(dialog(page)).toContainText('Игры уже опубликованы');
-  await expect(button(page, /Проверил, закрепа нет/)).toBeVisible();
+  await expect(button(page, /Проверил, сообщения нет/)).toBeVisible();
   expect(writes.map(w => w.path)).toEqual(['/schedule/preview']);
 });
 

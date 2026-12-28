@@ -19,6 +19,10 @@ type Job struct {
 	DedupeKey string
 	Payload   json.RawMessage
 	RunAt     time.Time // zero means immediately
+
+	// Filled at claim time. A known pin must be edited in place.
+	ChatID       int64
+	PinMessageID int64
 }
 
 type Enqueuer interface {
@@ -37,8 +41,14 @@ func (Queue) Enqueue(ctx context.Context, tx pgx.Tx, job Job) error {
 		VALUES ($1, $2, $3, $4, $5, COALESCE($6, now()))
 		ON CONFLICT (dedupe_key) DO NOTHING`,
 		job.TeamID, job.GameID, job.Kind, job.DedupeKey, job.Payload, runAt)
-	if err != nil || tag.RowsAffected() == 1 {
+	if err != nil {
 		return err
+	}
+	if tag.RowsAffected() == 1 {
+		if job.Kind == "REFRESH_PIN" {
+			return supersedePins(ctx, tx, job.TeamID)
+		}
+		return nil
 	}
 
 	// A replay must never reset a completed or uncertain delivery. Reject a
@@ -66,6 +76,8 @@ type Review struct {
 	Attempt int
 }
 
+var ErrStaleReview = errors.New("unknown delivery no longer matches review")
+
 // Retry authorizes another send only after checking the chat for duplicates.
 func (r Review) Retry(ctx context.Context, tx pgx.Tx) error {
 	return r.resolve(ctx, tx, "PENDING", nil)
@@ -80,16 +92,18 @@ func (r Review) Confirm(ctx context.Context, tx pgx.Tx, messageID int64) error {
 }
 
 func (r Review) resolve(ctx context.Context, tx pgx.Tx, status string, messageID *int64) error {
-	tag, err := tx.Exec(ctx, `
-		UPDATE delivery_job SET status = $4, message_id = $5, updated_at = now(),
+	var kind string
+	err := tx.QueryRow(ctx, `
+		UPDATE delivery_job SET status = $4, message_id = $5, last_error = NULL, updated_at = now(),
+			pin_absent_at = CASE WHEN kind = 'REFRESH_PIN' AND $4 = 'PENDING' THEN now() END,
 			run_at = CASE WHEN $4 = 'PENDING' THEN now() ELSE run_at END
-		WHERE team_id = $1 AND id = $2 AND attempts = $3 AND status = 'UNKNOWN'`,
-		r.TeamID, r.JobID, r.Attempt, status, messageID)
-	if err != nil {
-		return err
+		WHERE team_id = $1 AND id = $2 AND attempts = $3 AND status = 'UNKNOWN'
+		RETURNING kind`, r.TeamID, r.JobID, r.Attempt, status, messageID).Scan(&kind)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrStaleReview
 	}
-	if tag.RowsAffected() != 1 {
-		return errors.New("unknown delivery no longer matches review")
+	if err == nil && kind == "REFRESH_PIN" {
+		return supersedePins(ctx, tx, r.TeamID)
 	}
-	return nil
+	return err
 }

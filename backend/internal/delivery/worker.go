@@ -78,7 +78,12 @@ func (w Worker) RunOnce(ctx context.Context) (bool, error) {
 	if err != nil {
 		return true, w.finish(ctx, l, failure(err, true, l.attempt))
 	}
-	if err := w.start(ctx, l, req.Edit); err != nil {
+	if l.PinMessageID > 0 && !req.Edit {
+		return true, w.finish(ctx, l, outcome{status: "FAILED", reason: "existing pin requires edit"})
+	}
+	if err := w.start(ctx, l, req.Edit); errors.Is(err, errSkipped) {
+		return true, nil
+	} else if err != nil {
 		return true, err
 	}
 	id, err := req.Send(ctx)
@@ -87,6 +92,8 @@ func (w Worker) RunOnce(ctx context.Context) (bool, error) {
 		result = failure(err, req.Edit, l.attempt)
 	} else if !req.Edit && id <= 0 {
 		result = outcome{status: "UNKNOWN", reason: "missing message ID"}
+	} else if req.Edit && l.PinMessageID > 0 {
+		result.messageID = l.PinMessageID
 	}
 	return true, w.finish(ctx, l, result)
 }

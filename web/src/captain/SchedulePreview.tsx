@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { Schema } from '../api/client';
 import { domain, priceText } from './form';
 import { when } from './time';
@@ -60,21 +61,36 @@ const pinStatus = {
   PENDING: 'Сохранено, обновляем закреп',
   DELIVERED: 'Закреп в чате',
   FAILED: 'Сохранено. Не удалось обновить закреп',
-  UNKNOWN: 'Доставка не подтверждена. Проверьте закреп в чате перед повтором.',
+  UNKNOWN: 'Доставка не подтверждена. Проверьте сообщения бота в чате, включая незакреплённые.',
 };
 
 export function Delivery({ pin, refresh, repair }: {
   pin: Schema['Pin'];
   refresh: () => void;
-  repair: () => void;
+  repair: (decision?: Schema['PinDecision']) => void;
 }) {
+  const [number, setNumber] = useState('');
+  const messageId = Number(number);
+  const valid = /^[1-9]\d*$/.test(number) && Number.isSafeInteger(messageId);
+  const review = pin.review;
   return <section className="cap-panel cap-delivery">
     <strong role="status">{pinStatus[pin.status]}</strong>
     {!pin.canPin && <p>Боту нужны права на закрепление сообщений.</p>}
     {pin.status !== 'DELIVERED' && <button className="action" onClick={refresh}>Проверить доставку</button>}
-    {pin.canPin && (pin.status === 'FAILED' || pin.status === 'UNKNOWN') &&
-      <button className="action" onClick={repair}>
-        {pin.status === 'UNKNOWN' ? 'Проверил, закрепа нет. Повторить доставку' : 'Повторить доставку'}
-      </button>}
+    {pin.canPin && pin.status === 'FAILED' &&
+      <button className="action" onClick={() => repair()}>Повторить доставку</button>}
+    {pin.canPin && pin.status === 'UNKNOWN' && review && <>
+      <label>Номер найденного сообщения
+        <input inputMode="numeric" value={number} onChange={e => setNumber(e.target.value.trim())}
+          aria-invalid={number !== '' && !valid} />
+        <small>Последнее число в ссылке на сообщение бота с расписанием.</small>
+      </label>
+      <button className="action" disabled={!valid} onClick={() => repair({ ...review, decision: 'FOUND', messageId })}>
+        Сообщение найдено. Использовать его
+      </button>
+      <button className="action" disabled={number !== ''} onClick={() => repair({ ...review, decision: 'ABSENT' })}>
+        Проверил, сообщения нет. Повторить доставку
+      </button>
+    </>}
   </section>;
 }

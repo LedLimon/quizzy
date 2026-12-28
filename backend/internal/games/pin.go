@@ -4,7 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"time"
+	"math"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -12,29 +13,85 @@ import (
 	"github.com/LedLimon/quizzy/backend/internal/identity"
 )
 
-type Pin struct {
-	Status           string     `json:"status"`
-	CanPin           bool       `json:"canPin"`
-	LastSuccessAt    *time.Time `json:"lastSuccessAt"`
-	ScheduleRevision int64      `json:"scheduleRevision"`
-	RenderedRevision *int64     `json:"renderedRevision"`
-}
+type Pin = delivery.Pin
 
 var ErrPinUnknown = errors.New("check the previous Telegram message before retrying")
 
+type pinDecision struct {
+	delivery.PinAttempt
+	Decision  string `json:"decision"`
+	MessageID int64  `json:"messageId"`
+}
+
+func parsePinDecision(body []byte) (pinDecision, error) {
+	var d pinDecision
+	fields, err := decodeObject(body, &d)
+	if err != nil {
+		return d, err
+	}
+	if !validID(d.JobID) || !present(fields["attempt"]) || d.Attempt < 0 || d.Attempt > math.MaxInt32 {
+		return d, invalidField("", "Проверь данные попытки доставки")
+	}
+	d.JobID = strings.ToLower(d.JobID)
+	switch d.Decision {
+	case "ABSENT":
+		if exactFields(fields, "jobId", "attempt", "decision") {
+			return d, nil
+		}
+	case "FOUND":
+		if exactFields(fields, "jobId", "attempt", "decision", "messageId") && d.MessageID > 0 && d.MessageID <= maxExactInteger {
+			return d, nil
+		}
+		return d, invalidField("messageId", "Укажи номер найденного сообщения")
+	}
+	return d, invalidField("decision", "Проверь результат поиска сообщения")
+}
+
 // RepairPin requests delivery of the current revision without touching games.
 func (s Service) RepairPin(ctx context.Context, teamID string, caller identity.Actor, cmd Command) (Pin, error) {
-	if len(cmd.Body) != 0 {
-		return Pin{}, invalidField("", "Передай запрос без тела")
+	var d pinDecision
+	if len(cmd.Body) == 0 {
+		cmd.Body = []byte("{}")
+	} else {
+		var err error
+		d, err = parsePinDecision(cmd.Body)
+		if err != nil {
+			return Pin{}, err
+		}
 	}
-	cmd.Body = []byte("{}")
 	return scheduleCommand(ctx, s, teamID, caller, "repairPin", cmd, func(tx pgx.Tx, a actor, _ []byte) (Pin, error) {
+		if d.Decision != "" {
+			pin, _, err := delivery.ReadPin(ctx, tx, a.teamID)
+			if err != nil {
+				return Pin{}, err
+			}
+			// Bind the decision to this team's visible REFRESH_PIN, never a
+			// notification or a different attempt of the same job.
+			if pin.Review == nil || *pin.Review != d.PinAttempt {
+				return Pin{}, ErrPinUnknown
+			}
+			review := delivery.Review{TeamID: a.teamID, JobID: d.JobID, Attempt: d.Attempt}
+			if d.Decision == "FOUND" {
+				err = review.Confirm(ctx, tx, d.MessageID)
+			} else {
+				err = review.Retry(ctx, tx)
+			}
+			if errors.Is(err, delivery.ErrStaleReview) {
+				return Pin{}, ErrPinUnknown
+			}
+			if err != nil {
+				return Pin{}, err
+			}
+			pin, active, err := delivery.ReadPin(ctx, tx, a.teamID)
+			if err != nil || active || pin.Status == "DELIVERED" || pin.Review != nil {
+				return pin, err
+			}
+		}
 		return enqueuePin(ctx, tx, a, "repair", cmd.Key)
 	})
 }
 
 func enqueuePin(ctx context.Context, tx pgx.Tx, a actor, reason, key string) (Pin, error) {
-	pin := Pin{Status: "PENDING"}
 	if reason == "publish" || reason == "edit" {
 		if _, err := tx.Exec(ctx, `
 			UPDATE team SET schedule_revision = schedule_revision + 1, updated_at = now()
@@ -42,28 +99,18 @@ func enqueuePin(ctx context.Context, tx pgx.Tx, a actor, reason, key string) (Pi
 			return Pin{}, err
 		}
 	}
-	var unknown, active bool
-	err := tx.QueryRow(ctx, `
-		SELECT t.schedule_revision, t.bot_can_deliver,
-			max(j.updated_at) FILTER (WHERE j.status = 'SENT'),
-			max((j.payload->>'revision')::bigint) FILTER (WHERE j.status = 'SENT'),
-			coalesce(bool_or(j.status = 'UNKNOWN'), false),
-			coalesce(bool_or(j.status IN ('PENDING','LEASED','SENDING')), false)
-		FROM team t LEFT JOIN delivery_job j ON j.team_id = t.id AND j.kind = 'REFRESH_PIN'
-		WHERE t.id = $1 GROUP BY t.id`, a.teamID).Scan(&pin.ScheduleRevision, &pin.CanPin,
-		&pin.LastSuccessAt, &pin.RenderedRevision, &unknown, &active)
+	pin, active, err := delivery.ReadPin(ctx, tx, a.teamID)
 	if err != nil {
 		return Pin{}, err
 	}
-	pin.LastSuccessAt = utc(pin.LastSuccessAt)
-	if unknown {
-		if reason == "repair" {
+	if reason == "repair" {
+		if pin.Review != nil {
 			return Pin{}, ErrPinUnknown
 		}
-		pin.Status = "UNKNOWN"
-	}
-	if reason == "repair" && active {
-		return pin, nil
+		if active {
+			return pin, nil
+		}
+		pin.Status = "PENDING"
 	}
 	payload, err := json.Marshal(map[string]any{"revision": pin.ScheduleRevision, "reason": reason})
 	if err != nil {

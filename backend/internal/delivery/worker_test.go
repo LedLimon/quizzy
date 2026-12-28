@@ -64,6 +64,8 @@ func TestJobWorker(t *testing.T) {
 	run("retries and permanent failures", testRetries)
 	run("unknown requires review", testReview)
 	run("interruption before and after send", testInterruption)
+	run("recheck team after prepare", testSendBoundary)
+	run("unknown pin only blocks pin creation", testPinRecovery)
 }
 
 type fixture struct {
