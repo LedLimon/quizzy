@@ -10,7 +10,7 @@ import saveFirst from '../../contracts/examples/save-first.json' with { type: 'j
 import teamsOnly from '../../contracts/examples/teams-only.json' with { type: 'json' };
 import zeroAttendance from '../../contracts/examples/zero-attendance.json' with { type: 'json' };
 import zeroScore from '../../contracts/examples/zero-score.json' with { type: 'json' };
-import { csrfToken, mockTelegram } from './telegram';
+import { csrfToken, me, mockTelegram } from './telegram';
 
 const { game, snapshot } = noResult;
 const path = `/api/v1/teams/${game.teamId}/games/${game.gameId}`;
@@ -35,15 +35,17 @@ function requestFor(saved: Schema['Result'], expectedVersion = 0): Schema['SaveR
   return { score, place, totalTeams, attendedRegistrationIds, expectedVersion };
 }
 
-async function serveResults(page: Page, replies: Reply[], initial: Schema['Result'] | null = null) {
+async function serveResults(page: Page, replies: Reply[], initial: Schema['Result'] | null = null, profile = me) {
   let latest = initial;
   let listResult = initial;
   const requests: Schema['SaveResult'][] = [];
   const detailReads: (Schema['Result'] | null)[] = [];
   const keys = new Set<string>();
-  const currentGame = (result: Schema['Result'] | null) => ({ ...game, result });
+  let canEditResult = true;
+  const currentGame = (result: Schema['Result'] | null) => ({ ...game, result, canEditResult });
 
   await mockTelegram(page);
+  await page.route('**/api/v1/me', route => route.fulfill({ json: profile }));
   await page.route('**/api/v1/me/games?view=archive', route => route.fulfill({
     json: { items: [{ game: currentGame(listResult), overlaps: [] }], nextCursor: null },
   }));
@@ -74,8 +76,87 @@ async function serveResults(page: Page, replies: Reply[], initial: Schema['Resul
   await page.goto('/');
   await page.getByRole('button', { name: 'Архив', exact: true }).tap();
   await expect(card(page)).toBeVisible();
-  return { requests, detailReads, setLatest: (result: Schema['Result']) => { latest = result; } };
+  return {
+    requests, detailReads,
+    setLatest: (result: Schema['Result']) => { latest = result; },
+    revoke: () => { canEditResult = false; listResult = latest; },
+  };
 }
+
+for (const refresh of ['poll', 'resume'] as const) {
+  test(`rechecks game permissions on ${refresh} even for an unchanged PLAYER membership`, async ({ page }) => {
+    await page.clock.install();
+    const profile = structuredClone(me);
+    Object.assign(profile.teams[0], { role: 'PLAYER', canManageTeam: false });
+    const { requests, setLatest, revoke } = await serveResults(page, [], null, profile);
+    await enter(page).tap();
+    await score(page).fill('51');
+    if (refresh === 'resume') await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    setLatest(result);
+    revoke();
+    if (refresh === 'resume') await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    else await page.clock.runFor(15000);
+    await expect(outcome(page)).toContainText('Баллы · 48,5');
+    await expect(save(page)).toHaveCount(0);
+    await expect(edit(page)).toHaveCount(0);
+    await back(page).tap();
+    await expect(card(page)).toContainText('Баллы · 48,5');
+    await expect(edit(page)).toHaveCount(0);
+    expect(requests).toHaveLength(0);
+  });
+}
+
+test('retains the draft and original version when a different team changes role', async ({ page }) => {
+  await page.clock.install();
+  const profile = structuredClone(me);
+  const updated = { ...result, version: 3, score: 60 };
+  const draft = { ...result, score: 55, attendedRegistrationIds: result.attendedRegistrationIds.slice(1) };
+  const { requests, detailReads, setLatest } = await serveResults(page, [
+    { request: requestFor(draft, result.version), error: 409, current: updated },
+  ], result, profile);
+  await edit(page).tap();
+  await score(page).fill('55');
+  await person(page, 'Дима').tap();
+  setLatest(updated);
+  Object.assign(profile.teams[1], { role: 'CAPTAIN', canManageTeam: true });
+  await page.clock.runFor(15000);
+  await expect.poll(() => detailReads.length).toBe(2);
+  await expect(score(page)).toHaveValue('55');
+  await expect(person(page, 'Дима')).not.toBeChecked();
+  await save(page).tap();
+  await expect(page.getByText('Итоги изменились', { exact: false })).toBeVisible();
+  await expect(score(page)).toHaveValue('60');
+  expect(requests).toHaveLength(1);
+});
+
+test('keeps unsaved results and blocks writes if a permissions refresh fails', async ({ page }) => {
+  await page.clock.install();
+  const { requests } = await serveResults(page, []);
+  await enter(page).tap();
+  await score(page).fill('51');
+  await page.route('**' + path, route => route.fulfill({ status: 500 }), { times: 1 });
+  await page.clock.runFor(15000);
+  await expect(page.getByRole('alert')).toContainText('Не удалось проверить право');
+  await expect(save(page)).toBeDisabled();
+  await page.getByRole('button', { name: 'Повторить' }).tap();
+  await expect(save(page)).toBeEnabled();
+  await expect(score(page)).toHaveValue('51');
+  expect(requests).toHaveLength(0);
+});
+
+test('clears the open results editor when the game team disappears', async ({ page }) => {
+  await page.clock.install();
+  const profile = structuredClone(me);
+  const { requests } = await serveResults(page, [], null, profile);
+  await enter(page).tap();
+  await score(page).fill('55');
+  profile.teams = profile.teams.filter(team => team.teamId !== game.teamId);
+  await page.clock.runFor(15000);
+  await expect(page.getByText('В архиве пока нет игр')).toBeVisible();
+  await expect(save(page)).toHaveCount(0);
+  await expect(page.getByText(game.conditions.title)).toHaveCount(0);
+  expect(requests).toHaveLength(0);
+});
 
 for (const colorScheme of ['light', 'dark'] as const) {
   test(`defaults to eight including the guest, discards a draft and saves in two taps at 320 px (${colorScheme})`, async ({ page }) => {

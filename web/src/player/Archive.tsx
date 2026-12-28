@@ -217,7 +217,7 @@ function ArchiveDetail({ api, profile, game, personal, editFromList, accessError
     return () => controller.abort();
   }, [api, profile, game, attempt, accessError, applyDetail, editing]);
 
-  if (editing) return <GameResults api={api} game={game} accessError={accessError} onLoad={value => {
+  if (editing) return <GameResults api={api} game={game} profileSignal={profile.signal} accessError={accessError} onLoad={value => {
     if (canEditGameResult(value.game)) applyDetail(value);
     else viewResults(value);
   }} onSaved={viewResults} backLabel={editing === 'list' ? 'К архиву' : 'К карточке игры'} onBack={() => {

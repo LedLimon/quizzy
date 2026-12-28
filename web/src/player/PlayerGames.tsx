@@ -85,6 +85,10 @@ export function PlayerGames(props: PlayerGamesProps) {
   const membership = JSON.stringify(profile.me.teams.map(team =>
     [team.teamId, team.memberId, team.role, team.canManageTeam]));
 
+  // Archive permissions are refreshed per game. A role change alone must
+  // not discard a results draft, but losing a membership clears its data.
+  const archiveMembership = profile.me.teams.map(t => t.teamId + '/' + t.memberId).sort().join(',');
+
   function showArchive(next: boolean) {
     if (next === archived) return;
     close();
@@ -99,7 +103,7 @@ export function PlayerGames(props: PlayerGamesProps) {
         </button>
         <button type="button" aria-pressed={archived} onClick={() => showArchive(true)}>Архив</button>
       </div>}
-      {archived && <Archive key={`archive:${membership}`} session={session} profile={profile} tab={tab} filter={filter}
+      {archived && <Archive key={archiveMembership} session={session} profile={profile} tab={tab} filter={filter}
         resetTeam={props.resetTeam} accessError={accessError}
         showSchedule={() => { showArchive(false); scheduleButton.current?.focus(); }} />}
       <PlayerSchedule key={membership} {...props} archived={archived} />

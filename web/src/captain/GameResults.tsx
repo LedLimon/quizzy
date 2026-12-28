@@ -20,9 +20,10 @@ type Field = typeof fields[number]['name'];
 type Errors = Partial<Record<Field, string>>;
 const formatScore = new Intl.NumberFormat('ru-RU', { useGrouping: false, maximumSignificantDigits: 21 });
 
-export function GameResults({ api, game, accessError, onLoad, onSaved, backLabel, onBack }: {
+export function GameResults({ api, game, profileSignal, accessError, onLoad, onSaved, backLabel, onBack }: {
   api: Client;
   game: GameTarget;
+  profileSignal: AbortSignal;
   accessError: AccessError;
   onLoad: (detail: Detail) => void;
   onSaved: (detail: Detail) => void;
@@ -30,6 +31,7 @@ export function GameResults({ api, game, accessError, onLoad, onSaved, backLabel
   onBack: () => void;
 }) {
   const [detail, setDetail] = useState<Detail>();
+  const [verified, setVerified] = useState<AbortSignal>();
   const [attempt, setAttempt] = useState(0);
   const [failed, setFailed] = useState(false);
   const [conflict, setConflict] = useState(false);
@@ -41,26 +43,36 @@ export function GameResults({ api, game, accessError, onLoad, onSaved, backLabel
 
   useEffect(() => {
     const controller = new AbortController();
-    const { signal } = controller;
+    const signal = AbortSignal.any([profileSignal, controller.signal]);
+    if (signal.aborted) return;
+    profileSignal.addEventListener('abort', () => setVerified(undefined), { signal: controller.signal });
     loadArchivedGame(api, game, signal).then(value => {
       if (signal.aborted) return;
       loaded(value);
-      setDetail(value);
+      setFailed(false);
+      setVerified(profileSignal);
+      // Refresh permissions and the underlying card, but keep the version
+      // the draft started from until a save conflict forces a reload.
+      setDetail(current => current ?? value);
     }).catch(error => {
       if (!signal.aborted && !accessError(error)) setFailed(true);
     });
     return () => controller.abort();
-  }, [api, game, attempt, accessError]);
+  }, [api, game, profileSignal, attempt, accessError]);
 
   function reload() {
     setFailed(false);
     setAttempt(value => value + 1);
   }
 
-  if (detail && canEditGameResult(detail.game)) return <ResultsForm
-    api={api} detail={detail} accessError={accessError} onSaved={onSaved} conflict={conflict}
-    onConflict={() => { setDetail(undefined); setConflict(true); reload(); }}
-    backLabel={backLabel} onBack={onBack} />;
+  if (detail && canEditGameResult(detail.game)) return <>
+    {failed && <StateMessage kind="error" title="Не удалось проверить право на изменение итогов"
+      action={{ label: 'Повторить', onClick: reload }} />}
+    <ResultsForm api={api} detail={detail} accessError={accessError} onSaved={onSaved} conflict={conflict}
+      canSave={verified === profileSignal && !profileSignal.aborted}
+      onConflict={() => { setDetail(undefined); setConflict(true); reload(); }}
+      backLabel={backLabel} onBack={onBack} />
+  </>;
 
   return <>
     <button ref={back} className="game-text-action" type="button" onClick={onBack}>{backLabel}</button>
@@ -70,11 +82,12 @@ export function GameResults({ api, game, accessError, onLoad, onSaved, backLabel
   </>;
 }
 
-function ResultsForm({ api, detail, accessError, onSaved, conflict, onConflict, backLabel, onBack }: {
+function ResultsForm({ api, detail, accessError, onSaved, canSave, conflict, onConflict, backLabel, onBack }: {
   api: Client;
   detail: Detail;
   accessError: AccessError;
   onSaved: (detail: Detail) => void;
+  canSave: boolean;
   conflict: boolean;
   onConflict: () => void;
   backLabel: string;
@@ -118,7 +131,7 @@ function ResultsForm({ api, detail, accessError, onSaved, conflict, onConflict, 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const signal = lifetime.current?.signal;
-    if (!signal || signal.aborted || inFlight.current) return;
+    if (!canSave || !signal || signal.aborted || inFlight.current) return;
 
     const next: Errors = {};
     const body: SaveResult = {
@@ -245,7 +258,7 @@ function ResultsForm({ api, detail, accessError, onSaved, conflict, onConflict, 
       </fieldset>
       <div className="results-submit">
         {problem && <p className="results-error" role="alert">{problem}</p>}
-        <button className="action" disabled={saving} type="submit">{saving ? 'Сохраняем…' : 'Сохранить итоги'}</button>
+        <button className="action" disabled={saving || !canSave} type="submit">{saving ? 'Сохраняем…' : 'Сохранить итоги'}</button>
       </div>
     </form>
   </>;
