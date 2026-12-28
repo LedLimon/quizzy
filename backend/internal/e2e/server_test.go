@@ -50,6 +50,38 @@ func TestMiniApp(t *testing.T) {
 	for input.Scan() {
 		command, arg, _ := strings.Cut(input.Text(), " ")
 		switch command {
+		case "deadline":
+			// Move the existing deadline and its scheduled check together.
+			// The production worker must still create and deliver the warning.
+			tag, err := db.Exec(t.Context(), `WITH due AS (
+				UPDATE game SET booking_deadline_at=now()-interval '1 second'
+				WHERE id=$1 AND status='PUBLISHED' AND booking_deadline_at>now()
+				RETURNING id, timing_version, booking_deadline_at)
+				UPDATE delivery_job j SET run_at=d.booking_deadline_at FROM due d
+				WHERE j.game_id=d.id AND j.kind='BOOKING_CHECK' AND j.status='PENDING'
+				  AND j.payload->>'ruleId'='deadline' AND j.payload->>'timingVersion'=d.timing_version::text`, arg)
+			check(t, err)
+			if tag.RowsAffected() != 1 {
+				t.Fatal("expected one scheduled deadline check")
+			}
+			waitFor(t, db, "deadline warning", `SELECT EXISTS (SELECT FROM delivery_job
+				WHERE game_id=$1 AND kind='BOOKING_DEADLINE' AND status='SENT')`, arg)
+			fmt.Println("e2e deadline")
+		case "slots":
+			waitFor(t, db, "reminder slots after rescheduling or cancellation", `
+				SELECT EXISTS (SELECT FROM delivery_job WHERE game_id=g.id AND kind='REMINDER'
+					AND status='SUPERSEDED')
+				AND NOT EXISTS (SELECT FROM delivery_job WHERE game_id=g.id AND kind='REMINDER'
+					AND payload->>'ruleId' NOT LIKE 'manual:%'
+					AND status<>'SUPERSEDED' AND (g.status='CANCELLED' OR payload->>'timingVersion'<>g.timing_version::text))
+				AND (g.status='CANCELLED' OR EXISTS (SELECT FROM delivery_job WHERE game_id=g.id
+					AND kind='REMINDER' AND status='PENDING' AND run_at=g.starts_at-interval '2 hours'))
+				FROM game g WHERE id=$1`, arg)
+			fmt.Println("e2e slots")
+		case "recovered":
+			waitFor(t, db, "administrator recovery audit", `SELECT count(*)=1 FROM audit_log
+				WHERE team_id=$1 AND action='ADMIN_RECOVERED'`, arg)
+			fmt.Println("e2e recovered")
 		case "finish":
 			// Only advance the start time. The running lifecycle worker
 			// freezes registrations and archives the game as in production.

@@ -2,6 +2,10 @@ import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import type { Schema } from '../src/api/client';
 import { csrfToken, me, mockTelegram } from './telegram';
+import { test as live, dima, north, bridges, petya, yulia } from './backend';
+import { login, membership, openApp, week } from './week';
+import { callbackUpdate } from '../../tools/telegram-probe/scenario.mjs';
+import { localTime } from '../src/captain/time';
 import example from '../../contracts/examples/game.json' with { type: 'json' };
 import tasks from '../../contracts/examples/tasks.json' with { type: 'json' };
 import published from '../../contracts/examples/published.json' with { type: 'json' };
@@ -495,4 +499,243 @@ test('задачи другой команды и завершённые зад�
   await button(page, /Пора бронировать/).tap();
   await expect(page.getByText(/Нет доступа/)).toBeVisible();
   expect(writes).toEqual([]);
+});
+
+const tap = (page: Page, name: string) => page.getByRole('button', { name, exact: true }).tap();
+const gameRow = (page: Page, title: string) => dialog(page).getByRole('article').filter({ hasText: title });
+
+live.describe('Игровая неделя · API и PostgreSQL', () => {
+  live.use({ ignoreHTTPSErrors: true });
+  live.setTimeout(90_000);
+
+  live('Порог, частичная бронь, отказ, повтор и недобор', async ({ backend, page, context, browser }) => {
+    const { a, b, a1, a2 } = await week(backend);
+    const detail = () => a.api<Schema['GameDetail']>(a1);
+    const members = await a.api<Schema['Members']>(a.path + '/members');
+    const players = north.players.map(user => members.items.find(m => m.displayName === user.first_name)!);
+    const { gameId } = (await detail()).game;
+    const add = (i: number) => a.api(a1 + '/registrations', 'POST', { memberId: players[i].memberId });
+    const tasks = async () => (await a.api<Schema['Tasks']>(a.path + '/tasks')).items
+      .filter(t => t.gameId === gameId && t.status === 'OPEN');
+    for (let i = 0; i < 3; i++) await add(i);
+    expect(await tasks()).toEqual([]);
+    await add(3);
+    const threshold = await tasks();
+    expect(threshold).toEqual([expect.objectContaining({ kind: 'BOOK_NOW' })]);
+    await add(4);
+    expect((await tasks()).map(t => t.taskId)).toEqual([threshold[0].taskId]);
+
+    await openApp(page, backend.url, dima, a.key);
+    await tap(page, 'Все игры');
+    await tap(page, 'Управление');
+    await button(page, /60 секунд.*Пора бронировать/).tap();
+    await context.route('https://example.org/**', route => route.fulfill({ body: 'Организатор' }));
+    const popup = page.waitForEvent('popup');
+    await dialog(page).getByRole('link', { name: /Открыть регистрацию/ }).tap();
+    await (await popup).close();
+    expect((await a.api<Schema['GameDetail']>(a2)).game.bookingStatus).toBe('NOT_REQUESTED');
+    await button(page, '‹ Расписание').tap();
+    await button(page, /Свояк.*5 из 8.*Пора бронировать/).tap();
+    await button(page, 'Заявка отправлена').tap();
+    await expect(dialog(page)).toContainText('Ждём ответ');
+    const seats = dialog(page).getByLabel('Подтверждено мест');
+    await seats.fill('6');
+    await button(page, 'Бронь подтверждена').tap();
+    await expect(dialog(page)).toContainText('5 из 6');
+    await add(5);
+    await add(6);
+    const full = await detail();
+    expect(full.game.roster).toEqual({ mainCount: 6, capacity: 6, waitingCount: 1 });
+    expect(full.lineup!.waitlist[0].memberId).toBe(players[6].memberId);
+    await button(page, 'Обновить игру').tap();
+    await expect(dialog(page)).toContainText('6 из 6');
+    await button(page, 'Получен отказ').tap();
+    await button(page, 'Подтвердить отказ').tap();
+    await expect(dialog(page)).toContainText('В брони отказано');
+    const player = await browser.newPage();
+    await openApp(player, backend.url, north.players[0], a.key);
+    const card = player.getByRole('article').filter({ hasText: 'Свояк' });
+    await card.getByRole('button', { name: 'Выписаться' }).tap();
+    await expect(card).toHaveCount(0);
+    await player.close();
+    const frozen = await detail();
+    expect(frozen.lineup).toEqual({ ...full.lineup, main: full.lineup!.main.slice(1) });
+    expect(frozen.game.actions.canJoin).toBe(false);
+    await button(page, 'Обновить игру').tap();
+    await expect(dialog(page)).toContainText('5 из 8');
+    await button(page, 'Повторная заявка отправлена').tap();
+    await expect(dialog(page)).toContainText('Ждём ответ');
+    expect((await detail()).lineup!.main.at(-1)).toEqual(full.lineup!.waitlist[0]);
+    await add(7);
+    await button(page, 'Обновить игру').tap();
+    await expect(dialog(page)).toContainText('7 из 8');
+    await seats.fill('6');
+    await button(page, 'Бронь подтверждена').tap();
+    await expect(dialog(page)).toContainText('7 в составе, подтверждено 6 мест');
+    await seats.fill('8');
+    await button(page, 'Обновить бронь').tap();
+    await expect(dialog(page)).toContainText('7 из 8');
+    await button(page, 'Состав').tap();
+    for (const member of players.slice(1, 5)) {
+      const remove = button(page, 'Снять ' + member.displayName);
+      await remove.tap();
+      await dialog(page).getByLabel('Причина снятия').selectOption('BY_REQUEST');
+      await button(page, 'Подтвердить снятие').tap();
+      await expect(remove).toHaveCount(0);
+    }
+    await button(page, '‹ Расписание').tap();
+    await button(page, /Свояк.*Проверь число мест/).tap();
+    await expect(dialog(page)).toContainText('До минимума не хватает 1');
+    expect((await detail()).game).toMatchObject({ bookingStatus: 'CONFIRMED', confirmedSeats: 8, roster: { mainCount: 3 } });
+    await backend.idle();
+    await Promise.all([a.close(), b.close()]);
+  });
+
+  live('Шаблон, публикация, два редактора, срок и отмена одной из двух игр', async ({ backend, page, browser }) => {
+    const { a, b, a1 } = await week(backend);
+    const { bot, idle, url } = backend;
+    const secondTeam = bot.pin(bridges.id);
+    const otherGame = await a.api<Schema['GameDetail']>(a1);
+    const day = localTime(otherGame.game.conditions.startsAt, 'Europe/Moscow').slice(0, 10);
+    const title = 'Марафон';
+    const start = bot.calls.length;
+    const messages = () => bot.calls.slice(start).filter(c => c.method === 'sendMessage').map(c => c.body.text);
+
+    await openApp(page, url, dima, a.key);
+    await tap(page, 'Все игры');
+    await tap(page, 'Настройки');
+    await button(page, 'Шаблоны').tap();
+    await dialog(page).getByLabel('Организатор', { exact: true }).fill('Клуб');
+    await dialog(page).getByLabel('Серия', { exact: true }).fill('Зима');
+    await dialog(page).getByLabel('Минимум для брони').fill('4');
+    await dialog(page).getByLabel('Лимит мест').fill('4');
+    await dialog(page).getByLabel('Включить резерв').check();
+    await dialog(page).getByLabel('Срок заявки').fill('60');
+    await dialog(page).getByLabel('За два часа').check();
+    await button(page, 'Сохранить шаблон').tap();
+    await expect(dialog(page)).toContainText('Шаблон «Зима» сохранён');
+    await button(page, '‹ Все игры').tap();
+    await tap(page, 'Управление');
+    await button(page, /Создать вручную/).tap();
+    const field = (name: string) => dialog(page).getByLabel(name, { exact: true });
+    await field('Шаблон').selectOption({ label: 'Клуб · Зима' });
+    await expect(field('Лимит')).toHaveValue('4');
+    await field('Название').fill(title);
+    await field('Начало').fill(day + 'T20:00');
+    await expect(field('Срок подачи заявки')).toHaveValue(day + 'T19:00');
+    await field('Площадка').fill('Клуб');
+    await field('Адрес').fill('Невский, 10');
+    await field('Я тоже играю').check();
+    await button(page, 'Сохранить черновик').tap();
+    await button(page, 'Предпросмотр · 1').tap();
+    await expect(dialog(page)).toContainText('Свояк');
+    const [published] = await Promise.all([
+      page.waitForResponse(r => r.url().endsWith(a.path + '/schedule/publish')),
+      button(page, /Опубликовать/).tap(),
+    ]);
+    await expect(dialog(page)).toContainText('Игры сохранены');
+    const { gameIds }: Schema['Publication'] = await published.json();
+    expect(gameIds).toHaveLength(1);
+    const [id] = gameIds;
+    const path = a.path + '/games/' + id;
+    const detail = () => a.api<Schema['GameDetail']>(path);
+    expect((await detail()).game.roster).toEqual({ mainCount: 1, capacity: 4, waitingCount: 0 });
+    await idle();
+    expect(bot.pin(north.id).text).toContain(title);
+
+    const other = await browser.newPage();
+    await openApp(other, url, north.admin, a.key);
+    await tap(other, 'Все игры');
+    await tap(other, 'Управление');
+    await button(other, 'Следующая').tap();
+    for (const p of [page, other]) {
+      await gameRow(p, title).getByRole('button', { name: 'Изменить' }).tap();
+      await dialog(p).getByLabel('Начало', { exact: true }).fill(day + (p === page ? 'T20:30' : 'T21:00'));
+      await button(p, 'Проверить изменения').tap();
+    }
+    await button(page, 'Подтвердить изменения').tap();
+    await expect(dialog(page)).toContainText('Изменения сохранены');
+    const saved = await detail();
+    expect(Date.parse(saved.game.conditions.startsAt)).toBe(Date.parse(day + 'T20:30:00+03:00'));
+    const [conflict] = await Promise.all([
+      other.waitForResponse(r => r.url().endsWith(path) && r.request().method() === 'PATCH'),
+      button(other, 'Подтвердить изменения').tap(),
+    ]);
+    expect(conflict.status()).toBe(409);
+    await expect(dialog(other).getByRole('alert')).toContainText('Условия изменились');
+    await expect(gameRow(other, title)).toContainText('20:30');
+    expect(await detail()).toEqual(saved);
+    await other.close();
+    await idle();
+    expect(messages().filter(m => /Изменения в игре.*Марафон/s.test(m))).toEqual([expect.stringMatching(/20:00.*→.*20:30/)]);
+    await backend.verifySlots(id);
+
+    const julia = await login(url, yulia, a.key);
+    await julia.api(path + '/registrations/me', 'PUT');
+    await gameRow(page, title).getByRole('button', { name: 'Бронь и состав' }).tap();
+    await button(page, 'Состав').tap();
+    await button(page, 'Гость').tap();
+    await field('Имя гостя').fill('Маша');
+    await button(page, 'Записать гостя').tap();
+    await expect(dialog(page)).toContainText('3. Маша');
+    await backend.deadline(id);
+    await button(page, '‹ Расписание').tap();
+    await button(page, /Срочно.*Марафон.*Срок подачи/).tap();
+    await expect(dialog(page)).toContainText('До минимума не хватает 1');
+    expect((await detail()).game).toMatchObject({ status: 'PUBLISHED', bookingStatus: 'NOT_REQUESTED', bookingAtRisk: true });
+
+    const peter = await login(url, petya, a.key);
+    await peter.api(path + '/registrations/me', 'PUT');
+    const reserve = await login(url, north.players[2], a.key);
+    await reserve.api(path + '/registrations/me', 'PUT');
+    await button(page, 'Обновить игру').tap();
+    await expect(dialog(page)).toContainText('4 из 4');
+    await button(page, 'Напомнить об игре').tap();
+    await button(page, 'Подтвердить отправку').tap();
+    await expect(dialog(page)).toContainText('Напоминание в очереди');
+    const reminders = () => messages().filter(m => m.includes('Свободных мест:'));
+    await expect.poll(() => reminders().length).toBe(1);
+    expect(reminders()[0]).toContain('Маша');
+    expect(reminders()[0].match(/tg:\/\/user\?id=\d+/g)).toEqual([dima, yulia, petya].map(u => 'tg://user?id=' + u.id));
+    expect(reminders()[0]).not.toContain('Резерв:');
+
+    const before = await detail();
+    expect(before.lineup!.waitlist).toHaveLength(1);
+    await idle();
+    const old = bot.pin(north.id);
+    const join = old.buttons.find(b => b.callback_data === 'j:' + id.replaceAll('-', ''));
+    expect(join).toBeDefined();
+    await button(page, 'Отменить игру').tap();
+    await field('Причина отмены').fill('Закрыта площадка');
+    await button(page, 'Подтвердить отмену').tap();
+    await expect(dialog(page)).toContainText('Игра отменена');
+    await idle();
+    await backend.verifySlots(id);
+    const cancelled = await detail();
+    expect(cancelled.game).toMatchObject({ status: 'CANCELLED', cancellationReason: 'Закрыта площадка' });
+    expect(cancelled.snapshot!.lineup).toEqual(before.lineup);
+    await membership(backend, north, 70, petya, 'left');
+    await backend.webhook(callbackUpdate(71, old.message, north.players[3], join!.callback_data));
+    await idle();
+    expect(bot.calls.find(c => c.method === 'answerCallbackQuery' && c.body.callback_query_id === '71')?.body.text)
+      .toContain('Игра отменена');
+    await a.api(path + '/registrations', 'POST', { guestName: 'Опоздавший' }, 409);
+    await a.api(path, 'PATCH', { expectedVersion: cancelled.game.version, fields: { note: 'Правка' } }, 409);
+    await a.api(path + '/result', 'PUT', {
+      expectedVersion: 0, attendedRegistrationIds: [], score: null, place: null, totalTeams: null,
+    }, 409);
+    expect(await detail()).toEqual(cancelled);
+    await button(page, '‹ Все игры').tap();
+    await tap(page, 'Архив');
+    await tap(page, title);
+    await expect(page.getByRole('article')).toContainText('Закрыта площадка');
+    await expect(page.getByRole('region', { name: 'Запись на момент отмены' })).toContainText('Петя');
+    expect(messages().filter(m => m.includes('Игра отменена'))).toEqual([expect.stringMatching(/Марафон.*Закрыта площадка.*Резерв:.*Игрок 10/s)]);
+    expect(bot.pin(north.id).text).not.toContain(title);
+    expect(bot.pin(north.id).text).toContain('Свояк');
+    expect(await a.api(a1)).toEqual(otherGame);
+    expect(bot.pin(bridges.id)).toEqual(secondTeam);
+    expect(bot.calls.slice(start).filter(c => /^(send|edit|pin)/.test(c.method)).every(c => c.body.chat_id === north.id)).toBe(true);
+    await Promise.all([a.close(), b.close(), julia.close(), peter.close(), reserve.close()]);
+  });
 });
