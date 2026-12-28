@@ -93,6 +93,8 @@ type draft struct {
 	ConfirmedSeats                              *int
 	Version, RosterVersion, TimingVersion       int64
 	Captain                                     *Person
+	storedCaptainID                             *string
+	captainMemberVersion                        int64
 }
 
 // decodeObject rejects unknown fields as well as absent or null required fields.

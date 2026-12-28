@@ -65,6 +65,7 @@ type SetupPlan struct {
 	origin          int64
 	info            SetupInfo
 	checked         time.Time
+	candidate       setupCandidate
 	alreadyAdmin    bool
 	departed        map[string]int64
 	delivery        delivery.Enqueuer
@@ -97,6 +98,10 @@ func (c Connector) PrepareSetup(ctx context.Context, chatID, actorID int64) (Set
 	if err != nil {
 		return SetupPlan{}, err
 	}
+	candidate, err := readCandidate(ctx, c.Pool, chatID, actorID)
+	if err != nil {
+		return SetupPlan{}, err
+	}
 	checked := c.Now()
 	info, err := c.Telegram.CheckSetup(ctx, chatID, actorID)
 	if errors.Is(err, ErrBotRights) {
@@ -114,7 +119,8 @@ func (c Connector) PrepareSetup(ctx context.Context, chatID, actorID int64) (Set
 	if err != nil {
 		return SetupPlan{}, err
 	}
-	p := SetupPlan{chatID: chatID, actorID: actorID, origin: origin, info: info, checked: checked,
+	p := SetupPlan{chatID: chatID, actorID: actorID, origin: origin,
+		info: info, checked: checked, candidate: candidate,
 		departed: make(map[string]int64), delivery: c.Delivery, timeZone: "Europe/Moscow"}
 	if c.DefaultTimeZone != nil {
 		p.timeZone = c.DefaultTimeZone.String()
@@ -180,7 +186,7 @@ func (p SetupPlan) Apply(ctx context.Context, tx pgx.Tx) (Team, error) {
 		// Compare versions again under the team lock. In particular, a new
 		// administrator or a returning member invalidates an earlier check.
 		for id, version := range p.departed {
-			if _, err := tx.Exec(ctx, deactivate, p.chatID, id, version, p.checked); err != nil {
+			if _, err := tx.Exec(ctx, deactivate, p.chatID, id, version, p.checked, true); err != nil {
 				return Team{}, err
 			}
 		}
@@ -219,14 +225,31 @@ func (p SetupPlan) grant(ctx context.Context, tx pgx.Tx, teamID string, create b
 	if err != nil {
 		return err
 	}
+	// Match the login lock order (app_user first). Before the first login
+	// there is no member row to lock, so compare the chat revision instead.
+	if p.candidate.memberID == nil {
+		revision, err := advanceUnbound(ctx, tx, p.chatID)
+		if err != nil {
+			return err
+		}
+		if revision != p.candidate.version+1 {
+			return ErrUnavailable
+		}
+	}
 	err = tx.QueryRow(ctx, `
 		INSERT INTO team_member AS m(team_id, user_id, role, display_name, verified_at, joined_at, role_granted_at)
-		VALUES ($1,$2,'ADMIN',$3,$4,$4,$4)
+		SELECT $1,$2,'ADMIN',$3,$4,$4,$4
+		WHERE $5::uuid IS NULL OR EXISTS (SELECT FROM team_member WHERE id = $5 AND team_id = $1 AND user_id = $2)
 		ON CONFLICT (team_id, user_id) DO UPDATE SET active = true, role = 'ADMIN',
 			verified_at = greatest(m.verified_at, excluded.verified_at),
 			joined_at = CASE WHEN m.active THEN m.joined_at ELSE excluded.joined_at END,
+			revoked_version = CASE WHEN m.active THEN m.revoked_version ELSE m.version + 1 END,
 			role_granted_at = excluded.role_granted_at, version = m.version + 1, updated_at = now()
-		RETURNING id`, teamID, actor, p.info.Name, p.checked).Scan(&member)
+		WHERE m.id = $5 AND m.version = $6
+		RETURNING id`, teamID, actor, p.info.Name, p.checked, p.candidate.memberID, p.candidate.version).Scan(&member)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrUnavailable
+	}
 	if err != nil {
 		return err
 	}
@@ -245,41 +268,6 @@ func (p SetupPlan) grant(ctx context.Context, tx pgx.Tx, teamID string, create b
 
 func Depart(ctx context.Context, tx pgx.Tx, chatID, userID, date int64) error {
 	return MembershipChange(ctx, tx, chatID, userID, date, 0, false)
-}
-
-// A transition from absent to present also proves an earlier departure, even
-// if the corresponding "left" update arrives later. A chat event never grants
-// access. Keep only a login or presence check that already saw the return.
-func MembershipChange(ctx context.Context, tx pgx.Tx, chatID, userID, date, updateID int64, joined bool) error {
-	at := time.Unix(date, 0)
-	// Advance the cursor even when the new login or grant is already known.
-	// Otherwise a lower update_id in that same second could still undo it.
-	var memberID string
-	err := tx.QueryRow(ctx, `
-		UPDATE team_member m SET member_event_at = $3, member_update_id = $4
-		FROM team t, app_user u WHERE t.id = m.team_id AND (t.chat_id = $1 OR t.migrated_from_chat_id = $1)
-			AND u.id = m.user_id AND u.telegram_user_id = $2
-			AND (m.member_event_at IS NULL OR (m.member_event_at, m.member_update_id) < ($3, $4))
-		RETURNING m.id`, chatID, userID, at, updateID).Scan(&memberID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	cutoff := at
-	if !joined {
-		// Telegram timestamps have second precision. A departure wins an
-		// ambiguous tie with a local check. Order Telegram ties by update_id.
-		cutoff = at.Add(time.Second)
-	}
-	_, err = tx.Exec(ctx, `
-		UPDATE team_member SET active = active AND verified_at >= $2,
-			joined_at = CASE WHEN active AND verified_at >= $2 THEN verified_at END,
-			role = 'PLAYER', role_granted_at = NULL, version = version + 1, updated_at = now()
-		WHERE id = $1 AND (joined_at IS NULL OR joined_at < $2)
-			AND (role_granted_at IS NULL OR role_granted_at < $2)`, memberID, cutoff)
-	return err
 }
 
 func BotRights(ctx context.Context, tx pgx.Tx, chatID, date, updateID int64, allowed bool) error {

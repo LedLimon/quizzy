@@ -114,14 +114,14 @@ func (s Service) CreateDraft(ctx context.Context, teamID string, caller identity
 	err := s.withActor(ctx, teamID, caller, teams.ManageTeam, gameTx{readDefaults: true}, func(tx pgx.Tx, a actor) error {
 		var err error
 		result, err = runCommand(ctx, tx, a, "createDraft", cmd, func(body []byte) (Detail, error) {
-			return createDraft(ctx, tx, a, body)
+			return s.createDraft(ctx, tx, a, body)
 		})
 		return err
 	})
 	return result, err
 }
 
-func createDraft(ctx context.Context, tx pgx.Tx, a actor, body []byte) (Detail, error) {
+func (s Service) createDraft(ctx context.Context, tx pgx.Tx, a actor, body []byte) (Detail, error) {
 	var input struct {
 		Fields         json.RawMessage `json:"fields"`
 		JoinCreator    bool            `json:"joinCreator"`
@@ -191,7 +191,7 @@ func createDraft(ctx context.Context, tx pgx.Tx, a actor, body []byte) (Detail, 
 	if input.JoinCreator {
 		d.JoinCreatorID = &a.memberID
 	}
-	if err := d.insert(ctx, tx); err != nil {
+	if err := d.insert(ctx, tx, s.Access.Now()); err != nil {
 		return Detail{}, err
 	}
 	if err := audit(ctx, tx, a, d, "GAME_DRAFT_CREATED", map[string]any{"version": d.Version}); err != nil {
@@ -295,7 +295,6 @@ func (s Service) editGame(ctx context.Context, tx pgx.Tx, a actor, d draft, body
 		previousLimit = *d.OrganizerLimit
 	}
 	before := fieldValues(d.draftFields)
-	previousCaptain := before["captainId"]
 	updates, err := d.apply(input.Fields, false)
 	if err != nil {
 		return Detail{}, err
@@ -330,18 +329,18 @@ func (s Service) editGame(ctx context.Context, tx pgx.Tx, a actor, d draft, body
 	timingChanged := slices.ContainsFunc(changed, func(field string) bool {
 		return field == "startsAt" || field == "endsAt" || field == "bookingDeadlineAt" || field == "reminders"
 	})
-	if err := d.update(ctx, tx, timingChanged); err != nil {
+	var assignedAt *time.Time
+	if slices.Contains(changed, "captainId") {
+		assignedAt = new(s.Access.Now())
+	}
+	if err := d.update(ctx, tx, timingChanged, assignedAt); err != nil {
 		return Detail{}, err
 	}
-	if !bytes.Equal(previousCaptain, after["captainId"]) {
-		var previous *string
-		if err := json.Unmarshal(previousCaptain, &previous); err != nil {
-			return Detail{}, err
-		}
+	if assignedAt != nil {
 		if _, err := tx.Exec(ctx, `
 			UPDATE captain_task SET assignee_id = $4, updated_at = now(), version = version + 1
-			WHERE team_id = $1 AND game_id = $2 AND assignee_id IS NOT DISTINCT FROM $3 AND status = 'OPEN'`,
-			d.TeamID, d.ID, previous, d.CaptainID); err != nil {
+			WHERE team_id = $1 AND game_id = $2 AND (assignee_id IS NULL OR assignee_id = $3) AND status = 'OPEN'`,
+			d.TeamID, d.ID, d.storedCaptainID, d.CaptainID); err != nil {
 			return Detail{}, err
 		}
 	}

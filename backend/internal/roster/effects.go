@@ -127,11 +127,13 @@ func (g *game) threshold(ctx context.Context, tx pgx.Tx, before, previousMinimum
 		_, err := tx.Exec(ctx, `
 			WITH cycle AS (
 				UPDATE game SET threshold_cycle=threshold_cycle+1 WHERE team_id=$1 AND id=$2
-				RETURNING team_id, id, captain_id, threshold_cycle
+				RETURNING *
 			)
 			INSERT INTO captain_task(team_id, game_id, assignee_id, kind, reason_key, data)
-			SELECT team_id, id, captain_id, 'BOOK_NOW', 'book:' || id || ':' || threshold_cycle,
-				jsonb_build_object('mainCount', $3::int) FROM cycle`, g.TeamID, g.GameID, after)
+			SELECT g.team_id, g.id, m.id, 'BOOK_NOW', 'book:' || g.id || ':' || g.threshold_cycle,
+				jsonb_build_object('mainCount', $3::int) FROM cycle g
+			LEFT JOIN team_member m ON m.team_id = g.team_id AND m.id = g.captain_id AND current_captain(g, m)`,
+			g.TeamID, g.GameID, after)
 		return err
 	case before >= previousMinimum:
 		_, err := tx.Exec(ctx, `

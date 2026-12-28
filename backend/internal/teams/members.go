@@ -26,8 +26,9 @@ func (m Manager) Members(ctx context.Context, teamID, gameID string) ([]Member, 
 			// need that row for writing. Waiting for the game here would invert
 			// the game -> team lock order used by roster changes.
 			err := tx.QueryRow(ctx, `
-				SELECT captain_id IS NOT DISTINCT FROM $3::uuid FROM game
-				WHERE team_id = $1 AND id = $2`, actor.TeamID, gameID, actor.MemberID).Scan(&assigned)
+				SELECT coalesce(current_captain(g, m), false) FROM game g
+				JOIN team_member m ON m.team_id = g.team_id AND m.id = $3
+				WHERE g.team_id = $1 AND g.id = $2`, actor.TeamID, gameID, actor.MemberID).Scan(&assigned)
 			if err != nil {
 				return lookupError(err)
 			}

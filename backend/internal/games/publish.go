@@ -144,10 +144,7 @@ type scheduledGame struct {
 func readSchedule(ctx context.Context, tx pgx.Tx, teamID string, batch draftBatch, now, end time.Time) ([]scheduledGame, error) {
 	rows, err := tx.Query(ctx, `SELECT `+draftColumns+`, g.confirmed_seats, g.show_price,
 			g.show_address, g.join_creator_id, captain.display_name
-		FROM game g LEFT JOIN LATERAL (
-			SELECT display_name FROM team_member
-			WHERE team_id = g.team_id AND id = g.captain_id AND active FOR SHARE
-		) captain ON true
+		FROM game g `+lockedCaptain+`
 		WHERE g.team_id = $1 AND (
 			g.id = ANY($2::uuid[]) OR (g.status = 'PUBLISHED' AND g.starts_at < $3
 			AND coalesce(g.ends_at, g.starts_at + interval '3 hours') > $4))
