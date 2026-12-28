@@ -149,8 +149,17 @@ func enqueuePin(ctx context.Context, tx pgx.Tx, a actor, reason, key string) (Pi
 		if pin.Review != nil {
 			return Pin{}, ErrPinUnknown
 		}
+		// An edit already in flight may have skipped pinChatMessage. Only
+		// coalesce with a job we can still lock before a worker claims it.
+		if _, err := tx.Exec(ctx, "UPDATE team SET pin_repair_id=gen_random_uuid() WHERE id=$1", a.teamID); err != nil {
+			return Pin{}, err
+		}
 		if active {
-			return pin, nil
+			pending, err := tx.Exec(ctx, `SELECT id FROM delivery_job WHERE team_id=$1 AND kind='REFRESH_PIN'
+				AND status='PENDING' AND payload->>'revision'=$2::bigint::text FOR UPDATE`, a.teamID, pin.ScheduleRevision)
+			if err != nil || pending.RowsAffected() > 0 {
+				return pin, err
+			}
 		}
 		pin.Status = "PENDING"
 	}

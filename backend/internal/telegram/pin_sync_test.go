@@ -20,6 +20,7 @@ import (
 	"github.com/LedLimon/quizzy/backend/internal/config"
 	"github.com/LedLimon/quizzy/backend/internal/delivery"
 	"github.com/LedLimon/quizzy/backend/internal/games"
+	"github.com/LedLimon/quizzy/backend/internal/identity"
 	"github.com/LedLimon/quizzy/backend/internal/roster"
 	"github.com/LedLimon/quizzy/backend/internal/storage"
 	"github.com/LedLimon/quizzy/backend/internal/teams"
@@ -255,6 +256,16 @@ func TestPinSyncRecovery(t *testing.T) {
 	if p := pinState(t, pool); p.CanPin || p.Status != "FAILED" || p.LastSuccessAt != nil {
 		t.Fatalf("access denial: %+v", p)
 	}
+	checkRepair := func(status string) {
+		t.Helper()
+		var count int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM captain_task
+			WHERE team_id=$1 AND kind='PIN_REPAIR' AND status=$2 AND data->>'message' <> ''`,
+			testutil.North, status).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("expected one %s repair task, got %d: %v", status, count, err)
+		}
+	}
+	checkRepair("OPEN")
 	refresh()
 	step()
 	exec("UPDATE team SET bot_can_deliver=true, schedule_revision=3 WHERE public_key='north'")
@@ -263,6 +274,7 @@ func TestPinSyncRecovery(t *testing.T) {
 	if p := pinState(t, pool); !p.CanPin || p.Status != "DELIVERED" || p.RenderedRevision == nil || *p.RenderedRevision != 3 {
 		t.Fatalf("recovered: %+v", p)
 	}
+	checkRepair("DONE")
 
 	// Simulate an ambiguous edit followed by a return to the last
 	// confirmed content. The old hash must not suppress the corrective edit.
@@ -479,5 +491,156 @@ func TestPinSyncRoster(t *testing.T) {
 	runPin(t, pinWorker(pool, api), false)
 	if p := pinState(t, pool); p.Status != "DELIVERED" || p.RenderedRevision == nil || *p.RenderedRevision != 6 || sends != 1 || pins != 1 || edits != 2 {
 		t.Fatalf("final pin: %+v, sends=%d pins=%d edits=%d", p, sends, pins, edits)
+	}
+}
+
+func TestPinSyncRepairConcurrency(t *testing.T) {
+	for _, when := range []string{"before_change", "after_change", "during_edit", "repair_during_edit", "rights_restored"} {
+		t.Run(when, func(t *testing.T) {
+			ctx := t.Context()
+			db := pinDB(t)
+			testutil.TwoTeams(t, db)
+			ch := "-1000000000001"
+			access := teams.Access{Pool: db, Members: members{}, Now: time.Now}
+			sessions := identity.Sessions{Pool: db, Teams: access, Now: time.Now, BotToken: testutil.BotToken}
+			session, err := sessions.Login(ctx, testutil.SignedLaunch("{\"id\":5000000003,\"first_name\":\"Dima\"}", "", time.Now()), uuid.NewString(), "/api/v1/auth/telegram")
+			if err != nil {
+				t.Fatal(err)
+			}
+			actor, err := sessions.Authenticate(ctx, session.Token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			svc := games.Service{Pool: db, Access: access}
+			repair := func() {
+				p, err := svc.RepairPin(ctx, testutil.North, actor, games.Command{Target: "/pin/repair", Key: uuid.NewString()})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if p.Status != "PENDING" {
+					t.Fatalf("repair not accepted: %+v", p)
+				}
+			}
+			exec := func(q string) {
+				if _, err := db.Exec(ctx, q); err != nil {
+					t.Fatal(err)
+				}
+			}
+			exec("UPDATE team SET schedule_revision=1 WHERE public_key='north'")
+			change := func() {
+				err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+					if _, err := tx.Exec(ctx, "UPDATE team SET schedule_revision=2 WHERE public_key='north'"); err != nil {
+						return err
+					}
+					return (delivery.Queue{}).Enqueue(ctx, tx, delivery.Job{TeamID: testutil.North, Kind: "REFRESH_PIN", DedupeKey: "test", Payload: []byte("{\"revision\":2,\"reason\":\"edit\"}")})
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			pins := 0
+			deleted := false
+			editCount := 0
+			sendCount := 0
+			worker := pinWorker(db, func(r *http.Request) string {
+				switch r.URL.Path {
+				case "/bottest/sendMessage":
+					sendCount++
+					deleted = false
+					if sendCount == 1 {
+						return message(ch, "11")
+					}
+					return message(ch, "12")
+				case "/bottest/pinChatMessage":
+					pins++
+					return success("true")
+				case "/bottest/editMessageText":
+					editCount++
+					if editCount == 1 {
+						switch when {
+						case "during_edit":
+							change()
+						case "repair_during_edit":
+							repair()
+						}
+					}
+					if deleted {
+						return rejected(400, "Bad Request: message to edit not found")
+					}
+					return rejected(400, "Bad Request: message is not modified")
+				}
+				t.Fatal("unexpected message")
+				return ""
+			})
+			if err := worker.Refresh(ctx, ""); err != nil {
+				t.Fatal(err)
+			}
+			runPin(t, worker, true)
+			if pins != 1 {
+				t.Fatal("missing initial pin")
+			}
+			// Telegram lost the post entirely or an admin unpinned it.
+			// Even an identical render must not suppress a requested repair.
+			wantSends := 1
+			switch when {
+			case "before_change", "after_change":
+				wantSends++
+				deleted = true
+				if when == "before_change" {
+					repair()
+					change()
+				} else {
+					change()
+					repair()
+				}
+			case "rights_restored":
+				deleted = true
+				wantSends++
+				for i, allowed := range []bool{false, true, false, true} {
+					err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+						return teams.BotPermissions(ctx, tx, -1000000000001, time.Now().Unix()+int64(i+1), int64(i+1), allowed, allowed)
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if p := pinState(t, db); p.CanPin != allowed || p.Status != "FAILED" {
+						t.Fatalf("previous delivery hid a lost pin: %+v", p)
+					}
+				}
+				repair()
+			case "during_edit":
+				repair()
+			case "repair_during_edit":
+				// Force a normal edit, then request repair inside its HTTP call.
+				exec("UPDATE team SET public_key='changed', schedule_revision=2 WHERE public_key='north'")
+				if err := worker.Refresh(ctx, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i := 0; i < 5; i++ {
+				did, err := worker.RunOnce(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !did {
+					break
+				}
+			}
+			var repaired bool
+			if err := db.QueryRow(ctx, "SELECT pin_repair_id IS NULL FROM team WHERE id=$1", testutil.North).Scan(&repaired); err != nil || !repaired {
+				t.Fatalf("repair request still outstanding: %v", err)
+			}
+			if when == "rights_restored" {
+				var closed bool
+				err := db.QueryRow(ctx, `SELECT count(*)=1 AND bool_and(status='DONE') FROM captain_task
+					WHERE team_id=$1 AND kind='PIN_REPAIR'`, testutil.North).Scan(&closed)
+				if err != nil || !closed {
+					t.Fatalf("expected a single resolved repair task: %v", err)
+				}
+			}
+			if pins != 2 || sendCount != wantSends || pinState(t, db).Status != "DELIVERED" {
+				t.Fatalf("status=%s, deleted=%v, edits=%d, sends=%d, pins=%d", pinState(t, db).Status, deleted, editCount, sendCount, pins)
+			}
+		})
 	}
 }

@@ -198,8 +198,9 @@ func (p callbackPlan) apply(ctx context.Context, tx pgx.Tx, e event, received ti
 	}
 }
 
-// A newer pending edit doesn't invalidate the displayed buttons. A manual
-// recovery decision does, until a successful send or edit confirms the pin.
+// A pending edit keeps the displayed buttons valid. A recovery decision,
+// confirmed deletion or newly observed replacement invalidates the old pin
+// until a successful delivery confirms the current message.
 func currentPin(ctx context.Context, tx pgx.Tx, team string, chat, message int64) (bool, error) {
 	var valid bool
 	err := tx.QueryRow(ctx, `
@@ -213,6 +214,6 @@ func currentPin(ctx context.Context, tx pgx.Tx, team string, chat, message int64
 		SELECT EXISTS (SELECT FROM latest l WHERE l.chat_id=$2 AND l.message_id=$3
 			AND NOT EXISTS (SELECT FROM pins WHERE status IN ('UNKNOWN','SENDING'))
 			AND NOT EXISTS (SELECT FROM pins j JOIN delivery_attempt a ON a.job_id=j.id
-				WHERE a.checked_at >= l.updated_at))`, team, chat, message).Scan(&valid)
+				WHERE a.checked_at >= l.updated_at OR a.pin_observed_at >= l.updated_at))`, team, chat, message).Scan(&valid)
 	return valid, err
 }

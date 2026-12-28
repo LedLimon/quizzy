@@ -18,6 +18,7 @@ type lease struct {
 	checkChat bool
 	manualPin bool
 	hashJob   *string
+	repairID  *string
 	claimedAt time.Time
 }
 
@@ -94,10 +95,13 @@ func (w Worker) claim(ctx context.Context) (lease, error) {
 // committed a creation since the claim statement took its snapshot. A newer
 // operator check (including ABSENT) replaces all older evidence.
 func (w Worker) pinTarget(ctx context.Context, l *lease) error {
+	if err := w.Pool.QueryRow(ctx, "SELECT pin_repair_id FROM team WHERE id=$1", l.TeamID).Scan(&l.repairID); err != nil {
+		return err
+	}
 	err := w.Pool.QueryRow(ctx, `
 		SELECT chat_id IS DISTINCT FROM $2 OR coalesce(message_id <= 0, false),
 			CASE WHEN chat_id = $2 THEN coalesce(message_id, 0) ELSE 0 END,
-			manual, confirmed, pin_hash, hash_job
+			manual, confirmed AND NOT $3, pin_hash, hash_job
 		FROM (
 			SELECT a.chat_id, coalesce(j.message_id, 0) AS message_id, j.updated_at AS observed_at, false AS manual,
 				true AS confirmed, j.pin_hash, CASE WHEN j.pin_hash IS NOT NULL THEN j.id END AS hash_job
@@ -111,7 +115,7 @@ func (w Worker) pinTarget(ctx context.Context, l *lease) error {
 			SELECT a.chat_id, a.pin_message_id, a.pin_observed_at, false, false, NULL, NULL
 			FROM delivery_job j JOIN delivery_attempt a ON a.job_id=j.id
 			WHERE j.team_id=$1 AND j.kind='REFRESH_PIN' AND a.pin_observed_at IS NOT NULL
-		) history ORDER BY observed_at DESC LIMIT 1`, l.TeamID, l.ChatID).Scan(
+		) history ORDER BY observed_at DESC LIMIT 1`, l.TeamID, l.ChatID, l.repairID != nil).Scan(
 		&l.checkChat, &l.PinMessageID, &l.manualPin, &l.PinConfirmed, &l.PinHash, &l.hashJob)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -212,10 +216,18 @@ func (w Worker) finish(ctx context.Context, l lease, result outcome) error {
 			UPDATE team t SET bot_can_deliver=false, bot_checked_at=$10, updated_at=now()
 			FROM finished f WHERE f.team_id=t.id AND f.kind='REFRESH_PIN' AND $9
 			  AND t.chat_id=$11 AND (t.bot_checked_at IS NULL OR t.bot_checked_at <= $10)
+		), restored AS (
+			UPDATE team t SET pin_repair_id=NULL FROM finished f
+			WHERE f.team_id=t.id AND f.kind='REFRESH_PIN' AND $3='SENT'
+			  AND t.chat_id=$11 AND t.bot_can_deliver AND t.pin_repair_id=$12
+			RETURNING t.id
+		), resolved AS (
+			UPDATE captain_task c SET status='DONE', version=version+1, updated_at=clock_timestamp()
+			FROM restored r WHERE c.team_id=r.id AND c.kind='PIN_REPAIR' AND c.status='OPEN'
 		)
 		SELECT EXISTS(SELECT FROM finished)`,
 		l.id, l.attempt, result.status, result.reason, result.delay.Seconds(), result.messageID, result.rateLimited,
-		result.pinHash, result.reason == ErrAccessDenied.Error(), l.claimedAt, l.ChatID).Scan(&finished)
+		result.pinHash, result.reason == ErrAccessDenied.Error(), l.claimedAt, l.ChatID, l.repairID).Scan(&finished)
 	if err == nil && !finished {
 		return errLeaseLost
 	}

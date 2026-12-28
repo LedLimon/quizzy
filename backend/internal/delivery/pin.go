@@ -41,7 +41,7 @@ func ReadPin(ctx context.Context, tx pgx.Tx, teamID string) (Pin, bool, error) {
 	var review PinAttempt
 	var current int64
 	var attempted *int64
-	var active bool
+	var active, repairRequested bool
 	err := tx.QueryRow(ctx, `
 		WITH jobs AS (
 			SELECT j.id, j.attempts, j.status, j.created_at, j.updated_at, a.chat_id, j.message_id,
@@ -50,7 +50,7 @@ func ReadPin(ctx context.Context, tx pgx.Tx, teamID string) (Pin, bool, error) {
 			FROM delivery_job j LEFT JOIN delivery_attempt a ON a.job_id=j.id AND a.attempt=j.attempts
 			WHERE j.team_id = $1 AND j.kind = 'REFRESH_PIN'
 		)
-		SELECT t.schedule_revision, t.bot_can_deliver AND t.status = 'ACTIVE',
+		SELECT t.schedule_revision, t.bot_can_deliver AND t.status = 'ACTIVE', t.pin_repair_id IS NOT NULL,
 			(SELECT max(updated_at) FROM jobs WHERE status='SENT' AND chat_id=t.chat_id AND message_id > 0),
 			(SELECT max(revision) FROM jobs WHERE status='SENT' AND chat_id=t.chat_id AND message_id > 0),
 			EXISTS (SELECT FROM jobs WHERE status IN ('PENDING','LEASED','SENDING')
@@ -62,7 +62,7 @@ func ReadPin(ctx context.Context, tx pgx.Tx, teamID string) (Pin, bool, error) {
 		FROM team t LEFT JOIN (
 			SELECT id, attempts, chat_id FROM jobs WHERE status = 'UNKNOWN'
 			ORDER BY created_at, id LIMIT 1
-		) u ON true WHERE t.id = $1`, teamID).Scan(&pin.ScheduleRevision, &pin.CanPin,
+		) u ON true WHERE t.id = $1`, teamID).Scan(&pin.ScheduleRevision, &pin.CanPin, &repairRequested,
 		&pin.LastSuccessAt, &pin.RenderedRevision, &active, &pin.Status, &review.JobID, &review.Attempt,
 		&attempted, &current)
 	if pin.LastSuccessAt != nil {
@@ -75,6 +75,10 @@ func ReadPin(ctx context.Context, tx pgx.Tx, teamID string) (Pin, bool, error) {
 		pin.Status, pin.Review = "UNKNOWN", &review
 	case active:
 		pin.Status = "PENDING"
+	case repairRequested:
+		// A historical success cannot prove the post survived loss of
+		// access. Offer explicit repair once permissions are restored.
+		pin.Status = "FAILED"
 	case pin.Status == "SENT":
 		pin.Status = "DELIVERED"
 	case pin.Status != "FAILED":
