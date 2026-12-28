@@ -40,6 +40,7 @@ type Command struct {
 	TeamID string
 	GameID string
 	Key    string `json:"-"`
+	Target string `json:",omitempty"` // Include the HTTP path and raw query in the fingerprint.
 }
 
 type JoinCommand struct {
@@ -198,37 +199,41 @@ func (s Service) Leave(ctx context.Context, cmd LeaveCommand) (RosterResult, err
 	default:
 		return RosterResult{}, ErrInvalid
 	}
+	return s.run(ctx, cmd.Command, op, cmd, cmd.Reason != "", func(tx pgx.Tx, g *game) error {
+		return g.leave(ctx, tx, cmd)
+	})
+}
+
+func (g *game) leave(ctx context.Context, tx pgx.Tx, cmd LeaveCommand) error {
 	manual := cmd.Reason != ""
-	return s.run(ctx, cmd.Command, op, cmd, manual, func(tx pgx.Tx, g *game) error {
-		var status string
-		err := tx.QueryRow(ctx, `
-			SELECT status FROM registration WHERE team_id=$1 AND game_id=$2 AND id=$3
-				AND ($4 OR member_id=$5) FOR UPDATE`,
-			g.TeamID, g.GameID, cmd.RegistrationID, manual, g.memberID).Scan(&status)
-		if err != nil {
-			return lookup(err)
-		}
-		if status == "LEFT" {
+	var status string
+	err := tx.QueryRow(ctx, `
+		SELECT status FROM registration WHERE team_id=$1 AND game_id=$2 AND id=$3
+			AND ($4 OR member_id=$5) FOR UPDATE`,
+		g.TeamID, g.GameID, cmd.RegistrationID, manual, g.memberID).Scan(&status)
+	if err != nil {
+		return lookup(err)
+	}
+	if status == "LEFT" {
+		return ErrStale
+	}
+	if !manual && cmd.ExpectedStatus != "" {
+		warn := status == "MAIN" && g.BookingStatus == "CONFIRMED"
+		if status != cmd.ExpectedStatus || warn != cmd.ExpectedWarnBeforeLeave {
 			return ErrStale
 		}
-		if !manual && cmd.ExpectedStatus != "" {
-			warn := status == "MAIN" && g.BookingStatus == "CONFIRMED"
-			if status != cmd.ExpectedStatus || warn != cmd.ExpectedWarnBeforeLeave {
-				return ErrStale
-			}
-		}
-		g.Registration = &Registration{Status: "LEFT"}
-		g.action, g.reason = "REGISTRATION_LEFT", cmd.Reason
-		err = tx.QueryRow(ctx, `
-			UPDATE registration SET status='LEFT', left_at=clock_timestamp()
-			WHERE team_id=$1 AND game_id=$2 AND id=$3 RETURNING id`,
-			g.TeamID, g.GameID, cmd.RegistrationID).Scan(&g.Registration.ID)
-		if err != nil || status != "MAIN" {
-			return err
-		}
-		g.Roster.MainCount--
-		return g.promote(ctx, tx)
-	})
+	}
+	g.Registration = &Registration{Status: "LEFT"}
+	g.action, g.reason = "REGISTRATION_LEFT", cmd.Reason
+	err = tx.QueryRow(ctx, `
+		UPDATE registration SET status='LEFT', left_at=clock_timestamp()
+		WHERE team_id=$1 AND game_id=$2 AND id=$3 RETURNING id`,
+		g.TeamID, g.GameID, cmd.RegistrationID).Scan(&g.Registration.ID)
+	if err != nil || status != "MAIN" {
+		return err
+	}
+	g.Roster.MainCount--
+	return g.promote(ctx, tx)
 }
 
 func (s Service) ChangeLimits(ctx context.Context, cmd LimitsCommand) (RosterResult, error) {

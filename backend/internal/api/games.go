@@ -53,8 +53,10 @@ func RegisterGames(mux *http.ServeMux, sessions identity.Sessions, service games
 		}
 		writeJSON(w, http.StatusCreated, detail)
 	}))
+	mux.HandleFunc("GET /api/v1/games", playerGames(sessions, service, false))
+	mux.HandleFunc("GET /api/v1/me/games", playerGames(sessions, service, true))
 	mux.HandleFunc("GET "+item, WithSession(sessions, func(w http.ResponseWriter, r *http.Request, actor identity.Actor) {
-		detail, err := service.GetManagedGame(r.Context(), r.PathValue("teamId"), r.PathValue("gameId"), actor)
+		detail, err := service.GetGame(r.Context(), r.PathValue("teamId"), r.PathValue("gameId"), actor)
 		if err != nil {
 			writeGameError(w, err)
 			return
@@ -92,6 +94,7 @@ func RegisterGames(mux *http.ServeMux, sessions identity.Sessions, service games
 		}
 		writeJSON(w, http.StatusOK, detail)
 	}))
+	registerRegistrations(mux, item+"/registrations/me", sessions, roster.Service{DB: service.Pool, Access: service.Access})
 }
 
 func scheduleHandler[T any](sessions identity.Sessions, run func(context.Context, string, identity.Actor, games.Command) (T, error)) http.HandlerFunc {
@@ -154,6 +157,9 @@ func writeGameError(w http.ResponseWriter, err error) {
 		status, code, message = 409, "INVALID_STATE", "Обнови статус доставки закрепа и проверь сообщение в чате"
 	case errors.Is(err, roster.ErrCapacity):
 		status, code, message = 409, "CAPACITY_BELOW_ROSTER", "Лимит меньше текущего состава"
+	case errors.Is(err, roster.ErrMinimumAboveSeats):
+		status, code, message = 422, "VALIDATION_ERROR", "Минимум превышает число подтверждённых мест"
+		fieldErrors = append(fieldErrors, map[string]string{"field": "fields.minToBook", "message": message})
 	case errors.Is(err, roster.ErrWaitlistNotEmpty):
 		status, code, message = 409, "WAITLIST_NOT_EMPTY", "Сначала освободи резерв"
 	case errors.Is(err, games.ErrState):

@@ -546,7 +546,11 @@ func TestTeamSettingsPublishedRoster(t *testing.T) {
 	if lost.Management != nil || lost.Game.Actions.CanManage || lost.Game.Actions.CanCancel || lost.Game.Actions.CanRemind {
 		t.Fatal("returned managerial actions to the previous captain")
 	}
-	c.call(t, "GET", path, "", 404, "NOT_FOUND")
+	player := decode[games.Detail](t, c.call(t, "GET", path, "", 200, ""))
+	if player.Management != nil || player.Game.Actions.CanManage || player.Game.Actions.CanCancel ||
+		player.Game.Actions.CanRemind || player.Game.Captain == nil || player.Game.Captain.MemberID != other {
+		t.Fatal("former captain should only see the player card after transfer")
+	}
 	c.call(t, "PATCH", path, increase, 404, "NOT_FOUND")
 }
 
