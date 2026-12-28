@@ -10,6 +10,16 @@ import (
 // game. A failure rolls back the edit, promotions and booking task together.
 // The caller owns the game version, audit and single pin refresh for this edit.
 func ReconcileSettings(ctx context.Context, tx pgx.Tx, teamID, gameID string, previousMinimum int) error {
+	return reconcile(ctx, tx, teamID, gameID, previousMinimum, false)
+}
+
+// ReconcileBooking applies the new working limit under the same game lock as
+// Join and Leave. A venue response may change tasks even without promotions.
+func ReconcileBooking(ctx context.Context, tx pgx.Tx, teamID, gameID string) error {
+	return reconcile(ctx, tx, teamID, gameID, 0, true)
+}
+
+func reconcile(ctx context.Context, tx pgx.Tx, teamID, gameID string, previousMinimum int, bookingChanged bool) error {
 	g := game{}
 	err := tx.QueryRow(ctx, `
 		SELECT team_id, id, capacity, min_to_book, waitlist_enabled, booking_status, confirmed_seats
@@ -30,6 +40,9 @@ func ReconcileSettings(ctx context.Context, tx pgx.Tx, teamID, gameID string, pr
 	}
 	before := g.Roster.MainCount
 	g.Roster.Capacity = g.effectiveCapacity()
+	if !bookingChanged && g.minimum != previousMinimum && g.minimum > g.Roster.Capacity {
+		return ErrMinimumAboveSeats
+	}
 	if err := g.promote(ctx, tx); err != nil {
 		return err
 	}
@@ -42,6 +55,9 @@ func ReconcileSettings(ctx context.Context, tx pgx.Tx, teamID, gameID string, pr
 			return err
 		}
 		g.Roster.MainCount += len(g.promoted)
+	}
+	if bookingChanged {
+		return g.bookingTasks(ctx, tx, true)
 	}
 	return g.threshold(ctx, tx, before, previousMinimum)
 }
