@@ -147,7 +147,6 @@ export function Schedule({ session, expire, logout }: {
           )}
           {profile && connected && (
             <PlayerGames
-              key={JSON.stringify(teams.map(t => [t.teamId, t.role, t.canManageTeam]))}
               session={session} profile={profile} tab={tab} filter={filter} accessError={accessError}
               showAll={() => { selectTab('all'); allTab.current?.focus(); }}
               resetTeam={() => setSelected('')}

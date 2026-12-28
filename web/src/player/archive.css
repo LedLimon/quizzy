@@ -1,0 +1,110 @@
+.player-game-view {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 17px;
+  background: var(--paper);
+}
+
+.player-game-view button {
+  border-radius: 12px;
+  color: var(--muted);
+  font-size: 0.9375rem;
+  font-weight: 700;
+}
+
+.player-game-view button[aria-pressed='true'] {
+  color: var(--brand);
+  background: var(--tint);
+}
+
+.game-archive { display: grid; gap: 14px; min-width: 0; }
+
+.archive-team-filter {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding-inline: 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  color: var(--ink);
+  background: var(--paper);
+  font: inherit;
+  text-overflow: ellipsis;
+}
+
+.archive-month {
+  margin-bottom: 8px;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.archive-month::first-letter { text-transform: uppercase; }
+
+.archive-card { overflow-wrap: anywhere; }
+.archive-card-main, .archive-card-section { padding: 14px 16px; }
+
+.archive-card-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.archive-status {
+  padding: 2px 8px;
+  border-radius: 8px;
+  color: var(--good);
+  background: var(--base);
+  font-size: 0.8125rem;
+  font-weight: 700;
+}
+
+.archive-status[data-cancelled='true'], .archive-cancellation { color: var(--danger); }
+.archive-cancellation { margin-top: 8px; font-size: 0.875rem; }
+.archive-card h2 { margin: 8px 0 0; }
+.archive-card .game-title { width: 100%; }
+
+.archive-card-summary {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.archive-card-summary:empty { display: none; }
+.archive-results-link { margin: -5px 0; padding: 0 2px; }
+.archive-more { justify-self: center; }
+
+.archive-card-section {
+  display: grid;
+  gap: 6px;
+  border-top: 1px solid var(--line);
+  font-size: 0.9375rem;
+}
+
+.archive-card-section h3 { font-size: 1rem; }
+.archive-card-section h4 { margin: 3px 0 0; font-size: 0.9375rem; }
+.archive-card-section time { display: inline; font: inherit; color: inherit; }
+.archive-card-section :is(ul, ol) { margin: 0; padding-inline-start: 1.4em; }
+.archive-card-section small { color: var(--muted); }
+.archive-card-section summary { cursor: pointer; }
+.archive-outcome { background: var(--tint); }
+.archive-card .archive-result-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--ink);
+  font-weight: 650;
+}

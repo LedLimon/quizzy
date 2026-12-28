@@ -4,7 +4,7 @@ import { canJoin } from '../api/games';
 import { Icon } from './Icon';
 import bulb from './quiz-bulb.svg';
 
-const booking = {
+export const booking = {
   CONFIRMED: 'Бронь подтверждена',
   DECLINED: 'Отказ в брони',
   REQUESTED: 'Заявка отправлена',
@@ -30,7 +30,7 @@ function amountText(unit: Schema['Price']['unit'], amountKopecks: number | null)
   return rubles(amountKopecks) + (unit === 'PER_PERSON' ? ' с человека' : unit === 'PER_TEAM' ? ' за команду' : '');
 }
 
-function priceText({ unit, amountKopecks, extra }: Schema['Price']) {
+export function priceText({ unit, amountKopecks, extra }: Schema['Price']) {
   const base = unit === 'UNKNOWN' ? 'Цена уточняется' : amountText(unit, amountKopecks);
   if (!extra) return base;
   const label = extra.description ?? (extra.kind === 'DEPOSIT' ? 'Депозит' : extra.kind === 'MIN_ORDER' ? 'Минимальный заказ' : 'Доплата');
@@ -47,7 +47,7 @@ function estimateText({ estimate, roster }: Schema['Game']) {
   if (parts.length) return 'Ориентировочно на человека · ' + parts.join(', ');
 }
 
-function venueAddress({ conditions, city }: Schema['Game']) {
+export function venueAddress({ conditions, city }: Schema['Game']) {
   const address = conditions.address?.trim();
   const town = city?.trim();
   if (!address || !town) return address;
@@ -56,7 +56,7 @@ function venueAddress({ conditions, city }: Schema['Game']) {
   return includesCity ? address : town + ', ' + address;
 }
 
-function organizerLink(value: string | null) {
+export function organizerLink(value: string | null) {
   if (!value || !URL.canParse(value)) return;
   const url = new URL(value);
   if (url.protocol === 'https:' && !url.username && !url.password) return url;
@@ -82,6 +82,7 @@ export function GameCard({ game, featured, overlap, onOpen, onShowOverlap, detai
   const route = address && 'https://yandex.ru/maps/?mode=routes&rtext=~' + encodeURIComponent(address);
   const estimate = estimateText(game);
   const position = game.status === 'PUBLISHED' && game.myRegistration?.status === 'WAITLIST' ? game.myRegistration.position : null;
+  const managementNotice = game.actions.canManage && !!onOpen;
 
   return (
     <article className={featured ? 'ticket ticket-featured' : 'ticket'}>
@@ -97,9 +98,6 @@ export function GameCard({ game, featured, overlap, onOpen, onShowOverlap, detai
         {location && <p className="ticket-detail"><Icon name="map" />{location}</p>}
         <p className="ticket-detail"><Icon name="ticket" />{priceText(conditions.price)}</p>
         {estimate && <p className="ticket-detail">{estimate}</p>}
-        {game.actions.canManage && onOpen && <p className="team">Доступно управление игрой</p>}
-        {overlap && <p className="warning"><Icon name="alert" size={16} />{overlap}</p>}
-        {overlap && onShowOverlap && <button className="game-text-action" type="button" onClick={onShowOverlap}>Показать обе игры</button>}
       </div>
       <div className="ticket-foot">
         <p className="game-status" data-status={status.icon}>
@@ -107,6 +105,13 @@ export function GameCard({ game, featured, overlap, onOpen, onShowOverlap, detai
         </p>
         <p className="booking-status">{booking[game.bookingStatus]}</p>
       </div>
+      {(managementNotice || overlap) && (
+        <div className="game-card-notices">
+          {managementNotice && <p className="team">Доступно управление игрой</p>}
+          {overlap && <p className="warning"><Icon name="alert" size={16} />{overlap}</p>}
+          {overlap && onShowOverlap && <button className="game-text-action" type="button" onClick={onShowOverlap}>Показать обе игры</button>}
+        </div>
+      )}
       {details && <GameDetails details={details} route={route} />}
       {(action || manage || (!details && route && !canJoin(game) && !game.actions.canLeave)) && (
         <div className="card-actions">
