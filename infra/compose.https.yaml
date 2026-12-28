@@ -1,0 +1,68 @@
+services:
+  db:
+    ports: !reset []
+    networks: [database]
+    volumes:
+      - ${TLS_DIR:?}/db.key:/tls/db.key:ro
+      - ${TLS_DIR:?}/db.crt:/tls/db.crt:ro
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        install -m 600 -o postgres /tls/db.key /tmp/db.key
+        exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tls/db.crt -c ssl_key_file=/tmp/db.key
+
+  app:
+    image: quizzy:${REVISION:?}
+    pull_policy: never
+    networks: [database, backend]
+    volumes:
+      - ${TLS_DIR:?}/db.crt:/tls/db.crt:ro
+    environment:
+      APP_ENV: ${APP_ENV:?}
+      HTTP_ADDR: :8080
+      DATABASE_URL: ${DATABASE_URL:?}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?}
+      TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:?}
+      TELEGRAM_UPDATE_MODE: webhook
+      TELEGRAM_WEBHOOK_SECRET: ${TELEGRAM_WEBHOOK_SECRET:?}
+      MINI_APP_SHORT_NAME: ${MINI_APP_SHORT_NAME:?}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?}
+      EXTERNAL_DELIVERY_ENABLED: ${EXTERNAL_DELIVERY_ENABLED:-false}
+      TEST_CHAT_IDS: ${TEST_CHAT_IDS:-}
+      TEST_AUTH_ENABLED: "false"
+      DEFAULT_TIME_ZONE: ${DEFAULT_TIME_ZONE:-Europe/Moscow}
+      IMPORT_INTERVAL: ${IMPORT_INTERVAL:-3h}
+      IMPORT_HORIZON_DAYS: ${IMPORT_HORIZON_DAYS:-14}
+      PIN_FORMAT: ${PIN_FORMAT:-rich}
+    depends_on:
+      db:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-ec", "quizbot migrate && exec quizbot serve"]
+    healthcheck:
+      test: [CMD-SHELL, 'test "$$(wget -qO- http://127.0.0.1:8080/healthz)" = ok']
+      interval: 2s
+      timeout: 4s
+      retries: 30
+
+  proxy:
+    image: quizzy:${REVISION:?}
+    pull_policy: never
+    user: root
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    depends_on:
+      app:
+        condition: service_healthy
+    networks: [frontend, backend]
+    ports:
+      - "${HTTPS_BIND:-127.0.0.1}:${HTTPS_PORT:?}:8443"
+    volumes:
+      - ${TLS_DIR:?}/web.crt:/tls/web.crt:ro
+      - ${TLS_DIR:?}/web.key:/tls/web.key:ro
+
+networks:
+  frontend: {}
+  backend:
+    internal: ${ISOLATE_BACKEND:-true}
+  database:
+    internal: true

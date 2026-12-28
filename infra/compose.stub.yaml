@@ -1,0 +1,27 @@
+# Local smoke test only. The backend has no route to the Internet.
+services:
+  app:
+    environment:
+      SSL_CERT_FILE: /tls/stub.crt
+    volumes:
+      - ${TLS_DIR:?}/stub.crt:/tls/stub.crt:ro
+    depends_on:
+      stub:
+        condition: service_started
+
+  stub:
+    image: quizzy:${REVISION:?}
+    pull_policy: never
+    user: root
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    networks:
+      backend:
+        aliases: [api.telegram.org]
+    volumes:
+      - ./stub.conf:/etc/nginx/nginx.conf:ro
+      - ${TLS_DIR:?}/stub.crt:/tls/stub.crt:ro
+      - ${TLS_DIR:?}/stub.key:/tls/stub.key:ro
+
+networks:
+  backend:
+    internal: true
