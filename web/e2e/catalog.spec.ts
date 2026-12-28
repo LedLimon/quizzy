@@ -161,6 +161,13 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
       expect(await schedule()).toEqual(accepted);
       expect(await detail()).toEqual(moved);
     }
+    // A failed import must keep the saved games visible and manual entry available.
+    await tap('Найти игры');
+    await expect(modal).toContainText('Сайт не обновился');
+    await expect(button(page, 'Уже в расписании')).toHaveCount(5);
+    await tap(/Создать вручную/);
+    await expect(field(page, 'Название')).toBeEditable();
+    await tap('‹ Расписание');
     await catalog('missing');
     await tap('Обновить расписание');
     await expect(modal).toContainText('Карточка пропала из афиши');
