@@ -17,10 +17,24 @@ import (
 )
 
 func TestGameServiceMigrateExistingDatabase(t *testing.T) {
+	t.Run("identity delivery and sessions", func(t *testing.T) {
+		testMigrateExistingDatabase(t, false)
+	})
+	t.Run("shared audit and Telegram already applied", func(t *testing.T) {
+		testMigrateExistingDatabase(t, true)
+	})
+}
+
+func testMigrateExistingDatabase(t *testing.T, withTelegram bool) {
+	t.Helper()
 	ctx := t.Context()
 	pool := gameDB(t)
 	legacy := fstest.MapFS{}
-	for _, name := range []string{"00001_identity.sql", "00004_delivery.sql", "00006_sessions.sql"} {
+	legacyFiles := []string{"00001_identity.sql", "00004_delivery.sql", "00006_sessions.sql"}
+	if withTelegram {
+		legacyFiles = append(legacyFiles, "00007_audit_log.sql", "00008_telegram.sql")
+	}
+	for _, name := range legacyFiles {
 		data, err := fs.ReadFile(migrations.Files, name)
 		if err != nil {
 			t.Fatal(err)
@@ -48,6 +62,18 @@ func TestGameServiceMigrateExistingDatabase(t *testing.T) {
 		VALUES ('legacy'::bytea, $1, gen_random_uuid(), now() + interval '1 hour')`, testutil.Dima); err != nil {
 		t.Fatal(err)
 	}
+	if withTelegram {
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO audit_log(team_id, actor_id, action, entity_type, entity_id, changes)
+			VALUES ($1, $2, 'SETUP', 'TEAM', $1, '{}')`, testutil.North, testutil.Dima); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO telegram_inbox(update_id, kind, payload)
+			VALUES (42, 'SETUP', '{}')`); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for range 2 {
 		if err := storage.Migrate(ctx, pool); err != nil {
 			t.Fatal(err)
@@ -58,17 +84,27 @@ func TestGameServiceMigrateExistingDatabase(t *testing.T) {
 	err = pool.QueryRow(ctx, `
 		SELECT d.game_id, d.message_id, s.user_id, (
 			SELECT count(*) FROM goose_db_version
-			WHERE is_applied AND version_id IN (1, 4, 6)
+			WHERE is_applied AND version_id > 0
 			AND id < (SELECT id FROM goose_db_version WHERE version_id = 2 AND is_applied)
 		)
 		FROM delivery_job d CROSS JOIN app_session s WHERE d.dedupe_key = 'legacy'`).
 		Scan(&oldGameID, &messageID, &userID, &versionsBeforeGames)
-	if err != nil || oldGameID != legacyGameID || messageID != 42 || userID != testutil.Dima || versionsBeforeGames != 3 {
+	if err != nil || oldGameID != legacyGameID || messageID != 42 || userID != testutil.Dima ||
+		versionsBeforeGames != len(legacyFiles) {
 		t.Fatalf("migration changed existing data or history: %q, %d, %q, %d, %v",
 			oldGameID, messageID, userID, versionsBeforeGames, err)
 	}
 	if _, err := pool.Exec(ctx, "UPDATE delivery_job SET updated_at = now() WHERE dedupe_key = 'legacy'"); err != nil {
 		t.Fatalf("migration prevented updating an existing delivery row: %v", err)
+	}
+	if withTelegram {
+		var auditAction, inboxKind string
+		err := pool.QueryRow(ctx, `
+			SELECT a.action, i.kind FROM audit_log a CROSS JOIN telegram_inbox i
+			WHERE a.team_id = $1 AND i.update_id = 42`, testutil.North).Scan(&auditAction, &inboxKind)
+		if err != nil || auditAction != "SETUP" || inboxKind != "SETUP" {
+			t.Fatalf("migration changed existing audit or Telegram data: %q, %q, %v", auditAction, inboxKind, err)
+		}
 	}
 	draft := createGame(t, gameService(pool), command(draftBody))
 	const insertJob = "INSERT INTO delivery_job(team_id, game_id, kind, dedupe_key) VALUES ($1, $2, 'JOB', $3)"
