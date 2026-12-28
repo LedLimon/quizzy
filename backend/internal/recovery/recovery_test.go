@@ -429,6 +429,9 @@ func TestRecoveryRestart(t *testing.T) {
 	}
 	_, err = f.RepairPin(ctx, north, captain, command(""))
 	check(t, err)
+	if !strings.Contains(other.payload, "j:"+strings.ReplaceAll(b, "-", "")) || strings.Contains(other.payload, "j:"+strings.ReplaceAll(a, "-", "")) {
+		t.Fatal("wrong registration button in the second chat")
+	}
 	f.process(callback(3, chatB, other.id, b))
 	f.tick()
 	f.current(bridges, chatB)
@@ -740,8 +743,8 @@ func TestRecoveryReminders(t *testing.T) {
 	// Both scheduled slots fall due while the app is offline. The game
 	// starts in one hour, so only the most recent reminder is useful.
 	f.now = f.now.Add(47 * time.Hour)
-	f.drain(f.notices)
-	f.drain(f.notices)
+	f.tick()
+	f.tick()
 	f.require(`SELECT count(*) FILTER(WHERE status='SENT' AND payload->>'ruleId'='twoHoursBefore')=1
         AND count(*) FILTER(WHERE status='SUPERSEDED')=2 FROM delivery_job WHERE kind='REMINDER'`)
 	f.now = f.now.AddDate(0, 1, 0)
@@ -760,8 +763,16 @@ func TestRecoveryReminders(t *testing.T) {
 	if f.bot.sends != 1 || f.bot.edits != 1 {
 		t.Fatal("failed to fill the missing pin revision exactly once")
 	}
-	if len(f.bot.notices) != 1 || !strings.Contains(f.bot.notices[0], "Дима") || !strings.Contains(f.bot.notices[0], "Кино") {
+	if len(f.bot.notices) != 2 {
+		t.Fatalf("want one reminder and one booking check, got %d notices", len(f.bot.notices))
+	}
+	reminder, booking := f.bot.notices[0], f.bot.notices[1]
+	if strings.Contains(reminder, "Проверь бронь") {
+		reminder, booking = booking, reminder
+	}
+	if !strings.Contains(booking, "Проверь бронь") || strings.Contains(reminder, "Проверь бронь") ||
+		!strings.Contains(reminder, "Дима") || !strings.Contains(reminder, "Кино") {
 		t.Fatal("missed reminders replayed or latest slot lost")
 	}
-	t.Log("3 queued reminders: overdue manual retired, only latest due automatic slot delivered once")
+	t.Log("3 queued reminders: overdue manual retired, latest automatic slot delivered once, one separate booking check")
 }
