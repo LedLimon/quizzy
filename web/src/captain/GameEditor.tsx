@@ -101,6 +101,8 @@ export function GameEditor({ data, save, serverErrors, clearError }: Props) {
     return <section className="cap-panel" ref={el => { el?.scrollIntoView(); }}>
       <h2>{notify ? 'Предпросмотр уведомления' : 'Подтверждение изменений'}</h2>
       <p>Только для игры «{previous.title}» команды «{team.teamName}»</p>
+      {'captainId' in review && <p>Открытые задачи перейдут новому капитану.
+        {!team.canManageTeam && ' Вы потеряете доступ к управлению этой игрой.'}</p>}
       <strong>{when(previous.startsAt!, zone)} · {zone}</strong>
       {notify && <p>Для состава и резерва команды «{team.teamName}»</p>}
       {[previous, current].map((item, i) => <div key={i}>

@@ -88,3 +88,35 @@ dialog.captain {
 .cap-error, .captain [role=alert] { color: var(--danger); font-size: .9rem; }
 .captain button:disabled { opacity: .55; cursor: default; }
 .captain > .shell-content { padding-bottom: calc(24px + var(--safe-bottom)); }
+
+.cap-tasks, .cap-task, .cap-overview { display: grid; gap: 6px; min-width: 0; }
+.cap-tasks h2 { font-size: 1.05rem; }
+.cap-task {
+  position: relative;
+  padding: 12px 30px 12px 14px;
+  border-radius: 14px;
+  background: var(--tint);
+  text-align: left;
+  gap: 2px;
+}
+button.cap-task::after {
+  content: '›';
+  position: absolute;
+  top: 50%;
+  right: 12px;
+  transform: translateY(-50%);
+  font-size: 1.5rem;
+  color: var(--brand);
+}
+.cap-task small, .cap-tasks > small { color: var(--muted); font-size: .85rem; }
+.cap-task small.cap-urgent, .cap-urgent, .cap-warning { color: var(--wait); font-weight: 600; }
+.cap-warning { padding: 12px; border: 1px solid; border-radius: 14px; }
+.cap-warning p { font-size: .91rem; font-weight: 400; margin-top: 6px; }
+.cap-stats { display: flex; padding: 12px 0; border-radius: 16px; background: var(--tint); }
+.cap-stats span { flex: 1; text-align: center; font-size: .82rem; }
+.cap-stats span + span { border-left: 1px solid var(--paper); }
+.cap-stats b { display: block; font-size: 1.1rem; color: var(--brand); }
+.cap-hint { display: block; margin-top: 4px; }
+.cap-lineup { gap: 4px; }
+.cap-row { display: flex; justify-content: space-between; align-items: center; border-top: 1px solid var(--line); }
+.cap-row button { flex-shrink: 0; }

@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Schema } from '../api/client';
 import { activeRegistration, canJoin, gameKey, isNotFound, loadGame, loadGames } from '../api/games';
 import type { ScheduleItem } from '../api/games';
 import { ManagedGame } from '../captain/Schedule';
+import { Tasks } from '../captain/Tasks';
 import { GameCard } from '../shared/GameCard';
 import { StateMessage } from '../shared/StateMessage';
 import type { Session } from '../telegram/session';
@@ -189,12 +190,23 @@ export function PlayerGames({ session, profile, tab, filter, opened, open, close
   const selectedItem = items?.find(item => gameKey(item.game) === requestKey);
   const game = shownDetail?.value?.game;
   const team = profile.me.teams.find(t => t.teamId === game?.teamId);
-  const canEdit = game?.actions.canManage && game.status === 'PUBLISHED' && !!shownDetail?.value?.management;
   const now = Date.now();
+  const canEdit = game?.actions.canManage && game.status === 'PUBLISHED' && !!shownDetail?.value?.management &&
+    Date.parse(game.conditions.startsAt) > now && (team?.canManageTeam || game.captain?.memberId === team?.memberId);
+  const selectedTeam = profile.me.teams.find(t => t.teamId === filter);
+  const assigned = useMemo(() => items?.map(item => item.game).filter(g =>
+    g.teamId === filter && g.actions.canManage && g.captain?.memberId === selectedTeam?.memberId) ?? [],
+  [items, filter, selectedTeam]);
 
   return (
     <div className="player-games">
       {registration.notice && <p className="registration-result" role="status">{registration.notice}</p>}
+      {!opened && selectedTeam && !selectedTeam.canManageTeam && assigned.length > 0 &&
+        <Tasks key={filter} team={selectedTeam} api={session.api} games={assigned} accessError={accessError}
+          open={id => {
+            const target = assigned.find(g => g.gameId === id);
+            if (target) { openCard(target); setManaging(gameKey(target)); }
+          }} />}
       <TeamGames items={items} renderCard={renderCard} now={now}
         teamId={filter} resetTeam={resetTeam} hidden={tab !== 'all' || !!opened} />
       {opened ? (
