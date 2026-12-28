@@ -207,6 +207,44 @@ test('игра у границы окна остаётся на своей ка�
   await expect(dialog(page)).toContainText('23:30 · Europe/Kaliningrad');
 });
 
+for (const [start, inside] of [
+  ['2027-01-03T21:00:00Z', false],
+  ['2027-01-03T20:59:59Z', true],
+] as const) {
+  test('предпросмотр сверяет пропавшую игру с полуночью команды по серверным часам ' + start, async ({ page }) => {
+    const { existing, draft, preview } = await setup(page);
+    await page.clock.setFixedTime(new Date('2026-12-21T21:00:05Z'));
+    existing.timeZone = 'Europe/Kaliningrad';
+    existing.conditions.startsAt = start;
+    await page.route('**/schedule/preview', route => route.fulfill({ json: {
+      ...preview, games: [draft], asOf: '2026-12-21T20:59:55Z',
+    } }));
+    await open(page);
+    await selectDraft(page);
+    await button(page, /Предпросмотр/).tap();
+    if (inside) {
+      await expect(dialog(page).getByRole('alert')).toContainText('Условия изменились');
+      await expect(button(page, /Опубликовать/)).toHaveCount(0);
+    } else {
+      await expect(button(page, /Опубликовать/)).toBeEnabled();
+    }
+  });
+}
+
+test('старый предпросмотр без asOf сверяет идущую с прошлого дня игру по часам клиента', async ({ page }) => {
+  const { existing, draft, preview } = await setup(page);
+  await page.clock.setFixedTime(new Date('2026-12-21T20:59:55Z'));
+  existing.conditions.startsAt = '2026-12-21T20:30:00Z';
+  await page.route('**/schedule/preview', route => route.fulfill({ json: {
+    ...preview, asOf: undefined, games: [draft],
+  } }));
+  await open(page);
+  await selectDraft(page);
+  await page.clock.setFixedTime(new Date('2026-12-21T21:00:05Z'));
+  await button(page, /Предпросмотр/).tap();
+  await expect(dialog(page).getByRole('alert')).toContainText('Условия изменились');
+});
+
 test('граница окончания определяется временем сервера, переполнение повторно проверяется при публикации', async ({ page }) => {
   const { existing, draft, preview } = await setup(page);
   existing.conditions.startsAt = '2026-12-22T03:00:10Z';
@@ -238,6 +276,27 @@ for (const [code, message] of [
     await expect(field(page, 'Лимит')).toHaveValue('7');
   });
 }
+
+test('переполнение закрепа при правке возвращает к полям и позволяет сократить адрес', async ({ page }) => {
+  const { existing, writes } = await setup(page);
+  await open(page);
+  await button(page, 'Изменить').first().tap();
+  await field(page, 'Название').fill('Новая игра');
+  await field(page, 'Адрес').fill('Невский проспект, 10');
+  await button(page, 'Проверить изменения').tap();
+  await page.route('**/games/' + existing.gameId, route => route.fulfill({
+    status: 409, json: { ...conflict, code: 'PIN_TOO_LARGE' },
+  }), { times: 1 });
+  await button(page, 'Подтвердить изменения').tap();
+  await expect(dialog(page).getByRole('alert')).toContainText('Сократите');
+  await expect(field(page, 'Название')).toHaveValue('Новая игра');
+  await expect(field(page, 'Адрес')).toHaveValue('Невский проспект, 10');
+  await field(page, 'Адрес').fill('Невский, 10');
+  await button(page, 'Проверить изменения').tap();
+  await button(page, 'Подтвердить изменения').tap();
+  await expect(dialog(page)).toContainText('Изменения сохранены');
+  expect(writes.at(-1)?.body).toMatchObject({ fields: { title: 'Новая игра', address: 'Невский, 10' } });
+});
 
 test('конфликт двух редакторов требует нового предпросмотра с актуальной версией', async ({ page }) => {
   const { preview, draft, writes } = await setup(page);

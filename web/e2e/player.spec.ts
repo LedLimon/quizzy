@@ -207,6 +207,79 @@ for (const committed of [false, true]) {
   });
 }
 
+test('keeps the reconciled conditions in the card and list when refresh fails after retry', async ({ page }) => {
+  await page.clock.setFixedTime(monday);
+  const { north } = await serveSchedule(page);
+  await page.goto('/');
+  await nav(page, 'Все игры').tap();
+  const ticket = card(page, 'Север');
+  await ticket.getByRole('button', { name: north.conditions.title }).tap();
+  await page.route('**' + registrationPath, route => {
+    north.version++;
+    north.conditions.title = 'Новая площадка';
+    return route.abort('timedout');
+  }, { times: 1 });
+  await ticket.getByRole('button', { name: 'Записаться' }).tap();
+  await expect(ticket).toContainText('Новая площадка');
+  await page.route('**' + registrationPath, async route => {
+    await page.route('**' + northPath, r => r.fulfill({ status: 500 }));
+    await page.route('**/api/v1/games?*', r => r.fulfill({ status: 500 }));
+    return route.fulfill({ json: lastSeat });
+  });
+  await ticket.getByRole('button', { name: 'Повторить запрос' }).tap();
+  await expect(page.getByRole('alert')).toContainText('Не удалось обновить карточку');
+  await expect(ticket).toContainText('В составе');
+  await expect(ticket).toContainText('Новая площадка');
+  await page.getByRole('button', { name: 'К расписанию' }).tap();
+  await expect(page.getByRole('alert')).toContainText('Не удалось загрузить игры');
+  await expect(ticket).toContainText('В составе');
+  await expect(ticket).toContainText('Новая площадка');
+});
+
+test('keeps a card read during signup even if the following reads are stale', async ({ page }) => {
+  await page.clock.setFixedTime(monday);
+  const { north, detail } = await serveSchedule(page);
+  const stale = structuredClone(detail);
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**' + registrationPath, async route => {
+    await held;
+    await route.fulfill({ json: lastSeat });
+  });
+  await page.goto('/');
+  await nav(page, 'Все игры').tap();
+  const ticket = card(page, 'Север');
+  await ticket.getByRole('button', { name: 'Записаться' }).tap();
+  north.conditions.title = 'Новое название';
+  north.version++;
+  await ticket.getByRole('button', { name: stale.game.conditions.title }).tap();
+  await expect(ticket).toContainText('Новое название');
+  await page.route('**' + northPath, r => r.fulfill({ json: stale }));
+  await page.route('**/api/v1/games?*', r => r.fulfill({ json: { items: [stale.game], nextCursor: null } }));
+  const refreshed = page.waitForResponse('**' + northPath);
+  release();
+  await refreshed;
+  await expect(ticket).toContainText('В составе');
+  await expect(ticket).toContainText('Новое название');
+  await page.getByRole('button', { name: 'К расписанию' }).tap();
+  await expect(ticket).toContainText('В составе');
+  await expect(ticket).toContainText('Новое название');
+});
+
+test('a stale personal schedule cannot put a game back after leaving', async ({ page }) => {
+  const { other } = await serveSchedule(page, { northJoined: true, otherJoined: true });
+  await page.route('**' + registrationPath + '?*', route => {
+    other.conditions.title = 'Обновлённое расписание';
+    return route.fulfill({ json: left });
+  });
+  await page.goto('/');
+  await card(page, 'Север').getByRole('button', { name: 'Выписаться' }).tap();
+  await page.getByRole('button', { name: 'Подтвердить выход' }).tap();
+  await expect(page.getByText('Обновлённое расписание')).toBeVisible();
+  await expect(card(page, 'Север')).toHaveCount(0);
+  await expect(page.getByText('Пересечение по времени', { exact: true })).toHaveCount(0);
+});
+
 test('does not automatically remove a replacement registration after a stale leave', async ({ page }) => {
   const { north } = await serveSchedule(page, { northJoined: true });
   const sent: string[] = [];
@@ -307,6 +380,27 @@ for (const outcome of ['applied', 'unchanged', 'rejoined']) {
     expect(keys).toEqual(outcome === 'unchanged' ? [keys[0], keys[0]] : [keys[0]]);
   });
 }
+
+test('filters open seats independently of my registration and excludes games in progress', async ({ page }) => {
+  await page.clock.setFixedTime(monday);
+  const { north, items } = await serveSchedule(page, { northJoined: true });
+  north.roster = { mainCount: 4, capacity: 6, waitingCount: 0 };
+  const ongoing = structuredClone(north);
+  ongoing.gameId = '00000000-0000-4000-8000-000000000013';
+  ongoing.conditions.title = 'Игра уже идёт';
+  ongoing.conditions.startsAt = monday.toISOString();
+  ongoing.actions.canLeave = false;
+  items.push(ongoing);
+  await page.goto('/');
+  await nav(page, 'Все игры').tap();
+  const tickets = card(page, 'Север');
+  await expect(tickets).toHaveCount(2);
+  await page.getByRole('button', { name: 'Есть места', exact: true }).tap();
+  await expect(tickets).toHaveCount(1);
+  await expect(tickets).toContainText(north.conditions.title);
+  await page.getByRole('button', { name: 'Я не записан' }).tap();
+  await expect(tickets).toHaveCount(0);
+});
 
 test('allows leaving a declined game without offering signup on a failed refresh', async ({ page }) => {
   const { north } = await serveSchedule(page, { northJoined: true });

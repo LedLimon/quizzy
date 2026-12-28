@@ -18,8 +18,8 @@ type Game = Schema['Game'];
 type Feed = { filter: string; items: ScheduleItem[] };
 type Detail = { key: string; value?: Schema['GameDetail']; error?: string };
 
-function updateFeed(feed: Feed | undefined, tab: Tab, game: Game): Feed | undefined {
-  if (!feed || (feed.filter && feed.filter !== game.teamId)) return feed;
+function updateFeed(feed: Feed, tab: Tab, game: Game): Feed {
+  if (feed.filter && feed.filter !== game.teamId) return feed;
   const key = gameKey(game);
   const item = feed.items.find(item => gameKey(item.game) === key);
   if (item && item.game.rosterVersion > game.rosterVersion) return feed;
@@ -73,8 +73,8 @@ export function PlayerGames({ session, profile, tab, filter, opened, open, close
 
   function update(game: Game) {
     setFeeds(current => ({
-      mine: updateFeed(current.mine, 'mine', game),
-      all: updateFeed(current.all, 'all', game),
+      mine: current.mine && updateFeed(current.mine, 'mine', game),
+      all: current.all && updateFeed(current.all, 'all', game),
     }));
     setDetail(current => {
       const previous = current?.value;
@@ -85,6 +85,7 @@ export function PlayerGames({ session, profile, tab, filter, opened, open, close
   }
 
   const registration = useRegistration(session.api, accessError, update, refresh);
+  const { observe } = registration;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -95,15 +96,20 @@ export function PlayerGames({ session, profile, tab, filter, opened, open, close
         if (signal.aborted || revision !== latest.current) return;
         const items = games.filter(({ game }) =>
           profile.me.teams.some(team => team.teamId === game.teamId) && (!filter || game.teamId === filter));
+        let feed: Feed = { filter, items };
+        for (const { game } of items) {
+          const current = observe(game);
+          if (current !== game) feed = updateFeed(feed, tab, current);
+        }
         setFailed('');
-        setFeeds(current => ({ ...current, [tab]: { filter, items } }));
+        setFeeds(current => ({ ...current, [tab]: feed }));
       },
       error => {
         if (!signal.aborted && revision === latest.current && !accessError(error)) setFailed(viewKey);
       },
     );
     return () => controller.abort();
-  }, [session, profile, tab, filter, viewKey, revision, accessError]);
+  }, [session, profile, tab, filter, viewKey, revision, accessError, observe]);
 
   useEffect(() => {
     if (!opened) return;
@@ -114,6 +120,11 @@ export function PlayerGames({ session, profile, tab, filter, opened, open, close
       value => {
         if (signal.aborted || revision !== latest.current) return;
         if (!value.game.actions.canManage || !value.management) setManaging(undefined);
+        const game = observe(value.game);
+        if (game !== value.game) {
+          setDetail({ key: requestKey, value: { ...value, game, lineup: null, management: null } });
+          return;
+        }
         setDetail({ key: requestKey, value });
       },
       error => {
@@ -130,7 +141,7 @@ export function PlayerGames({ session, profile, tab, filter, opened, open, close
       },
     );
     return () => controller.abort();
-  }, [session, profile, opened, requestKey, revision, accessError]);
+  }, [session, profile, opened, requestKey, revision, accessError, observe]);
 
   function openCard(game: Game) {
     setDetail(undefined);

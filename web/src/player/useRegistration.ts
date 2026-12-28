@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError } from '../api/client';
 import type { Client, Schema } from '../api/client';
 import { activeRegistration, applyRegistration, canJoin, gameKey, isNotFound, loadGame, prepareRegistration } from '../api/games';
@@ -30,7 +30,19 @@ export function useRegistration(api: Client, accessError: (error: unknown) => bo
   const [actions, setActions] = useState<Record<string, ActionState>>({});
   const [notice, setNotice] = useState<string>();
   const running = useRef(new Set<string>());
+  const snapshots = useRef(new Map<string, Game>());
   const lifetime = useRef<AbortController>(null);
+
+  // Only track games with a command in this session. A retry keeps the original
+  // consent and idempotency key, but must apply its result to the latest read.
+  const observe = useCallback((game: Game) => {
+    const key = gameKey(game);
+    const previous = snapshots.current.get(key);
+    if (!previous) return game;
+    if (previous.version > game.version || previous.rosterVersion > game.rosterVersion) return previous;
+    snapshots.current.set(key, game);
+    return game;
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -49,6 +61,7 @@ export function useRegistration(api: Client, accessError: (error: unknown) => bo
     const signal = lifetime.current?.signal;
     if (!signal || signal.aborted || running.current.has(key)) return;
     running.current.add(key);
+    if (!snapshots.current.has(key)) snapshots.current.set(key, game);
     setNotice(undefined);
     setActions(current => ({ ...current, [key]: { pending: true } }));
 
@@ -69,7 +82,7 @@ export function useRegistration(api: Client, accessError: (error: unknown) => bo
     async function reconcile(signal: AbortSignal) {
       try {
         const { game: current } = await loadGame(api, game, signal);
-        if (signal.aborted) return 'unavailable';
+        if (signal.aborted || observe(current) !== current) return 'unavailable';
         update(current);
         const registration = activeRegistration(current);
         if (!!original !== !!registration) {
@@ -103,8 +116,11 @@ export function useRegistration(api: Client, accessError: (error: unknown) => bo
       }
       const result = await send(signal);
       if (signal.aborted) return;
-      update(applyRegistration(game, result));
-      setNotice(result.message);
+      const current = snapshots.current.get(key)!;
+      const updated = applyRegistration(current, result);
+      snapshots.current.set(key, updated);
+      update(updated);
+      setNotice(updated === current ? successMessage(current) : result.message);
     } catch (error) {
       if (signal.aborted || handled(error)) return;
       if (error instanceof ApiError && error.status < 500 && error.status !== 404) {
@@ -121,5 +137,5 @@ export function useRegistration(api: Client, accessError: (error: unknown) => bo
     }
   }
 
-  return { actions, notice, change };
+  return { actions, notice, change, observe };
 }

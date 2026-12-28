@@ -41,7 +41,13 @@ export function canJoin(game: Schema['Game']) {
   return game.actions.canJoin && game.bookingStatus !== 'DECLINED' && game.roster.mainCount <= game.roster.capacity;
 }
 
+export function hasFreeSeat(game: Schema['Game'], now: number) {
+  return game.status === 'PUBLISHED' && Date.parse(game.conditions.startsAt) > now
+    && game.bookingStatus !== 'DECLINED' && game.roster.mainCount < game.roster.capacity;
+}
+
 export function applyRegistration(game: Schema['Game'], result: Schema['RegistrationChange']): Schema['Game'] {
+  if (result.rosterVersion <= game.rosterVersion) return game;
   // The mutation contains neither a new price estimate nor the caller's permissions.
   // Wait for the next card or schedule response before offering another action.
   return {

@@ -181,8 +181,14 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
     } catch (error) {
       if (signal.aborted || accessError(error)) return;
       if (error instanceof ApiError && error.detail?.code === 'PIN_TOO_LARGE') {
-        show({ kind: 'schedule' });
-        setFailure('Закреп не помещается даже после сокращения. Выберите меньше игр. Текущий закреп сохранён.');
+        if (screen.kind === 'edit' && screen.data.detail) {
+          const message = 'Закреп не помещается. Сократите текст игры и проверьте изменения ещё раз.';
+          setFieldErrors({ form: message });
+          setFailure(message);
+        } else {
+          show({ kind: 'schedule' });
+          setFailure('Закреп не помещается даже после сокращения. Выберите меньше игр. Текущий закреп сохранён.');
+        }
       } else if (error instanceof ApiError && error.detail?.code === 'CAPACITY_BELOW_ROSTER') {
         setFieldErrors({ capacity: 'Увеличьте лимит или измените состав.' });
         setFailure('Лимит меньше текущего состава. Проверьте число участников.');
@@ -295,11 +301,14 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
         return;
       }
       const asOf = result.asOf ? Date.parse(result.asOf) : Date.now();
+      const period = pinPeriod(localTime(asOf, timeZone).slice(0, 10), timeZone);
+      const until = Date.parse(period.to);
       const included = games.filter(g => {
         if (g.status === 'DRAFT') return selected.includes(g.gameId);
         const { startsAt, endsAt } = g.conditions;
-        const end = endsAt ? Date.parse(endsAt) : Date.parse(startsAt) + 3 * 60 * 60 * 1000;
-        return end > asOf;
+        const start = Date.parse(startsAt);
+        const end = endsAt ? Date.parse(endsAt) : start + 3 * 60 * 60 * 1000;
+        return start < until && end > asOf;
       });
       if (included.some(g => !result.games.some(r => r.gameId === g.gameId && r.status === g.status && r.version === g.version)) ||
         result.games.some(g => g.status === 'DRAFT' && !selected.includes(g.gameId))) {

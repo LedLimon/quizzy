@@ -45,6 +45,16 @@ test('follows opaque cursors with the same team and preserves API errors', async
   await expect(client.get('/me', {})).rejects.toMatchObject({ status: 404, detail: { code: 'NOT_FOUND' } });
 });
 
+test('a late registration response cannot undo a more recent roster or booking', () => {
+  const game = structuredClone(games.items[0]) as Schema['Game'];
+  const result = structuredClone(left) as Schema['RegistrationChange'];
+  game.rosterVersion = result.rosterVersion + 1;
+  game.bookingStatus = 'DECLINED';
+  game.confirmedSeats = null;
+  game.actions.warnBeforeLeave = false;
+  expect(applyRegistration(game, result)).toEqual(game);
+});
+
 test('a departure never grants permissions while a confirmed game remains over capacity', () => {
   const game = structuredClone(games.items[0]) as Schema['Game'];
   const result = structuredClone(left) as Schema['RegistrationChange'];
