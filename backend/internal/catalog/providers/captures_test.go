@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"github.com/LedLimon/quizzy/backend/internal/catalog"
 	"github.com/LedLimon/quizzy/backend/internal/storage"
 	"github.com/LedLimon/quizzy/backend/internal/testutil"
+	"github.com/LedLimon/quizzy/backend/internal/testutil/catalogweek"
 )
 
 var captures = flag.String("captures", "", "directory with two independent reads of each listing")
@@ -43,22 +46,15 @@ func TestCapturedSchedules(t *testing.T) {
 		at := start.Add(time.Duration(i) * syncer.Interval)
 		syncer.Now = func() time.Time { return at }
 		suffix := fmt.Sprintf("-%d.html", i)
-		read := func(name string) string {
-			b, err := os.ReadFile(filepath.Join(*captures, name))
-			if err != nil {
-				t.Fatal(err)
-			}
-			return string(b)
-		}
 		club, _ := club60FixtureProvider(t, map[string]string{
-			club60Schedule: read("schedule" + suffix), club60CityPage: read("city" + suffix),
+			club60Schedule: capture(t, "schedule"+suffix), club60CityPage: capture(t, "city"+suffix),
 		})
-		pages := map[string]string{findquizSchedule: read("find" + suffix)}
+		pages := map[string]string{findquizSchedule: capture(t, "find"+suffix)}
 		for _, file := range files {
 			slug, ok := strings.CutSuffix(file.Name(), suffix)
 			path := "/event/jack-quiz-spb/" + slug
 			if ok && findquizEventPath.MatchString(path) {
-				pages[path] = read(file.Name())
+				pages[path] = capture(t, file.Name())
 			}
 		}
 		jack, _ := findquizFixtureProvider(t, pages)
@@ -81,6 +77,55 @@ func TestCapturedSchedules(t *testing.T) {
 				t.Error(err)
 			} else if status != "OK" && status != "EMPTY" || keys != cards || keys != found || versions != keys {
 				t.Errorf("%s #%d requires review", p.Code(), i)
+			}
+		}
+	}
+}
+
+func capture(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(*captures, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// TestCapturedWeek compares both original reads with the five events replayed
+// by TestPublishWeekFromCatalog and the Mini App. Only calendar dates and
+// observation timestamps are synthetic.
+func TestCapturedWeek(t *testing.T) {
+	start := club60Day(t, *day)
+	city := catalog.City{Name: club60City, TimeZone: club60Zone}
+	week, err := catalogweek.New(start).Fetch(t.Context(), city, start, start.AddDate(0, 0, 14))
+	if err != nil || len(week.Events) != 5 {
+		t.Fatalf("publication fixture: %d events, %v", len(week.Events), err)
+	}
+	for i := 1; i <= 2; i++ {
+		p, _ := club60FixtureProvider(t, map[string]string{
+			club60Schedule: capture(t, fmt.Sprintf("schedule-%d.html", i)),
+			club60CityPage: capture(t, fmt.Sprintf("city-%d.html", i)),
+		})
+		batch, err := p.Fetch(t.Context(), city, start, start.AddDate(0, 0, *horizon))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range week.Events {
+			key := want.ExternalKey
+			idx := slices.IndexFunc(batch.Events, func(e catalog.ExternalQuizEvent) bool { return e.ExternalKey == key })
+			if idx < 0 {
+				t.Errorf("read %d: missing event %s", i, key)
+				continue
+			}
+			got := batch.Events[idx]
+			y, m, d := want.StartsAt.Date()
+			h, min, s := got.StartsAt.Clock()
+			got.StartsAt = time.Date(y, m, d, h, min, s, 0, got.StartsAt.Location())
+			for j := range got.Sources {
+				got.Sources[j].ReadAt = start
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("read %d: conditions differ for event %s", i, key)
 			}
 		}
 	}

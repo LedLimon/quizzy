@@ -48,7 +48,9 @@ func TestMiniApp(t *testing.T) {
 
 	stop := startApp(t, dsn, "0")
 	defer func() { stop() }()
-	week := catalogweek.New(time.Now())
+	startedAt, err := time.Parse(time.RFC3339, os.Getenv("E2E_WEEK_NOW"))
+	check(t, err)
+	week := catalogweek.New(startedAt)
 	for input.Scan() {
 		command, arg, _ := strings.Cut(input.Text(), " ")
 		switch command {
@@ -73,15 +75,18 @@ func TestMiniApp(t *testing.T) {
 				WHERE game_id=$1 AND kind='BOOKING_DEADLINE' AND status='SENT')`, arg)
 			fmt.Println("e2e deadline")
 		case "slots":
+			game, previousStart, _ := strings.Cut(arg, " ")
 			waitFor(t, db, "reminder slots after rescheduling or cancellation", `
 				SELECT EXISTS (SELECT FROM delivery_job WHERE game_id=g.id AND kind='REMINDER'
-					AND status='SUPERSEDED')
+					AND status='SUPERSEDED' AND ($2::text='' OR (
+						payload->>'ruleId'='twoHoursBefore' AND payload->>'timingVersion'<>g.timing_version::text
+						AND run_at=nullif($2::text,'')::timestamptz-interval '2 hours')))
 				AND NOT EXISTS (SELECT FROM delivery_job WHERE game_id=g.id AND kind='REMINDER'
 					AND payload->>'ruleId' NOT LIKE 'manual:%'
 					AND status<>'SUPERSEDED' AND (g.status='CANCELLED' OR payload->>'timingVersion'<>g.timing_version::text))
 				AND (g.status='CANCELLED' OR EXISTS (SELECT FROM delivery_job WHERE game_id=g.id
-					AND kind='REMINDER' AND status='PENDING' AND run_at=g.starts_at-interval '2 hours'))
-				FROM game g WHERE id=$1`, arg)
+					AND kind='REMINDER' AND status='PENDING' AND payload->>'ruleId'='twoHoursBefore' AND run_at=g.starts_at-interval '2 hours'))
+				FROM game g WHERE id=$1`, game, previousStart)
 			fmt.Println("e2e slots")
 		case "recovered":
 			waitFor(t, db, "administrator recovery audit", `SELECT count(*)=1 FROM audit_log

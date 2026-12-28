@@ -41,6 +41,8 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
 
     await catalog('initial');
     await catalog('initial');
+    // The catalog and both captains must agree on Monday even across midnight in Moscow.
+    await page.clock.setFixedTime(backend.startedAt);
     await openApp(page, backend.url, dima, a.key);
     await page.getByRole('button', { name: 'Все игры', exact: true }).tap();
     await page.getByRole('button', { name: 'Управление', exact: true }).tap();
@@ -53,7 +55,8 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     await tap('Добавить в черновики · 5');
     await expect(modal).toContainText('Черновики добавлены · 5');
     await selected.getByRole('button', { name: 'Изменить' }).tap();
-    await field(page, 'Лимит').fill('8');
+    await expect(field(page, 'Лимит')).toHaveValue('8');
+    await field(page, 'Лимит').fill('7');
     await field(page, 'За два часа').check();
     await tap('Сохранить черновик');
     await tap(/Создать вручную/);
@@ -65,7 +68,7 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     await tap('Предпросмотр · 6');
     await expect(cards).toHaveCount(8);
     await expect(cards.filter({ hasText: 'Уже в расписании' })).toHaveCount(2);
-    await expect(selected).toContainText('Состав 1/8');
+    await expect(selected).toContainText('Состав 1/7');
     expect(bot.pin(north.id)).toEqual(original);
     const [response] = await Promise.all([
       page.waitForResponse(backend.url + '/api/v1' + a.path + '/schedule/publish'),
@@ -97,8 +100,10 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     const id = items.find(item => item.conditions.title === title)!.selectedGameId!;
     const detail = () => a.api<Schema['GameDetail']>(a.path + '/games/' + id);
     const initial = await detail();
+    expect(initial.management?.capacity).toBe(7);
 
     const second = await browser.newPage();
+    await second.clock.setFixedTime(backend.startedAt);
     await openApp(second, backend.url, bridges.captain, b.key);
     await second.getByRole('button', { name: 'Все игры', exact: true }).tap();
     await second.getByRole('button', { name: 'Управление', exact: true }).tap();
@@ -132,10 +137,11 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     await tap('Принять изменение');
     await expect(modal).toContainText('Изменение принято');
     await idle();
-    await backend.verifySlots(id);
+    await backend.verifySlots(id, initial.game.conditions.startsAt);
     const moved = await detail();
     expect(moved.lineup).toEqual(initial.lineup);
-    expect(moved.game.roster).toMatchObject({ mainCount: 1, capacity: 8 });
+    expect(moved.game.roster).toMatchObject({ mainCount: 1, capacity: 7 });
+    expect(moved.management?.capacity).toBe(7);
     expect(moved.game.conditions.venue).toBe('Большой зал');
     expect(Date.parse(moved.game.conditions.startsAt) - Date.parse(initial.game.conditions.startsAt)).toBe(3600_000);
     const notices = bot.calls.slice(start).filter(c => c.method === 'sendMessage' && c.body.text.includes('Изменения в игре'));
@@ -149,6 +155,8 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
       await catalog(scenario);
       const current = await list();
       expect(current.sources[0].status).toBe(scenario === 'empty' ? 'PARTIAL' : 'FAILED');
+      const tasks = await a.api<Schema['Tasks']>(a.path + '/tasks');
+      expect(tasks.items.filter(t => t.kind === 'SOURCE_MISSING')).toHaveLength(0);
       expect(current.items).toHaveLength(5);
       expect(await schedule()).toEqual(accepted);
       expect(await detail()).toEqual(moved);

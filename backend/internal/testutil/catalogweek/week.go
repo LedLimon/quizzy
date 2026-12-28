@@ -23,7 +23,7 @@ func New(now time.Time) *Week {
 	local := now.In(time.FixedZone("MSK", 3*3600))
 	y, m, d := local.Date()
 	next := 7 - (int(local.Weekday())+6)%7
-	return &Week{at: now, monday: time.Date(y, m, d+next, 19, 30, 0, 0, local.Location())}
+	return &Week{scenario: "initial", at: now, monday: time.Date(y, m, d+next, 19, 30, 0, 0, local.Location())}
 }
 
 func (w *Week) Code() string { return "club60" }

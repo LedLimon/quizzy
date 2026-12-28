@@ -101,7 +101,7 @@ export async function week(backend: Backend) {
   const a = await setup(backend, north, 10);
   const b = await setup(backend, bridges, 20);
   // Fix one future Moscow Monday for the entire run, inside the real 14-day window.
-  const monday = new Date(Date.now() + 3 * 3600_000);
+  const monday = new Date(backend.startedAt.getTime() + 3 * 3600_000);
   monday.setUTCDate(monday.getUTCDate() + 7 - (monday.getUTCDay() + 6) % 7);
   const date = (day: number, time = '19:30') =>
     new Date(monday.getTime() + day * 86400_000).toISOString().slice(0, 10) + 'T' + time + ':00+03:00';
