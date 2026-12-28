@@ -1,0 +1,75 @@
+package teams
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Link is a verified start_param. Only a fresh login may establish a
+// membership. A personal read must never silently reactivate a former member.
+type Link struct {
+	teamID     string
+	chatID     int64
+	telegramID int64
+	memberID   *string
+	version    int64
+	verified   time.Time
+	present    bool
+}
+
+func (a Access) CheckLink(ctx context.Context, key string, telegramID int64) (Link, error) {
+	if key == "" {
+		return Link{}, nil
+	}
+	l := Link{telegramID: telegramID}
+	err := a.Pool.QueryRow(ctx, `
+		SELECT t.id, t.chat_id, m.id, coalesce(m.version, 0)
+		FROM team t LEFT JOIN app_user u ON u.telegram_user_id = $2
+		LEFT JOIN team_member m ON m.user_id = u.id AND m.team_id = t.id
+		WHERE t.public_key = $1 AND t.status = 'ACTIVE'`, key, telegramID).Scan(&l.teamID, &l.chatID, &l.memberID, &l.version)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Link{}, nil
+	}
+	if err != nil {
+		return Link{}, ErrUnavailable
+	}
+	l.present, err = a.Members.IsMember(ctx, l.chatID, telegramID)
+	if err != nil {
+		return Link{}, ErrUnavailable
+	}
+	l.verified = a.Now()
+	return l, nil
+}
+
+// Apply rechecks the chat binding inside the login transaction. A returning
+// user starts as a player even if the inactive row still has an old role.
+func (l Link) Apply(ctx context.Context, tx pgx.Tx) (*string, error) {
+	if !l.present {
+		if l.memberID != nil {
+			if _, err := tx.Exec(ctx, deactivate, l.chatID, *l.memberID, l.version, l.verified); err != nil {
+				return nil, ErrUnavailable
+			}
+		}
+		return nil, nil
+	}
+	tag, err := tx.Exec(ctx, `
+		INSERT INTO team_member AS m (team_id, user_id, display_name, verified_at)
+		SELECT t.id, u.id, u.name, $4 FROM team t CROSS JOIN app_user u
+		WHERE t.id = $1 AND t.chat_id = $2 AND t.status = 'ACTIVE' AND u.telegram_user_id = $3
+		ON CONFLICT (team_id, user_id) DO UPDATE
+		SET active = true, verified_at = $4, updated_at = $4,
+			role = CASE WHEN m.active THEN m.role ELSE 'PLAYER' END,
+			version = CASE WHEN m.active THEN m.version ELSE m.version + 1 END
+		WHERE m.version = $5`,
+		l.teamID, l.chatID, l.telegramID, l.verified, l.version)
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, nil
+	}
+	return &l.teamID, nil
+}

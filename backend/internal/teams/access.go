@@ -1,0 +1,183 @@
+// Package teams checks application roles against current chat membership.
+package teams
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+var (
+	ErrNotFound     = errors.New("resource not found")
+	ErrRoleRequired = errors.New("role required")
+	ErrUnavailable  = errors.New("membership unavailable")
+)
+
+// A negative answer must be definitive. Missing bot rights, unexpected
+// responses and network failures are errors, never evidence of departure.
+type MemberChecker interface {
+	IsMember(ctx context.Context, chatID, telegramUserID int64) (bool, error)
+}
+
+type Access struct {
+	Pool    *pgxpool.Pool
+	Members MemberChecker
+	Now     func() time.Time
+}
+
+type Action int
+
+const (
+	Participate Action = iota + 1 // Read published games or register oneself.
+	ManageTeam
+	ChangeRoles
+	Disconnect
+	ManageGame
+	EditResult
+)
+
+type Membership struct {
+	TeamID         string `json:"teamId"`
+	TeamName       string `json:"teamName"`
+	TimeZone       string `json:"timeZone"`
+	MemberID       string `json:"memberId"`
+	DisplayName    string `json:"displayName"`
+	Role           string `json:"role"`
+	CanManageTeam  bool   `json:"canManageTeam"`
+	CanChangeRoles bool   `json:"canChangeRoles"`
+	CanDisconnect  bool   `json:"canDisconnect"`
+}
+
+func (m Membership) allows(action Action, assigned bool) bool {
+	switch action {
+	case Participate:
+		return true
+	case ManageTeam:
+		return m.Role == "CAPTAIN" || m.Role == "ADMIN"
+	case ChangeRoles, Disconnect:
+		return m.Role == "ADMIN"
+	case ManageGame:
+		return assigned || m.allows(ManageTeam, false)
+	case EditResult:
+		return assigned || m.Role == "CAPTAIN"
+	default:
+		return false
+	}
+}
+
+// A check may race a rejoin, a role change or a group migration. Apply
+// the departure only to the exact membership and chat that were checked.
+const deactivate = `
+	UPDATE team_member m SET active = false, role = 'PLAYER', version = m.version + 1,
+		verified_at = $4, updated_at = $4
+	FROM team t WHERE t.id = m.team_id AND t.chat_id = $1 AND t.status = 'ACTIVE'
+		AND m.id = $2 AND m.active AND m.version = $3`
+
+// RequireAccess takes internal team and user IDs. Never discover or create
+// memberships by probing a team ID. Re-read permissions after the network call.
+func (a Access) RequireAccess(ctx context.Context, teamID, actorID string, action Action) (Membership, error) {
+	if !validID(teamID) || !validID(actorID) {
+		return Membership{}, ErrNotFound
+	}
+	var chatID, telegramID, version int64
+	var memberID string
+	err := a.Pool.QueryRow(ctx, `
+		SELECT t.chat_id, u.telegram_user_id, m.id, m.version
+		FROM team_member m JOIN team t ON t.id = m.team_id JOIN app_user u ON u.id = m.user_id
+		WHERE t.id = $1 AND u.id = $2 AND m.active AND t.status = 'ACTIVE'`,
+		teamID, actorID).Scan(&chatID, &telegramID, &memberID, &version)
+	if err != nil {
+		return Membership{}, lookupError(err)
+	}
+	present, err := a.Members.IsMember(ctx, chatID, telegramID)
+	if err != nil {
+		return Membership{}, ErrUnavailable
+	}
+	if !present {
+		if _, err := a.Pool.Exec(ctx, deactivate, chatID, memberID, version, a.Now()); err != nil {
+			return Membership{}, ErrUnavailable
+		}
+		return Membership{}, ErrNotFound
+	}
+	var m Membership
+	err = a.Pool.QueryRow(ctx, `
+		UPDATE team_member m SET verified_at = $4, updated_at = $4
+		FROM team t WHERE t.id = m.team_id AND t.chat_id = $1 AND t.status = 'ACTIVE'
+			AND m.id = $2 AND m.active AND m.version = $3
+		RETURNING t.id, t.name, t.time_zone, m.id, m.display_name, m.role`,
+		chatID, memberID, version, a.Now()).Scan(
+		&m.TeamID, &m.TeamName, &m.TimeZone, &m.MemberID, &m.DisplayName, &m.Role)
+	if err != nil {
+		return Membership{}, lookupError(err)
+	}
+	if !m.allows(action, false) {
+		return Membership{}, ErrRoleRequired
+	}
+	m.CanManageTeam = m.allows(ManageTeam, false)
+	m.CanChangeRoles = m.allows(ChangeRoles, false)
+	m.CanDisconnect = m.allows(Disconnect, false)
+	return m, nil
+}
+
+func validID(id string) bool {
+	return len(id) == 36 && uuid.Validate(id) == nil
+}
+
+func lookupError(err error) error {
+	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, ErrNotFound) {
+		return ErrNotFound
+	}
+	return ErrUnavailable
+}
+
+// GameCaptain reads the current captain's team_member.id scoped to BOTH ids.
+// Return ErrNotFound for a missing game and an empty ID for an unassigned one.
+type GameCaptain func(ctx context.Context, teamID, gameID string) (string, error)
+
+func (a Access) RequireGameAccess(ctx context.Context, teamID, gameID, actorID string, action Action, captain GameCaptain) (Membership, error) {
+	m, err := a.RequireAccess(ctx, teamID, actorID, Participate)
+	if err != nil {
+		return Membership{}, err
+	}
+	if !validID(gameID) {
+		return Membership{}, ErrNotFound
+	}
+	assigned, err := captain(ctx, m.TeamID, gameID)
+	if err != nil {
+		return Membership{}, lookupError(err)
+	}
+	if !m.allows(action, assigned == m.MemberID) {
+		return Membership{}, ErrRoleRequired
+	}
+	return m, nil
+}
+
+// ForUser is only for personal views. Release the query connection before
+// contacting Telegram, and never return a partial profile on a transient error.
+func (a Access) ForUser(ctx context.Context, actorID string) ([]Membership, error) {
+	rows, err := a.Pool.Query(ctx, `
+		SELECT team_id FROM team_member WHERE user_id = $1 AND active ORDER BY team_id`, actorID)
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	list := make([]Membership, 0, len(ids))
+	for _, id := range ids {
+		m, err := a.RequireAccess(ctx, id, actorID, Participate)
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, m)
+	}
+	return list, nil
+}
