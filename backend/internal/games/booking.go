@@ -101,11 +101,14 @@ func (s Service) ResolveTask(ctx context.Context, teamID, id string, caller iden
 		return booking.Task{}, teams.ErrNotFound
 	}
 	var result booking.Task
-	// A resolution only locks the task. Avoid taking the team revision lock
-	// before a roster writer, which owns the game and updates its tasks first.
-	err := s.withActor(ctx, teamID, caller, teams.Participate, gameTx{snapshot: true}, func(tx pgx.Tx, a actor) error {
+	// Follow the booking writer's lock order. A conflict or migration that
+	// commits while this command waits must invalidate the access check.
+	err := s.withActor(ctx, teamID, caller, teams.Participate, gameTx{taskID: id}, func(tx pgx.Tx, a actor) error {
 		task, err := booking.Lock(ctx, tx, a.bookingActor(), id)
 		if err != nil {
+			return err
+		}
+		if err := caller.RequireActive(ctx, tx, s.Access.Now); err != nil {
 			return err
 		}
 		result, err = runCommand(ctx, tx, a, "resolveTask", cmd, func(body []byte) (booking.Task, error) {

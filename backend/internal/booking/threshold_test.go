@@ -392,6 +392,54 @@ func TestThreshold(t *testing.T) {
 	})
 }
 
+func TestThresholdResolveDuringChatConflict(t *testing.T) {
+	f := setup(t)
+	id := f.publish(t, 8)
+	f.set(t, id, 2, "REQUESTED", "null")
+	low := f.task(t, id, "LOW_ROSTER")
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	hold, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Rollback(t.Context())
+	// Let the access check see an active team, then block the write until
+	// the migration conflict has committed.
+	if _, err := hold.Exec(ctx, "SELECT id FROM team WHERE id=$1 FOR NO KEY UPDATE", testutil.North); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hold.Exec(ctx, "SELECT id FROM captain_task WHERE id=$1 FOR UPDATE", low.ID); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan int, 1)
+	go func() {
+		result <- f.request("POST", team+"/tasks/"+low.ID+"/resolve", uuid.NewString(),
+			`{"expectedVersion":1,"decision":"DONE"}`).Code
+	}()
+	for {
+		var blocked bool
+		if err := f.pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))`,
+			hold.Conn().PgConn().PID()).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		if blocked {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := teams.BlockChatConflict(ctx, hold, -1000000000001, -1000000000002); err != nil {
+		t.Fatal(err)
+	}
+	if err := hold.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if status := <-result; status != http.StatusNotFound {
+		t.Fatalf("resolution after chat conflict: HTTP %d", status)
+	}
+	f.check(t, id, `SELECT count(*)=1 FROM captain_task WHERE game_id=$1 AND kind='LOW_ROSTER' AND status='OPEN'`)
+}
+
 func TestThresholdCommands(t *testing.T) {
 	f := setup(t)
 	t.Run("transfer, team isolation and permission recheck on replay", func(t *testing.T) {
