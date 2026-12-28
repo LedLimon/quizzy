@@ -20,36 +20,43 @@ func (s Updates) prepare(ctx context.Context, id int64, kind string, e event) (o
 	switch kind {
 	case "setup":
 		plan, err := s.Teams.PrepareSetup(ctx, e.ChatID, e.UserID)
-		var hint string
+		var moved *teams.ChatMigrated
+		if errors.As(err, &moved) {
+			e.ChatID = moved.NewID
+			plan, err = s.Teams.PrepareSetup(ctx, e.ChatID, e.UserID)
+		}
 		switch {
 		case errors.Is(err, teams.ErrRoleRequired):
-			hint = "Попросите администратора группы выполнить /setup."
+			return queueSetupHint(id, e.ChatID, "ROLE_REQUIRED"), nil
 		case errors.Is(err, teams.ErrBotRights):
-			hint = "Назначьте бота администратором, разрешите отправлять и закреплять сообщения и повторите /setup."
+			return queueSetupHint(id, e.ChatID, "BOT_RIGHTS"), nil
 		case errors.Is(err, teams.ErrAdminExists):
-			hint = "Чат уже подключён. Для передачи прав обратитесь к администратору команды."
+			return queueSetupHint(id, e.ChatID, "ADMIN_EXISTS"), nil
 		case err != nil:
 			return nil, err
-		default:
-			return func(ctx context.Context, tx pgx.Tx) error {
-				_, err := plan.Apply(ctx, tx)
-				if errors.Is(err, teams.ErrNotFound) {
-					return nil // obsolete chat or disconnected team
-				}
-				return err
-			}, nil
 		}
-		// The bot might no longer be able to send. Never retry a rejected
-		// setup as a new request for privileges after permissions change.
-		_ = s.Client.call(ctx, "sendMessage", url.Values{"chat_id": {decimal(e.ChatID)}, "text": {hint}}, nil, 4*time.Second)
-		return nil, nil
+		return func(ctx context.Context, tx pgx.Tx) error {
+			// A competing setup may win after the check. Roll back this plan's
+			// changes to the savepoint and commit only the rejection.
+			err := pgx.BeginFunc(ctx, tx, func(sub pgx.Tx) error {
+				_, err := plan.Apply(ctx, sub)
+				return err
+			})
+			if errors.Is(err, teams.ErrAdminExists) {
+				return queueSetupHint(id, e.ChatID, "ADMIN_EXISTS")(ctx, tx)
+			}
+			if err == teams.ErrNotFound {
+				return nil // disconnected team; a migration must retry the checks
+			}
+			return err
+		}, nil
 	case "migrate":
 		return func(ctx context.Context, tx pgx.Tx) error {
 			return teams.MigrateChat(ctx, tx, e.ChatID, e.NewChatID)
 		}, nil
-	case "depart":
+	case "depart", "join":
 		return func(ctx context.Context, tx pgx.Tx) error {
-			return teams.Depart(ctx, tx, e.ChatID, e.UserID, e.Date)
+			return teams.MembershipChange(ctx, tx, e.ChatID, e.UserID, e.Date, id, kind == "join")
 		}, nil
 	case "bot":
 		return func(ctx context.Context, tx pgx.Tx) error {
@@ -84,7 +91,7 @@ func (s Updates) ProcessOne(ctx context.Context) (bool, error) {
 		FROM candidate AS c WHERE i.update_id=c.update_id
 		RETURNING i.update_id,i.attempts,i.kind,i.payload`).Scan(&id, &attempt, &kind, &e)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return s.sendSetupHint(ctx)
 	}
 	if err != nil {
 		return false, err
@@ -105,13 +112,19 @@ func (s Updates) ProcessOne(ctx context.Context) (bool, error) {
 		})
 	}
 	if err != nil {
+		if errors.Is(err, teams.ErrChatConflict) {
+			slog.Warn("Telegram migration conflicts with another chat binding", "update_id", id)
+		}
 		// A canceled worker can also leave the lease for the next process.
 		_, retryErr := s.Pool.Exec(ctx, `UPDATE telegram_inbox SET status='PENDING',
 			lease_until=NULL,run_at=now()+make_interval(secs=>$3)
 			WHERE update_id=$1 AND attempts=$2 AND status='PROCESSING'`, id, attempt, 1<<min(attempt-1, 8))
 		return true, errors.Join(err, retryErr)
 	}
-	return true, nil
+	if kind == "setup" {
+		_, err = s.sendSetupHint(ctx)
+	}
+	return true, err
 }
 
 func (s Updates) Run(ctx context.Context) {

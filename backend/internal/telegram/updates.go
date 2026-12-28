@@ -35,6 +35,7 @@ type message struct {
 type memberChange struct {
 	Chat chat   `json:"chat"`
 	Date int64  `json:"date"`
+	Old  member `json:"old_chat_member"`
 	New  member `json:"new_chat_member"`
 }
 
@@ -91,8 +92,15 @@ func (c Client) classify(u update) (string, event) {
 		}
 	case u.Member != nil && u.Member.Chat.group() && u.Member.Date > 0:
 		m := u.Member
-		if present, err := m.New.present(); err == nil && !present && m.New.User.ID > 0 && !m.New.User.IsBot {
-			return "depart", event{ChatID: m.Chat.ID, UserID: m.New.User.ID, Date: m.Date}
+		if present, err := m.New.present(); err == nil && m.New.User.ID > 0 && !m.New.User.IsBot {
+			e := event{ChatID: m.Chat.ID, UserID: m.New.User.ID, Date: m.Date}
+			if !present {
+				return "depart", e
+			}
+			// A promotion or change of restrictions is not a new membership.
+			if wasPresent, err := m.Old.present(); err == nil && !wasPresent && m.Old.User.ID == m.New.User.ID {
+				return "join", e
+			}
 		}
 	}
 	return "", event{}

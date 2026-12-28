@@ -82,10 +82,15 @@ func TestSetup(t *testing.T) {
 		t.Fatal(err)
 	}
 	exec(`INSERT INTO team(chat_id,public_key,name) VALUES (-99,'existing','Existing')`)
+	if _, err := provider.UpTo(ctx, 13); err != nil {
+		t.Fatal(err)
+	}
+	exec(`UPDATE team SET migrated_from_chat_id=-98 WHERE chat_id=-99`)
 	if err := storage.Migrate(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
 	check(`SELECT bot_can_deliver FROM team WHERE public_key='existing' AND chat_id=-99`)
+	check(`SELECT new_chat_id=-99 FROM telegram_chat_migration WHERE old_chat_id=-98`)
 
 	api := &bot{pin: true, status: map[string]string{"1": "creator", "2": "administrator", "3": "member", "4": "administrator"}}
 	client := telegram.Client{Membership: telegram.Membership{Token: "fake", Transport: api}, BotID: 42, Username: "QuizBot"}

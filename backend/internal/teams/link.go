@@ -36,11 +36,11 @@ func (a Access) CheckLink(ctx context.Context, key string, telegramID int64) (Li
 	if err != nil {
 		return Link{}, ErrUnavailable
 	}
+	l.verified = a.Now()
 	l.present, err = a.Members.IsMember(ctx, l.chatID, telegramID)
 	if err != nil {
 		return Link{}, ErrUnavailable
 	}
-	l.verified = a.Now()
 	return l, nil
 }
 
@@ -56,11 +56,13 @@ func (l Link) Apply(ctx context.Context, tx pgx.Tx) (*string, error) {
 		return nil, nil
 	}
 	tag, err := tx.Exec(ctx, `
-		INSERT INTO team_member AS m (team_id, user_id, display_name, verified_at)
-		SELECT t.id, u.id, u.name, $4 FROM team t CROSS JOIN app_user u
+		INSERT INTO team_member AS m (team_id, user_id, display_name, verified_at, joined_at)
+		SELECT t.id, u.id, u.name, $4, $4 FROM team t CROSS JOIN app_user u
 		WHERE t.id = $1 AND t.chat_id = $2 AND t.status = 'ACTIVE' AND u.telegram_user_id = $3
 		ON CONFLICT (team_id, user_id) DO UPDATE
-		SET active = true, verified_at = $4, updated_at = $4,
+		SET active = true, verified_at = greatest(m.verified_at, $4), updated_at = now(),
+			joined_at = CASE WHEN m.active THEN m.joined_at ELSE $4 END,
+			role_granted_at = CASE WHEN m.active THEN m.role_granted_at END,
 			role = CASE WHEN m.active THEN m.role ELSE 'PLAYER' END,
 			version = CASE WHEN m.active THEN m.version ELSE m.version + 1 END
 		WHERE m.version = $5`,

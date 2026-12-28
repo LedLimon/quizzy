@@ -33,10 +33,11 @@ type SetupChecker interface {
 }
 
 type Connector struct {
-	Pool     *pgxpool.Pool
-	Telegram SetupChecker
-	Delivery delivery.Enqueuer
-	Now      func() time.Time
+	Pool            *pgxpool.Pool
+	Telegram        SetupChecker
+	Delivery        delivery.Enqueuer
+	Now             func() time.Time
+	DefaultTimeZone *time.Location
 }
 
 // Setup takes Telegram IDs. The inbox uses the same two steps to commit the
@@ -64,6 +65,7 @@ type SetupPlan struct {
 	alreadyAdmin    bool
 	departed        map[string]int64
 	delivery        delivery.Enqueuer
+	timeZone        string
 }
 
 type admin struct {
@@ -79,6 +81,9 @@ const admins = `
 func (c Connector) PrepareSetup(ctx context.Context, chatID, actorID int64) (SetupPlan, error) {
 	if chatID >= 0 || actorID <= 0 {
 		return SetupPlan{}, ErrRoleRequired
+	}
+	if err := checkMigration(ctx, c.Pool, chatID); err != nil {
+		return SetupPlan{}, err
 	}
 	rows, err := c.Pool.Query(ctx, admins, chatID)
 	if err != nil {
@@ -104,7 +109,10 @@ func (c Connector) PrepareSetup(ctx context.Context, chatID, actorID int64) (Set
 		return SetupPlan{}, err
 	}
 	p := SetupPlan{chatID: chatID, actorID: actorID, info: info, checked: checked,
-		departed: make(map[string]int64), delivery: c.Delivery}
+		departed: make(map[string]int64), delivery: c.Delivery, timeZone: "Europe/Moscow"}
+	if c.DefaultTimeZone != nil {
+		p.timeZone = c.DefaultTimeZone.String()
+	}
 	for _, a := range current {
 		if a.TelegramID == actorID {
 			p.alreadyAdmin = true
@@ -129,7 +137,7 @@ func (c Connector) PrepareSetup(ctx context.Context, chatID, actorID int64) (Set
 func (p SetupPlan) Apply(ctx context.Context, tx pgx.Tx) (Team, error) {
 	// Serialize with migration and concurrent first setups even when there
 	// is no team row yet. Never create a second team for a retired chat ID.
-	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", p.chatID); err != nil {
+	if err := LockChat(ctx, tx, p.chatID); err != nil {
 		return Team{}, err
 	}
 	var t Team
@@ -138,18 +146,19 @@ func (p SetupPlan) Apply(ctx context.Context, tx pgx.Tx) (Team, error) {
 	err := tx.QueryRow(ctx, `
 		SELECT id, chat_id, name, public_key, status,
 			NOT bot_can_deliver AND coalesce(bot_checked_at > $2, false) FROM team
-		WHERE chat_id = $1 OR migrated_from_chat_id = $1 FOR UPDATE`, p.chatID, p.checked).
+		WHERE chat_id = $1 FOR UPDATE`, p.chatID, p.checked).
 		Scan(&t.ID, &t.ChatID, &t.Name, &t.PublicKey, &status, &lostRights)
 	create := errors.Is(err, pgx.ErrNoRows)
 	switch {
 	case create:
 		t.ChatID, t.Name, t.PublicKey = p.chatID, p.info.Title, uuid.NewString()
 		err = tx.QueryRow(ctx, `
-			INSERT INTO team(chat_id, name, public_key, schedule_revision, bot_checked_at)
-			VALUES ($1, $2, $3, 1, $4) RETURNING id`, t.ChatID, t.Name, t.PublicKey, p.checked).Scan(&t.ID)
+			INSERT INTO team(chat_id, name, public_key, schedule_revision, bot_checked_at, time_zone, migrated_from_chat_id)
+			VALUES ($1, $2, $3, 1, $4, $5, (SELECT old_chat_id FROM telegram_chat_migration WHERE new_chat_id=$1))
+			RETURNING id`, t.ChatID, t.Name, t.PublicKey, p.checked, p.timeZone).Scan(&t.ID)
 	case err != nil:
 		return Team{}, err
-	case t.ChatID != p.chatID || status != "ACTIVE":
+	case status != "ACTIVE":
 		return Team{}, ErrNotFound
 	case lostRights:
 		return Team{}, ErrUnavailable
@@ -205,10 +214,12 @@ func (p SetupPlan) grant(ctx context.Context, tx pgx.Tx, teamID string, create b
 		return err
 	}
 	err = tx.QueryRow(ctx, `
-		INSERT INTO team_member AS m(team_id, user_id, role, display_name, verified_at)
-		VALUES ($1,$2,'ADMIN',$3,$4)
+		INSERT INTO team_member AS m(team_id, user_id, role, display_name, verified_at, joined_at, role_granted_at)
+		VALUES ($1,$2,'ADMIN',$3,$4,$4,$4)
 		ON CONFLICT (team_id, user_id) DO UPDATE SET active = true, role = 'ADMIN',
-			verified_at = excluded.verified_at, version = m.version + 1, updated_at = now()
+			verified_at = greatest(m.verified_at, excluded.verified_at),
+			joined_at = CASE WHEN m.active THEN m.joined_at ELSE excluded.joined_at END,
+			role_granted_at = excluded.role_granted_at, version = m.version + 1, updated_at = now()
 		RETURNING id`, teamID, actor, p.info.Name, p.checked).Scan(&member)
 	if err != nil {
 		return err
@@ -226,31 +237,42 @@ func (p SetupPlan) grant(ctx context.Context, tx pgx.Tx, teamID string, create b
 	return err
 }
 
-// MigrateChat accepts either half of Telegram's group -> supergroup event.
-// A conflicting target is never merged with another team's data.
-func MigrateChat(ctx context.Context, tx pgx.Tx, oldID, newID int64) error {
-	if oldID >= 0 || newID >= 0 || oldID == newID {
-		return ErrNotFound
-	}
-	for _, id := range []int64{min(oldID, newID), max(oldID, newID)} {
-		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", id); err != nil {
-			return err
-		}
-	}
-	_, err := tx.Exec(ctx, `UPDATE team SET chat_id = $2, migrated_from_chat_id = $1,
-		version = version + 1, updated_at = now() WHERE chat_id = $1 AND migrated_from_chat_id IS NULL`, oldID, newID)
-	return err
+func Depart(ctx context.Context, tx pgx.Tx, chatID, userID, date int64) error {
+	return MembershipChange(ctx, tx, chatID, userID, date, 0, false)
 }
 
-// No role is restored on a join. As in CheckLink, returning users must
-// establish a fresh membership via a verified interaction.
-func Depart(ctx context.Context, tx pgx.Tx, chatID, userID, date int64) error {
-	_, err := tx.Exec(ctx, `
-		UPDATE team_member m SET active = false, role = 'PLAYER', version = m.version + 1,
-			verified_at = to_timestamp($3), updated_at = now()
-		FROM team t, app_user u WHERE t.id = m.team_id AND t.chat_id = $1
-			AND u.id = m.user_id AND u.telegram_user_id = $2 AND m.active
-			AND m.verified_at < to_timestamp($3) + interval '1 second'`, chatID, userID, date)
+// A transition from absent to present also proves an earlier departure, even
+// if the corresponding "left" update arrives later. A chat event never grants
+// access. Keep only a login or presence check that already saw the return.
+func MembershipChange(ctx context.Context, tx pgx.Tx, chatID, userID, date, updateID int64, joined bool) error {
+	at := time.Unix(date, 0)
+	// Advance the cursor even when the new login or grant is already known.
+	// Otherwise a lower update_id in that same second could still undo it.
+	var memberID string
+	err := tx.QueryRow(ctx, `
+		UPDATE team_member m SET member_event_at = $3, member_update_id = $4
+		FROM team t, app_user u WHERE t.id = m.team_id AND (t.chat_id = $1 OR t.migrated_from_chat_id = $1)
+			AND u.id = m.user_id AND u.telegram_user_id = $2
+			AND (m.member_event_at IS NULL OR (m.member_event_at, m.member_update_id) < ($3, $4))
+		RETURNING m.id`, chatID, userID, at, updateID).Scan(&memberID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	cutoff := at
+	if !joined {
+		// Telegram timestamps have second precision. A departure wins an
+		// ambiguous tie with a local check. Order Telegram ties by update_id.
+		cutoff = at.Add(time.Second)
+	}
+	_, err = tx.Exec(ctx, `
+		UPDATE team_member SET active = active AND verified_at >= $2,
+			joined_at = CASE WHEN active AND verified_at >= $2 THEN verified_at END,
+			role = 'PLAYER', role_granted_at = NULL, version = version + 1, updated_at = now()
+		WHERE id = $1 AND (joined_at IS NULL OR joined_at < $2)
+			AND (role_granted_at IS NULL OR role_granted_at < $2)`, memberID, cutoff)
 	return err
 }
 

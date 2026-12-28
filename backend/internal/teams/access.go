@@ -81,11 +81,14 @@ func (m Membership) allows(action Action, assigned bool) bool {
 	}
 }
 
-// A check may race a rejoin, a role change or a group migration. Apply
-// the departure only to the exact membership and chat that were checked.
+// A negative check can finish after a subsequent positive check. Preserve
+// that return as a player. A new login from inactive, an explicit grant or
+// migration changes the binding/version and invalidates the old check.
 const deactivate = `
-	UPDATE team_member m SET active = false, role = 'PLAYER', version = m.version + 1,
-		verified_at = $4, updated_at = $4
+	UPDATE team_member m SET active = m.verified_at > $4,
+		joined_at = CASE WHEN m.verified_at > $4 THEN m.verified_at END,
+		role = 'PLAYER', role_granted_at = NULL, version = m.version + 1,
+		verified_at = greatest(m.verified_at, $4), updated_at = now()
 	FROM team t WHERE t.id = m.team_id AND t.chat_id = $1 AND t.status = 'ACTIVE'
 		AND m.id = $2 AND m.active AND m.version = $3`
 
@@ -105,24 +108,25 @@ func (a Access) RequireAccess(ctx context.Context, teamID, actorID string, actio
 	if err != nil {
 		return Membership{}, lookupError(err)
 	}
+	checked := a.Now()
 	present, err := a.Members.IsMember(ctx, chatID, telegramID)
 	if err != nil {
 		return Membership{}, ErrUnavailable
 	}
 	if !present {
-		if _, err := a.Pool.Exec(ctx, deactivate, chatID, memberID, version, a.Now()); err != nil {
+		if _, err := a.Pool.Exec(ctx, deactivate, chatID, memberID, version, checked); err != nil {
 			return Membership{}, ErrUnavailable
 		}
 		return Membership{}, ErrNotFound
 	}
 	m := Membership{chatID: chatID}
 	err = a.Pool.QueryRow(ctx, `
-		UPDATE team_member m SET verified_at = $4, updated_at = $4
+		UPDATE team_member m SET verified_at = greatest(m.verified_at, $4), updated_at = now()
 		FROM team t WHERE t.id = m.team_id AND t.chat_id = $1 AND t.status = 'ACTIVE'
 			AND m.id = $2 AND m.active AND m.version = $3
 			AND m.team_id = $5 AND m.user_id = $6
 		RETURNING t.id, t.name, t.time_zone, m.id, m.display_name, m.role`,
-		chatID, memberID, version, a.Now(), teamID, actorID).Scan(
+		chatID, memberID, version, checked, teamID, actorID).Scan(
 		&m.TeamID, &m.TeamName, &m.TimeZone, &m.MemberID, &m.DisplayName, &m.Role)
 	if err != nil {
 		return Membership{}, lookupError(err)

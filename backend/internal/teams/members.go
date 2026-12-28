@@ -90,8 +90,10 @@ func (m Manager) SetRole(ctx context.Context, teamID, memberID string, cmd Comma
 		}
 		before := target.Role
 		err = tx.QueryRow(ctx, `
-			UPDATE team_member SET role = $3, version = version + 1, updated_at = now()
-			WHERE team_id = $1 AND id = $2 RETURNING role, version`, teamID, memberID, role).Scan(&target.Role, &target.Version)
+			UPDATE team_member SET role = $3, version = version + 1, updated_at = now(),
+				role_granted_at = CASE WHEN $3 <> 'PLAYER' THEN $4::timestamptz END
+			WHERE team_id = $1 AND id = $2 RETURNING role, version`,
+			teamID, memberID, role, m.Access.Now()).Scan(&target.Role, &target.Version)
 		if err != nil {
 			return Member{}, err
 		}

@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/LedLimon/quizzy/backend/internal/delivery"
 	"github.com/LedLimon/quizzy/backend/internal/storage"
 	"github.com/LedLimon/quizzy/backend/internal/teams"
 	"github.com/LedLimon/quizzy/backend/internal/testutil"
@@ -188,3 +191,69 @@ type setupCheck func() (teams.SetupInfo, error)
 
 func (f setupCheck) CheckSetup(context.Context, int64, int64) (teams.SetupInfo, error) { return f() }
 func (setupCheck) IsMember(context.Context, int64, int64) (bool, error)                { return false, unavailable }
+
+func TestInboxRechecksSetupAfterMigration(t *testing.T) {
+	ctx := t.Context()
+	pool, err := storage.Open(ctx, testutil.Postgres(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if err = storage.Migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	var checked []string
+	var hints int
+	client := Client{BotID: 42, Membership: Membership{Token: "test", Transport: transport(func(r *http.Request) (*http.Response, error) {
+		id := r.PostFormValue("chat_id")
+		switch r.URL.Path {
+		case "/bottest/getChat":
+			checked = append(checked, id)
+			if id == "-1" {
+				err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return teams.MigrateChat(ctx, tx, -1, -2) })
+				if err != nil {
+					t.Fatal(err)
+				}
+				return reply(`{"id":-1,"type":"group","title":"Old"}`)
+			}
+			return reply(`{"id":-2,"type":"supergroup","title":"New"}`)
+		case "/bottest/getChatMember":
+			if r.PostFormValue("user_id") == "42" {
+				return reply(`{"user":{"id":42,"is_bot":true},"status":"administrator","can_pin_messages":true}`)
+			}
+			if id == "-1" {
+				return reply(`{"user":{"id":1,"first_name":"Former admin"},"status":"creator"}`)
+			}
+			return reply(`{"user":{"id":1,"first_name":"Former admin"},"status":"member"}`)
+		case "/bottest/sendMessage":
+			if id != "-2" || !strings.Contains(r.PostFormValue("text"), "администратора") {
+				t.Fatal("sent rejection to the wrong chat")
+			}
+			hints++
+			return reply(`{"message_id":88}`)
+		}
+		return nil, errors.New("unexpected request")
+	})}}
+	worker := func() Updates {
+		return Updates{Pool: pool, Client: client, Teams: teams.Connector{Pool: pool, Telegram: client, Now: time.Now, Delivery: delivery.Queue{}}}
+	}
+	id := int64(11)
+	if err := worker().save(ctx, update{ID: &id, Message: &message{Text: "/setup", Chat: chat{ID: -1, Type: "group"}, From: user{ID: 1}}}); err != nil {
+		t.Fatal(err)
+	}
+	var moved *teams.ChatMigrated
+	if worked, err := worker().ProcessOne(ctx); !worked || !errors.As(err, &moved) || moved.NewID != -2 {
+		t.Fatalf("stale setup: %v %v", worked, err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE telegram_inbox SET run_at=now()"); err != nil {
+		t.Fatal(err)
+	}
+	if worked, err := worker().ProcessOne(ctx); !worked || err != nil {
+		t.Fatalf("new setup checks: %v %v", worked, err)
+	}
+	var noGrant bool
+	if err := pool.QueryRow(ctx, "SELECT NOT EXISTS(SELECT FROM team) AND NOT EXISTS(SELECT FROM delivery_job)").Scan(&noGrant); err != nil ||
+		!noGrant || hints != 1 || strings.Join(checked, ",") != "-1,-2" {
+		t.Fatalf("no grant=%v checks=%v hints=%d err=%v", noGrant, checked, hints, err)
+	}
+}

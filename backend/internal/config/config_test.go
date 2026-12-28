@@ -39,6 +39,13 @@ func TestConfig(t *testing.T) {
 		{"disabled TLS", "DATABASE_URL", "postgres://user:fake-secret@db/quizbot?sslmode=disable", false},
 		{"overridden password", "DATABASE_URL", "postgres://user:fake-secret@db/quizbot?password=", false},
 		{"bot token", "TELEGRAM_BOT_TOKEN", " ", false},
+		{"empty bot name", "TELEGRAM_BOT_USERNAME", "@", false},
+		{"double prefix", "TELEGRAM_BOT_USERNAME", "@@quiz_bot", false},
+		{"bot path", "TELEGRAM_BOT_USERNAME", "quiz_bot/path", false},
+		{"app path", "MINI_APP_SHORT_NAME", "quiz/path", false},
+		{"app query", "MINI_APP_SHORT_NAME", "quiz?startapp=x", false},
+		{"app name too short", "MINI_APP_SHORT_NAME", "ab", false},
+		{"app name too long", "MINI_APP_SHORT_NAME", strings.Repeat("q", 31), false},
 		{"webhook secret", "TELEGRAM_WEBHOOK_SECRET", "", false},
 		{"insecure base", "PUBLIC_BASE_URL", "http://example.org", false},
 		{"mode", "TELEGRAM_UPDATE_MODE", "both", false},
@@ -47,6 +54,7 @@ func TestConfig(t *testing.T) {
 		{"zero interval", "IMPORT_INTERVAL", "0s", false},
 		{"horizon", "IMPORT_HORIZON_DAYS", "-1", false},
 		{"zone", "DEFAULT_TIME_ZONE", "bad/zone", false},
+		{"host time zone", "DEFAULT_TIME_ZONE", "Local", false},
 		{"delivery", "EXTERNAL_DELIVERY_ENABLED", "maybe", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
