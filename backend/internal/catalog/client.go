@@ -124,8 +124,10 @@ func (c *Client) Get(ctx context.Context, path string) (Page, error) {
 	if err != nil {
 		return Page{}, err
 	}
-	c.nextRequest = time.Now().Add(c.interval)
 	resp, err := c.http.Do(req)
+	// Count from the response so that a slow dial or TLS handshake cannot
+	// consume the delay before the next request reaches the provider.
+	c.nextRequest = time.Now().Add(c.interval)
 	if err != nil {
 		return Page{}, err
 	}

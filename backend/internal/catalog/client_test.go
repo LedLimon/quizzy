@@ -154,9 +154,13 @@ func TestClientCache(t *testing.T) {
 }
 
 func TestClientPacing(t *testing.T) {
+	firstArrival := make(chan time.Time, 1)
 	var calls atomic.Int32
 	c := testClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
+		if r.URL.Path == "/first" {
+			firstArrival <- time.Now()
+		}
 		if r.URL.Path == "/busy" {
 			w.Header().Set("Retry-After", "60")
 			w.WriteHeader(http.StatusTooManyRequests)
@@ -167,6 +171,9 @@ func TestClientPacing(t *testing.T) {
 	c.interval = time.Minute
 	if _, err := c.Get(t.Context(), "/first"); err != nil {
 		t.Fatal(err)
+	}
+	if c.nextRequest.Before((<-firstArrival).Add(c.interval)) {
+		t.Fatal("connection setup consumed part of the interval between requests")
 	}
 	checkWait := func() {
 		t.Helper()

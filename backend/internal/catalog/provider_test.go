@@ -139,7 +139,7 @@ func TestProviderContract(t *testing.T) {
 			t.Fatalf("partial: %+v", b)
 		}
 		event := b.Events[0]
-		if event.Price.AmountKopecks != nil || event.Surcharge != nil || event.MaxPlayers != nil || event.EndsAt != nil {
+		if event.Price.Unit != "UNKNOWN" || event.Price.AmountKopecks != nil || event.Surcharge != nil || event.MaxPlayers != nil || event.EndsAt != nil {
 			t.Fatalf("unknowns: %+v", event)
 		}
 	})
