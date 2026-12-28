@@ -3,6 +3,7 @@ package teams
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -13,8 +14,9 @@ import (
 )
 
 var (
-	ErrBotRights   = errors.New("bot needs administrator and pin rights")
-	ErrAdminExists = errors.New("team already has an administrator")
+	ErrBotRights     = errors.New("bot needs administrator and pin rights")
+	ErrBotCannotSend = fmt.Errorf("bot cannot send a setup reply: %w", ErrBotRights)
+	ErrAdminExists   = errors.New("team already has an administrator")
 )
 
 type Team struct {
@@ -60,6 +62,7 @@ func (c Connector) Setup(ctx context.Context, chatID, actorID int64) (Team, erro
 
 type SetupPlan struct {
 	chatID, actorID int64
+	origin          int64
 	info            SetupInfo
 	checked         time.Time
 	alreadyAdmin    bool
@@ -82,7 +85,8 @@ func (c Connector) PrepareSetup(ctx context.Context, chatID, actorID int64) (Set
 	if chatID >= 0 || actorID <= 0 {
 		return SetupPlan{}, ErrRoleRequired
 	}
-	if err := checkMigration(ctx, c.Pool, chatID); err != nil {
+	origin, err := chatOrigin(ctx, c.Pool, chatID)
+	if err != nil {
 		return SetupPlan{}, err
 	}
 	rows, err := c.Pool.Query(ctx, admins, chatID)
@@ -98,9 +102,11 @@ func (c Connector) PrepareSetup(ctx context.Context, chatID, actorID int64) (Set
 	if errors.Is(err, ErrBotRights) {
 		// A direct check can also discover a missed my_chat_member event.
 		_, saveErr := c.Pool.Exec(ctx, `
-			UPDATE team SET bot_can_deliver = false, bot_checked_at = $2,
-				bot_update_id = NULL, updated_at = now()
-			WHERE chat_id = $1 AND (bot_checked_at IS NULL OR bot_checked_at < $2)`, chatID, checked)
+			UPDATE team SET bot_can_deliver = false, bot_can_send = $3, bot_checked_at = $2,
+				bot_update_id = CASE WHEN bot_checked_at = $2 THEN bot_update_id END, updated_at = now()
+			WHERE chat_id = $1 AND status = 'ACTIVE' AND (bot_checked_at IS NULL OR bot_checked_at < $2
+				OR (bot_checked_at = $2 AND (bot_can_deliver OR NOT $3)))`,
+			chatID, checked, !errors.Is(err, ErrBotCannotSend))
 		if saveErr != nil {
 			return SetupPlan{}, saveErr
 		}
@@ -108,7 +114,7 @@ func (c Connector) PrepareSetup(ctx context.Context, chatID, actorID int64) (Set
 	if err != nil {
 		return SetupPlan{}, err
 	}
-	p := SetupPlan{chatID: chatID, actorID: actorID, info: info, checked: checked,
+	p := SetupPlan{chatID: chatID, actorID: actorID, origin: origin, info: info, checked: checked,
 		departed: make(map[string]int64), delivery: c.Delivery, timeZone: "Europe/Moscow"}
 	if c.DefaultTimeZone != nil {
 		p.timeZone = c.DefaultTimeZone.String()
@@ -137,7 +143,7 @@ func (c Connector) PrepareSetup(ctx context.Context, chatID, actorID int64) (Set
 func (p SetupPlan) Apply(ctx context.Context, tx pgx.Tx) (Team, error) {
 	// Serialize with migration and concurrent first setups even when there
 	// is no team row yet. Never create a second team for a retired chat ID.
-	if err := LockChat(ctx, tx, p.chatID); err != nil {
+	if err := p.lockChat(ctx, tx); err != nil {
 		return Team{}, err
 	}
 	var t Team
@@ -145,7 +151,7 @@ func (p SetupPlan) Apply(ctx context.Context, tx pgx.Tx) (Team, error) {
 	var lostRights bool
 	err := tx.QueryRow(ctx, `
 		SELECT id, chat_id, name, public_key, status,
-			NOT bot_can_deliver AND coalesce(bot_checked_at > $2, false) FROM team
+			NOT bot_can_deliver AND coalesce(bot_checked_at >= $2, false) FROM team
 		WHERE chat_id = $1 FOR UPDATE`, p.chatID, p.checked).
 		Scan(&t.ID, &t.ChatID, &t.Name, &t.PublicKey, &status, &lostRights)
 	create := errors.Is(err, pgx.ErrNoRows)
@@ -163,7 +169,7 @@ func (p SetupPlan) Apply(ctx context.Context, tx pgx.Tx) (Team, error) {
 	case lostRights:
 		return Team{}, ErrUnavailable
 	default:
-		_, err = tx.Exec(ctx, `UPDATE team SET bot_can_deliver = true, bot_checked_at = $2,
+		_, err = tx.Exec(ctx, `UPDATE team SET bot_can_deliver = true, bot_can_send = true, bot_checked_at = $2,
 			bot_update_id = NULL, updated_at = now()
 			WHERE id = $1 AND (bot_checked_at IS NULL OR bot_checked_at <= $2)`, t.ID, p.checked)
 	}
@@ -277,10 +283,14 @@ func MembershipChange(ctx context.Context, tx pgx.Tx, chatID, userID, date, upda
 }
 
 func BotRights(ctx context.Context, tx pgx.Tx, chatID, date, updateID int64, allowed bool) error {
+	return BotPermissions(ctx, tx, chatID, date, updateID, allowed, allowed)
+}
+
+func BotPermissions(ctx context.Context, tx pgx.Tx, chatID, date, updateID int64, canDeliver, canSend bool) error {
 	_, err := tx.Exec(ctx, `
-		UPDATE team SET bot_can_deliver = $4, bot_checked_at = to_timestamp($2),
+		UPDATE team SET bot_can_deliver = $4, bot_can_send = $5, bot_checked_at = to_timestamp($2),
 			bot_update_id = $3, updated_at = now() WHERE chat_id = $1 AND status = 'ACTIVE' AND
 			(bot_checked_at IS NULL OR (date_trunc('second',bot_checked_at),coalesce(bot_update_id,-1))
-				< (to_timestamp($2),$3))`, chatID, date, updateID, allowed)
+				< (to_timestamp($2),$3))`, chatID, date, updateID, canDeliver, canSend)
 	return err
 }

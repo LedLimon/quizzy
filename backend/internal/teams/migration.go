@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 var ErrChatConflict = errors.New("conflicting Telegram chat migration")
@@ -16,27 +17,65 @@ type ChatMigrated struct{ NewID int64 }
 func (*ChatMigrated) Error() string { return "Telegram chat migrated" }
 func (*ChatMigrated) Unwrap() error { return ErrNotFound }
 
-func checkMigration(ctx context.Context, db interface {
+// The origin also identifies a change of binding at the destination: a
+// pre-migration check there must not authorize recovery on the original team.
+func chatOrigin(ctx context.Context, db interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
-}, chatID int64) error {
-	var moved ChatMigrated
-	err := db.QueryRow(ctx, "SELECT new_chat_id FROM telegram_chat_migration WHERE old_chat_id=$1", chatID).Scan(&moved.NewID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
+}, chatID int64) (int64, error) {
+	var pending, conflict bool
+	var origin, destination int64
+	err := db.QueryRow(ctx, `
+		SELECT EXISTS (SELECT FROM telegram_pending_migration WHERE $1 IN (old_chat_id,new_chat_id)),
+			EXISTS (SELECT FROM telegram_chat_conflict WHERE $1 IN (old_chat_id,new_chat_id)),
+			coalesce((SELECT old_chat_id FROM telegram_chat_migration WHERE new_chat_id=$1),0),
+			coalesce((SELECT new_chat_id FROM telegram_chat_migration WHERE old_chat_id=$1),0)`,
+		chatID).Scan(&pending, &conflict, &origin, &destination)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	return &moved
+	if conflict {
+		return 0, ErrChatConflict
+	}
+	if pending {
+		return 0, ErrUnavailable
+	}
+	if destination != 0 {
+		return 0, &ChatMigrated{NewID: destination}
+	}
+	return origin, nil
 }
 
 // LockChat serializes a setup decision with the first migration even when
 // neither chat has a team yet. Read in a new statement after taking the lock.
 func LockChat(ctx context.Context, tx pgx.Tx, chatID int64) error {
+	_, err := lockChatOrigin(ctx, tx, chatID)
+	return err
+}
+
+func lockChatOrigin(ctx context.Context, tx pgx.Tx, chatID int64) (int64, error) {
 	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", chatID); err != nil {
-		return err
+		return 0, err
 	}
-	return checkMigration(ctx, tx, chatID)
+	return chatOrigin(ctx, tx, chatID)
+}
+
+func (p SetupPlan) lockChat(ctx context.Context, tx pgx.Tx) error {
+	origin, err := lockChatOrigin(ctx, tx, p.chatID)
+	if err == nil && origin != p.origin {
+		return ErrUnavailable
+	}
+	return err
+}
+
+// LockMigration orders the inbox reservation and the move itself against
+// setup and hint claims on either endpoint, even before a team exists.
+func LockMigration(ctx context.Context, tx pgx.Tx, oldID, newID int64) error {
+	for _, id := range []int64{min(oldID, newID), max(oldID, newID)} {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // MigrateChat accepts either half of Telegram's group -> supergroup event.
@@ -45,10 +84,8 @@ func MigrateChat(ctx context.Context, tx pgx.Tx, oldID, newID int64) error {
 	if oldID >= 0 || newID >= 0 || oldID == newID {
 		return ErrNotFound
 	}
-	for _, id := range []int64{min(oldID, newID), max(oldID, newID)} {
-		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", id); err != nil {
-			return err
-		}
+	if err := LockMigration(ctx, tx, oldID, newID); err != nil {
+		return err
 	}
 	var conflict bool
 	err := tx.QueryRow(ctx, `
@@ -56,12 +93,27 @@ func MigrateChat(ctx context.Context, tx pgx.Tx, oldID, newID int64) error {
 			SELECT FROM telegram_chat_migration
 			WHERE (old_chat_id IN ($1,$2) OR new_chat_id IN ($1,$2))
 			  AND (old_chat_id,new_chat_id) <> ($1,$2)
-		) OR (SELECT count(*) FROM team WHERE chat_id IN ($1,$2)) > 1`, oldID, newID).Scan(&conflict)
+		) OR EXISTS (
+			SELECT FROM telegram_chat_conflict
+			WHERE old_chat_id IN ($1,$2) OR new_chat_id IN ($1,$2)
+		)`, oldID, newID).Scan(&conflict)
 	if err != nil {
 		return err
 	}
 	if conflict {
 		return ErrChatConflict
+	}
+	// Lock both teams before checking for any use of the new binding.
+	// FOR UPDATE also excludes new foreign key references during cleanup.
+	bound, err := tx.Exec(ctx, `SELECT id FROM team WHERE chat_id IN ($1,$2)
+		ORDER BY chat_id FOR UPDATE`, oldID, newID)
+	if err != nil {
+		return err
+	}
+	if bound.RowsAffected() == 2 {
+		if err := discardEmptySetup(ctx, tx, newID); err != nil {
+			return err
+		}
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO telegram_chat_migration(old_chat_id,new_chat_id)
 		VALUES ($1,$2) ON CONFLICT (old_chat_id) DO NOTHING`, oldID, newID)
@@ -73,5 +125,63 @@ func MigrateChat(ctx context.Context, tx pgx.Tx, oldID, newID int64) error {
 	_, err = tx.Exec(ctx, `UPDATE team SET chat_id = $2, migrated_from_chat_id = $1,
 		version = version + 1, updated_at = now()
 		WHERE chat_id IN ($1,$2) AND migrated_from_chat_id IS NULL`, oldID, newID)
+	return err
+}
+
+// Only undo the exact artifacts of a first /setup. Never transfer its grant
+// to the original team or discard a pin that may have reached Telegram.
+func discardEmptySetup(ctx context.Context, tx pgx.Tx, chatID int64) error {
+	err := pgx.BeginFunc(ctx, tx, func(sub pgx.Tx) error {
+		var team, member, pin string
+		err := sub.QueryRow(ctx, `
+			SELECT t.id,m.id,j.id FROM team t
+			JOIN team_member m ON m.team_id=t.id
+			JOIN delivery_job j ON j.team_id=t.id
+			WHERE t.chat_id=$1 AND t.migrated_from_chat_id IS NULL
+			  AND t.status='ACTIVE' AND t.version=1 AND t.schedule_revision=1
+			  AND t.bot_can_deliver AND t.bot_can_send
+			  AND m.active AND m.role='ADMIN' AND m.version=1 AND m.member_event_at IS NULL
+			  AND m.created_at=t.created_at AND j.created_at=t.created_at
+			  AND j.dedupe_key='setup:'||t.id AND j.kind='REFRESH_PIN'
+			  AND j.payload='{"revision":1,"reason":"setup"}' AND j.game_id IS NULL
+			  AND j.status='PENDING' AND j.attempts=0 AND j.message_id IS NULL AND j.pin_absent_at IS NULL
+			  AND NOT EXISTS (SELECT FROM app_session WHERE suggested_team_id=t.id)
+			FOR UPDATE OF m,j`, chatID).Scan(&team, &member, &pin)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrChatConflict
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := sub.Exec(ctx, "DELETE FROM delivery_job WHERE id=$1", pin); err != nil {
+			return err
+		}
+		if _, err := sub.Exec(ctx, "DELETE FROM team_member WHERE id=$1", member); err != nil {
+			return err
+		}
+		_, err = sub.Exec(ctx, "DELETE FROM team WHERE id=$1", team)
+		return err
+	})
+	// Any additional member, delivery, game, settings, audit or other team
+	// reference vetoes deletion. The savepoint restores all three rows.
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+		return ErrChatConflict
+	}
+	return err
+}
+
+// BlockChatConflict runs under the locks held by MigrateChat. Commit the
+// disputed pair and pause access and delivery together with inbox completion.
+func BlockChatConflict(ctx context.Context, tx pgx.Tx, oldID, newID int64) error {
+	_, err := tx.Exec(ctx, `INSERT INTO telegram_chat_conflict(old_chat_id,new_chat_id)
+		VALUES ($1,$2) ON CONFLICT DO NOTHING`, oldID, newID)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `
+		UPDATE team SET status='CHAT_CONFLICT', bot_can_deliver=false, bot_can_send=false,
+			version=version+1, updated_at=now()
+		WHERE status='ACTIVE' AND (chat_id IN ($1,$2) OR migrated_from_chat_id IN ($1,$2))`, oldID, newID)
 	return err
 }

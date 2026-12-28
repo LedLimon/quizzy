@@ -119,7 +119,10 @@ func (c Client) CheckSetup(ctx context.Context, chatID, actorID int64) (teams.Se
 	if err != nil {
 		return teams.SetupInfo{}, err
 	}
-	if !bot.User.IsBot || !bot.canDeliver() {
+	if !bot.User.IsBot || !bot.canSend() {
+		return teams.SetupInfo{}, teams.ErrBotCannotSend
+	}
+	if !bot.canDeliver() {
 		return teams.SetupInfo{}, teams.ErrBotRights
 	}
 	actor, err := c.lookup(ctx, chatID, actorID)

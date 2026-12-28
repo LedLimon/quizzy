@@ -26,12 +26,16 @@ func (s Updates) prepare(ctx context.Context, id int64, kind string, e event) (o
 			plan, err = s.Teams.PrepareSetup(ctx, e.ChatID, e.UserID)
 		}
 		switch {
+		case errors.Is(err, teams.ErrChatConflict):
+			return nil, nil
 		case errors.Is(err, teams.ErrRoleRequired):
-			return queueSetupHint(id, e.ChatID, "ROLE_REQUIRED"), nil
+			return queueSetupHint(id, e.ChatID, "ROLE_REQUIRED", "PENDING"), nil
+		case errors.Is(err, teams.ErrBotCannotSend):
+			return queueSetupHint(id, e.ChatID, "BOT_RIGHTS", "FAILED"), nil
 		case errors.Is(err, teams.ErrBotRights):
-			return queueSetupHint(id, e.ChatID, "BOT_RIGHTS"), nil
+			return queueSetupHint(id, e.ChatID, "BOT_RIGHTS", "PENDING"), nil
 		case errors.Is(err, teams.ErrAdminExists):
-			return queueSetupHint(id, e.ChatID, "ADMIN_EXISTS"), nil
+			return queueSetupHint(id, e.ChatID, "ADMIN_EXISTS", "PENDING"), nil
 		case err != nil:
 			return nil, err
 		}
@@ -43,7 +47,7 @@ func (s Updates) prepare(ctx context.Context, id int64, kind string, e event) (o
 				return err
 			})
 			if errors.Is(err, teams.ErrAdminExists) {
-				return queueSetupHint(id, e.ChatID, "ADMIN_EXISTS")(ctx, tx)
+				return queueSetupHint(id, e.ChatID, "ADMIN_EXISTS", "PENDING")(ctx, tx)
 			}
 			if err == teams.ErrNotFound {
 				return nil // disconnected team; a migration must retry the checks
@@ -52,7 +56,16 @@ func (s Updates) prepare(ctx context.Context, id int64, kind string, e event) (o
 		}, nil
 	case "migrate":
 		return func(ctx context.Context, tx pgx.Tx) error {
-			return teams.MigrateChat(ctx, tx, e.ChatID, e.NewChatID)
+			err := teams.MigrateChat(ctx, tx, e.ChatID, e.NewChatID)
+			switch {
+			case errors.Is(err, teams.ErrChatConflict):
+				slog.Warn("Telegram migration requires manual resolution", "update_id", id)
+				return teams.BlockChatConflict(ctx, tx, e.ChatID, e.NewChatID)
+			case errors.Is(err, teams.ErrNotFound):
+				return nil // malformed pair, retrying cannot change the IDs
+			default:
+				return err
+			}
 		}, nil
 	case "depart", "join":
 		return func(ctx context.Context, tx pgx.Tx) error {
@@ -60,7 +73,14 @@ func (s Updates) prepare(ctx context.Context, id int64, kind string, e event) (o
 		}, nil
 	case "bot":
 		return func(ctx context.Context, tx pgx.Tx) error {
-			return teams.BotRights(ctx, tx, e.ChatID, e.Date, id, e.Allowed)
+			// Older persisted events only have Allowed (send and pin).
+			canSend := e.Allowed || e.CanSend
+			if !canSend {
+				if err := cancelUnboundHints(ctx, tx, e.ChatID); err != nil {
+					return err
+				}
+			}
+			return teams.BotPermissions(ctx, tx, e.ChatID, e.Date, id, e.Allowed, canSend)
 		}, nil
 	case "callback":
 		// Registration commands are connected in #19. Do not imply that a
@@ -81,8 +101,12 @@ func (s Updates) ProcessOne(ctx context.Context) (bool, error) {
 	var e event
 	err := s.Pool.QueryRow(ctx, `
 		WITH candidate AS (
-			SELECT update_id FROM telegram_inbox
-			WHERE (status='PENDING' AND run_at<=now()) OR (status='PROCESSING' AND lease_until<=now())
+			SELECT update_id FROM telegram_inbox i
+			WHERE ((status='PENDING' AND run_at<=now()) OR (status='PROCESSING' AND lease_until<=now()))
+			  AND (kind IN ('callback','migrate') OR NOT EXISTS (
+				SELECT FROM telegram_pending_migration
+				WHERE (i.payload->>'ChatID')::bigint IN (old_chat_id,new_chat_id)
+			  ))
 			ORDER BY (kind='callback') DESC, (kind='migrate') DESC, update_id
 			LIMIT 1 FOR UPDATE SKIP LOCKED
 		)
@@ -108,13 +132,14 @@ func (s Updates) ProcessOne(ctx context.Context) (bool, error) {
 			if err != nil || tag.RowsAffected() != 1 || apply == nil {
 				return err
 			}
-			return apply(work, tx)
+			err = apply(work, tx)
+			if kind == "setup" && errors.Is(err, teams.ErrChatConflict) {
+				return nil // the binding was blocked while Telegram was being checked
+			}
+			return err
 		})
 	}
 	if err != nil {
-		if errors.Is(err, teams.ErrChatConflict) {
-			slog.Warn("Telegram migration conflicts with another chat binding", "update_id", id)
-		}
 		// A canceled worker can also leave the lease for the next process.
 		_, retryErr := s.Pool.Exec(ctx, `UPDATE telegram_inbox SET status='PENDING',
 			lease_until=NULL,run_at=now()+make_interval(secs=>$3)

@@ -45,10 +45,18 @@ func (m member) present() (bool, error) {
 	return false, unavailable
 }
 
-func (m member) canDeliver() bool {
+func (m member) canSend() bool {
 	// Group administrators can send by default. can_send_messages is
 	// normally only present for restricted members.
-	return m.Status == "administrator" && m.CanPin && (m.CanSend == nil || *m.CanSend)
+	if m.Status == "administrator" {
+		return m.CanSend == nil || *m.CanSend
+	}
+	present, err := m.present()
+	return err == nil && present && m.CanSend != nil && *m.CanSend
+}
+
+func (m member) canDeliver() bool {
+	return m.Status == "administrator" && m.CanPin && m.canSend()
 }
 
 func (m Membership) lookup(ctx context.Context, chatID, userID int64) (member, error) {
