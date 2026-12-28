@@ -102,16 +102,17 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
     return list.items.filter(g => g.teamId === teamId && (g.status === 'DRAFT' || g.status === 'PUBLISHED'));
   }
 
-  async function readManagedGame(id: string, signal: AbortSignal) {
+  async function readManagedGame(id: string, signal: AbortSignal, allowCancellation = false) {
     const detail = await api.get('/teams/{teamId}/games/{gameId}', { path: { teamId, gameId: id } }, signal);
     signal.throwIfAborted();
-    return checkedDetail(id, detail);
+    return checkedDetail(id, detail, allowCancellation);
   }
 
-  function checkedDetail(id: string, detail: Schema['GameDetail']) {
+  function checkedDetail(id: string, detail: Schema['GameDetail'], allowCancellation = false) {
     const { game, management, lineup } = detail;
     if (game.teamId !== teamId || game.gameId !== id || game.status !== 'PUBLISHED' ||
-        Date.parse(game.conditions.startsAt) <= Date.now() || !game.actions.canManage || !management || !lineup ||
+        (Date.parse(game.conditions.startsAt) <= Date.now() && !(allowCancellation && game.actions.canCancel)) ||
+        !game.actions.canManage || !management || !lineup ||
         (!team.canManageTeam && game.captain?.memberId !== team.memberId)) throw new ApiError(403);
     return { ...detail, management, lineup };
   }
@@ -121,7 +122,13 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
   }
 
   async function manage(id: string, signal: AbortSignal) {
-    const detail = await readManagedGame(id, signal);
+    const detail = await readManagedGame(id, signal, true);
+    if (Date.parse(detail.game.conditions.startsAt) <= Date.now()) {
+      if (!detail.game.actions.canCancel) throw new ApiError(403);
+      setReason('');
+      show({ kind: 'cancel', game: detail.game });
+      return;
+    }
     const members = await api.get('/teams/{teamId}/members', { path, query: { gameId: id } }, signal);
     signal.throwIfAborted();
     updateGame(detail.game);
@@ -226,7 +233,7 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
           throw new ApiError(403);
         }
         if (gameId) {
-          await readManagedGame(gameId, signal);
+          await readManagedGame(gameId, signal, screen.kind === 'cancel');
         } else if (screen.kind === 'preview') {
           const current = await readGames(signal);
           if (screen.drafts.every(d =>
@@ -405,7 +412,7 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
       path: { teamId, gameId: game.gameId }, body: { expectedVersion: game.version, reason: reason.trim() },
     });
     void run(async signal => {
-      if (gameId && !(await readManagedGame(gameId, signal)).game.actions.canCancel) throw new ApiError(403);
+      if (gameId && !(await readManagedGame(gameId, signal, true)).game.actions.canCancel) throw new ApiError(403);
       await send(signal);
       if (gameId) return close();
       setGames(old => old.filter(g => g.gameId !== game.gameId));
@@ -479,7 +486,8 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
                   {g.status === 'PUBLISHED' && g.actions.canManage && Date.parse(g.conditions.startsAt) > Date.now() &&
                     <button className="action" onClick={() => run(signal => manage(g.gameId, signal))}>Бронь и состав</button>}
                   <div className="cap-buttons">
-                    {g.actions.canManage && <button className="action" onClick={() => edit(g)}>Изменить</button>}
+                    {g.actions.canManage && (g.status === 'DRAFT' || Date.parse(g.conditions.startsAt) > Date.now()) &&
+                      <button className="action" onClick={() => edit(g)}>Изменить</button>}
                     {g.status === 'PUBLISHED' && g.actions.canCancel && <button className="cap-error"
                       onClick={() => { setReason(''); show({ kind: 'cancel', game: g }); }}>Отменить игру</button>}
                   </div>

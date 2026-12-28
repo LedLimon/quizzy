@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { Schema } from '../api/client';
 
 const reasons = {
@@ -26,6 +26,13 @@ export function Roster({ game, lineup, members, add, remove }: Props) {
   const paused = game.bookingStatus === 'DECLINED' || mainCount > capacity;
   const full = mainCount >= capacity || waitingCount > 0;
   const registered = new Set([...lineup.main, ...lineup.waitlist].map(p => p.memberId));
+  const available = members.filter(m => !registered.has(m.memberId));
+  const selectedMember = available.find(m => m.memberId === member)?.memberId;
+  const selectedInviter = members.find(m => m.memberId === inviter)?.memberId;
+  useEffect(() => {
+    if (!selectedMember) setMember('');
+    if (!selectedInviter) setInviter('');
+  }, [selectedMember, selectedInviter]);
   const options = (people: Schema['Member'][]) => people.map(m =>
     <option key={m.memberId} value={m.memberId}>{m.displayName}</option>);
 
@@ -64,17 +71,20 @@ export function Roster({ game, lineup, members, add, remove }: Props) {
         {guest ? <>
           <label>Имя гостя<input value={name} onChange={e => setName(e.target.value)} /></label>
           <label>Кто пригласил
-            <select value={inviter} onChange={e => setInviter(e.target.value)}>
+            <select value={selectedInviter ?? ''} onChange={e => setInviter(e.target.value)}>
               <option value="">Не указан</option>{options(members)}
             </select>
           </label>
         </> : <label>Участник команды
-          <select value={member} onChange={e => setMember(e.target.value)}>
-            <option value="">Выберите участника</option>{options(members.filter(m => !registered.has(m.memberId)))}
+          <select value={selectedMember ?? ''} onChange={e => setMember(e.target.value)}>
+            <option value="">Выберите участника</option>{options(available)}
           </select>
         </label>}
-        <button className="cap-primary" disabled={guest ? !name.trim() : !member}
-          onClick={() => add(guest ? { guestName: name.trim(), invitedBy: inviter || undefined } : { memberId: member })}>
+        <button className="cap-primary" disabled={guest ? !name.trim() : !selectedMember}
+          onClick={() => {
+            if (guest) add({ guestName: name.trim(), invitedBy: selectedInviter });
+            else if (selectedMember) add({ memberId: selectedMember });
+          }}>
           {guest ? 'Записать гостя' : 'Записать участника'}
         </button>
       </section>}

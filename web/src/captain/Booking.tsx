@@ -23,10 +23,11 @@ export function Booking({ game, management, save }: Props) {
   const count = seats === '' ? null : Number(seats);
   const invalid = count !== null && (!Number.isSafeInteger(count) || count < 1);
   const below = count !== null && count < minToBook;
-  const missing = minToBook - roster.mainCount;
   const declined = bookingStatus === 'DECLINED';
   const requested = bookingStatus === 'REQUESTED';
   const confirmed = bookingStatus === 'CONFIRMED';
+  const minimum = confirmed ? Math.min(minToBook, roster.capacity) : minToBook;
+  const missing = minimum - roster.mainCount;
   const url = conditions.organizerUrl;
   const host = url && domain(url);
   const overdue = bookingDeadlineAt && Date.parse(bookingDeadlineAt) <= Date.now();
@@ -54,7 +55,7 @@ export function Booking({ game, management, save }: Props) {
         onChange={event => { setSeats(event.target.value); setAccept(false); }} aria-invalid={invalid} />
     </label>
     {invalid ? <p className="cap-error">Введите целое число от 1 или оставьте поле пустым.</p> : <>
-      {below && <label className="cap-check">
+      {below && (!confirmed || count !== confirmedSeats) && <label className="cap-check">
         <input type="checkbox" checked={accept} onChange={event => setAccept(event.target.checked)} />
         Согласен на состав меньше минимума ({minToBook})
       </label>}

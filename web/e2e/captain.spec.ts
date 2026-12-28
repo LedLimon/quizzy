@@ -94,6 +94,7 @@ async function setup(page: Page) {
         }
         return ok(detail);
       }
+      case path + '/cancel': return ok({ ...detail, game: { ...game, status: 'CANCELLED' } });
       case path + '/reminders': return ok({ acceptedAt: '2026-12-21T14:00:00Z' }, 202);
       case path + '/registrations': {
         const { guestName, memberId } = req.postDataJSON();
@@ -247,7 +248,9 @@ test('срочный срок при недоборе, подтверждени�
   expect(writes).toEqual([]);
   await dialog(page).getByLabel(/Согласен на состав/).check();
   await button(page, 'Бронь подтверждена').tap();
-  await expect(dialog(page)).toContainText('Проверьте число мест');
+  await expect(dialog(page)).toContainText('3 из 3');
+  await expect(dialog(page)).not.toContainText('До минимума не хватает');
+  await expect(dialog(page)).not.toContainText('Проверьте число мест');
   expect(writes[0].body).toEqual({ expectedVersion: 4, confirmedSeats: 3, status: 'CONFIRMED', acceptBelowMinimum: true });
 });
 
@@ -329,6 +332,27 @@ test('участник, гость с пригласившим и подтвер
   expect(new Set(writes.map(w => w.key)).size).toBe(3);
 });
 
+test('обновление участников исключает выбывшего игрока и пригласившего', async ({ page }) => {
+  const { members, players, writes } = await setup(page);
+  await manage(page);
+  await button(page, 'Состав').tap();
+  const id = players[4].memberId!;
+  await dialog(page).getByLabel('Участник команды').selectOption(id);
+  await button(page, 'Гость').tap();
+  await dialog(page).getByLabel('Имя гостя').fill('Никита');
+  await dialog(page).getByLabel('Кто пригласил').selectOption(id);
+  members.splice(members.findIndex(m => m.memberId === id), 1);
+  await button(page, 'Обновить игру').tap();
+  await expect(dialog(page).getByLabel('Кто пригласил')).toHaveValue('');
+  await button(page, 'Участник').tap();
+  await expect(dialog(page).getByLabel('Участник команды')).toHaveValue('');
+  await expect(button(page, 'Записать участника')).toBeDisabled();
+  await button(page, 'Гость').tap();
+  await button(page, 'Записать гостя').tap();
+  await expect(dialog(page)).toContainText('Никита · гость');
+  expect(writes.map(w => w.body)).toEqual([{ guestName: 'Никита' }]);
+});
+
 async function assignedCaptain(page: Page) {
   const state = await setup(page);
   const { task, game, items } = state;
@@ -349,6 +373,24 @@ async function assignedCaptain(page: Page) {
   await expect(page.getByRole('button', { name: 'Управление', exact: true })).toHaveCount(0);
   return state;
 }
+
+test('после старта назначенный капитан может только подтвердить отмену игры', async ({ page }) => {
+  const { game, writes } = await assignedCaptain(page);
+  game.conditions.startsAt = '2026-12-21T13:00:00Z';
+  game.conditions.endsAt = '2026-12-21T16:00:00Z';
+  game.actions.canRemind = game.actions.canJoin = false;
+  await page.getByRole('button', { name: game.conditions.title, exact: true }).tap();
+  await page.getByRole('button', { name: 'Управлять игрой' }).tap();
+  await expect(dialog(page)).toContainText('Отменить «' + game.conditions.title);
+  await expect(button(page, 'Состав')).toHaveCount(0);
+  await expect(button(page, 'Условия, лимиты и капитан')).toHaveCount(0);
+  await expect(button(page, 'Подтвердить отмену')).toBeDisabled();
+  await dialog(page).getByLabel('Причина отмены').fill('Площадка закрылась');
+  await button(page, 'Подтвердить отмену').tap();
+  await expect(dialog(page)).toHaveCount(0);
+  expect(writes).toMatchObject([{ method: 'POST', path: path + '/cancel',
+    body: { expectedVersion: game.version, reason: 'Площадка закрылась' } }]);
+});
 
 test('назначение на одну игру и передача без прав на команду', async ({ page }) => {
   const { reads, game, players, writes, detail, management } = await assignedCaptain(page);

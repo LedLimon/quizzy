@@ -192,7 +192,8 @@ export function PlayerGames({ session, profile, tab, filter, opened, open, close
   const team = profile.me.teams.find(t => t.teamId === game?.teamId);
   const now = Date.now();
   const canEdit = game?.actions.canManage && game.status === 'PUBLISHED' && !!shownDetail?.value?.management &&
-    Date.parse(game.conditions.startsAt) > now && (team?.canManageTeam || game.captain?.memberId === team?.memberId);
+    (Date.parse(game.conditions.startsAt) > now || game.actions.canCancel) &&
+    (team?.canManageTeam || game.captain?.memberId === team?.memberId);
   const selectedTeam = profile.me.teams.find(t => t.teamId === filter);
   const assigned = useMemo(() => items?.map(item => item.game).filter(g =>
     g.teamId === filter && g.actions.canManage && g.captain?.memberId === selectedTeam?.memberId) ?? [],
