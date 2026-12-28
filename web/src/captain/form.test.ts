@@ -10,7 +10,6 @@ const data: EditorData = {
   defaults: {
     minToBook: 4, capacity: 8, deadlineMinutesBeforeStart: null, waitlistEnabled: true,
     reminders: { localTime: '12:00', dayBefore: false, twoHoursBefore: false },
-    showAddress: true, showPrice: true,
   },
 };
 const online = {

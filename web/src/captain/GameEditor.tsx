@@ -22,7 +22,7 @@ export function GameEditor({ data, save, serverErrors, clearError }: Props) {
   const zone = team.timeZone;
   const template = templates.find(t => t.key === form.templateKey);
 
-  function deadline(start: string, defaults: Schema['Defaults']) {
+  function deadline(start: string, defaults: EditorData['defaults']) {
     const time = toInstant(start, zone);
     return time && defaults.deadlineMinutesBeforeStart
       ? localTime(Date.parse(time) - defaults.deadlineMinutesBeforeStart * 60000, zone) : '';

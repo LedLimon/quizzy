@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { ApiError } from '../api/client';
 import type { Schema } from '../api/client';
 import { activeRegistration, gameKey, loadGame, loadGames } from '../api/games';
-import type { GameTarget, ScheduleItem } from '../api/games';
+import type { ScheduleItem } from '../api/games';
+import { ManagedGame } from '../captain/Schedule';
 import { GameCard } from '../shared/GameCard';
 import { StateMessage } from '../shared/StateMessage';
 import type { Session } from '../telegram/session';
@@ -41,7 +42,7 @@ function overlapWarning(item?: ScheduleItem) {
   return possible ? 'Возможное пересечение по времени' : 'Пересечение по времени';
 }
 
-export function PlayerGames({ session, profile, tab, filter, opened, open, close, accessError, showAll, resetTeam, onManageGame }: {
+export function PlayerGames({ session, profile, tab, filter, opened, open, close, accessError, showAll, resetTeam }: {
   session: Session;
   profile: Profile;
   tab: Tab;
@@ -52,7 +53,6 @@ export function PlayerGames({ session, profile, tab, filter, opened, open, close
   accessError: (error: unknown) => boolean;
   showAll: () => void;
   resetTeam: () => void;
-  onManageGame?: (target: GameTarget) => void;
 }) {
   const [feeds, setFeeds] = useState<Partial<Record<Tab, Feed>>>({});
   const [failed, setFailed] = useState('');
@@ -114,6 +114,11 @@ export function PlayerGames({ session, profile, tab, filter, opened, open, close
     loadGame(session.api, opened, signal).then(
       value => {
         if (signal.aborted || revision !== latest.current) return;
+        if (gameKey(value.game) !== requestKey) {
+          accessError(new ApiError(403));
+          return;
+        }
+        if (!value.game.actions.canManage || !value.management) setManaging(undefined);
         setDetail({ key: requestKey, value });
       },
       error => {
@@ -157,7 +162,8 @@ export function PlayerGames({ session, profile, tab, filter, opened, open, close
 
   const selectedItem = items?.find(item => gameKey(item.game) === requestKey);
   const game = shownDetail?.value?.game;
-  const management = game?.actions.canManage ? shownDetail?.value?.management : null;
+  const team = profile.me.teams.find(t => t.teamId === game?.teamId);
+  const canEdit = game?.actions.canManage && game.status === 'PUBLISHED' && !!shownDetail?.value?.management;
   const now = Date.now();
 
   return (
@@ -167,30 +173,23 @@ export function PlayerGames({ session, profile, tab, filter, opened, open, close
         teamId={filter} resetTeam={resetTeam} hidden={tab !== 'all' || !!opened} />
       {opened ? (
         <div className="opened-game">
-          <button type="button" className="game-text-action" onClick={managing ? () => setManaging(undefined) : close}>
-            {managing ? 'К карточке игры' : 'К расписанию'}
+          <button type="button" className="game-text-action" onClick={close}>
+            К расписанию
           </button>
           {shownDetail?.error && <StateMessage kind="error" title={shownDetail.error}
             action={{ label: 'Повторить', onClick: refresh }} />}
           {!shownDetail && <StateMessage kind="loading" title="Загружаем карточку…" />}
-          {game && managing === requestKey && management ? (
-            <section className="game-management">
-              <h2>Управление игрой</h2>
-              <p>{game.conditions.title} · {game.teamName}</p>
-              <p>Лимит команды · {management.capacity}</p>
-              <p>Минимум для заявки · {game.minToBook}</p>
-              {management.bookingDeadlineAt && <p>Срок брони · {new Intl.DateTimeFormat('ru-RU', {
-                timeZone: game.timeZone, dateStyle: 'medium', timeStyle: 'short',
-              }).format(new Date(management.bookingDeadlineAt))}</p>}
-            </section>
-          ) : game && (
+          {game && team && canEdit && managing === requestKey && (
+            <ManagedGame key={requestKey} team={team} api={session.api} gameId={game.gameId}
+              accessError={accessError} close={() => { setManaging(undefined); refresh(); }} />
+          )}
+          {game && (
             <GameCard game={game} details={shownDetail?.value} overlap={overlapWarning(selectedItem)}
               onShowOverlap={selectedItem ? () => showOverlap(selectedItem) : undefined}
-              action={renderAction(game)} manage={game.actions.canManage && (
-                <button className="game-text-action" type="button" onClick={() => {
-                  if (onManageGame) onManageGame({ teamId: game.teamId, gameId: game.gameId });
-                  else setManaging(requestKey);
-                }}>Управлять игрой</button>
+              action={renderAction(game)} manage={canEdit && (
+                <button className="game-text-action" type="button" onClick={() => setManaging(requestKey)}>
+                  Управлять игрой
+                </button>
               )} />
           )}
         </div>
