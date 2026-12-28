@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { Schema } from '../api/client';
-import { activeRegistration, gameKey } from '../api/games';
+import { activeRegistration, canJoin, gameKey } from '../api/games';
 import type { useRegistration } from './useRegistration';
 
 export function GameActions({ game, registration }: {
@@ -11,9 +11,9 @@ export function GameActions({ game, registration }: {
   const [confirmId, setConfirmId] = useState<string>();
   const state = registration.actions[gameKey(game)];
   const canLeave = !!myRegistration && game.actions.canLeave;
-  const canJoin = !myRegistration && game.actions.canJoin;
+  const join = !myRegistration && canJoin(game);
   const warn = canLeave && myRegistration.status === 'MAIN' && game.actions.warnBeforeLeave;
-  if (!canLeave && !canJoin && !state?.notice && !state?.pending) return null;
+  if (!canLeave && !join && !state?.notice && !state?.pending) return null;
 
   const label = canLeave ? (myRegistration.status === 'WAITLIST' ? 'Выйти из резерва' : 'Выписаться')
     : game.roster.mainCount < game.roster.capacity ? 'Записаться' : 'Встать в резерв';
@@ -31,7 +31,7 @@ export function GameActions({ game, registration }: {
           }}>Подтвердить выход</button>
           <button className="game-text-action" type="button" onClick={() => setConfirmId(undefined)}>Остаться в составе</button>
         </div>
-      ) : (canJoin || canLeave || state?.pending) && (
+      ) : (join || canLeave || state?.pending) && (
         <button className="action" type="button" disabled={state?.pending} onClick={() => {
           if (warn) setConfirmId(myRegistration.registrationId);
           else registration.change(game);

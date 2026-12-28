@@ -33,7 +33,7 @@ func StartTelegram(ctx context.Context, mux *http.ServeMux, db *pgxpool.Pool, cf
 	}
 	updates := telegram.Updates{
 		Pool: db, Client: client,
-		Teams: teams.Connector{Pool: db, Telegram: client, Delivery: delivery.Queue{}, Now: time.Now},
+		Teams: teams.Connector{Pool: db, Telegram: client, Delivery: delivery.Queue{}, Now: time.Now, DefaultTimeZone: cfg.DefaultTimeZone},
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	var group sync.WaitGroup

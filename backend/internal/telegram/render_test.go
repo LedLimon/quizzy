@@ -233,6 +233,13 @@ func TestPinRendererTextLength(t *testing.T) {
 	initial := mustRenderPin(t, schedule, PinText)
 	game.Status += strings.Repeat("&", 4096-len(utf16.Encode([]rune(initial.PreviewText))))
 	atLimit := mustRenderPin(t, schedule, PinText)
+	if atLimit.Size != (PinSize{Format: PinText, Used: 4096, Limit: 4096}) {
+		t.Fatal(atLimit.Size)
+	}
+	rich := mustRenderPin(t, schedule, PinRich)
+	if rich.Size != (PinSize{Format: PinRich, Used: utf8.RuneCountInString(rich.PreviewText), Limit: 32768}) {
+		t.Fatal(rich.Size)
+	}
 	if atLimit.Compact || len([]rune(atLimit.Text)) <= 4096 || len(utf16.Encode([]rune(atLimit.PreviewText))) != 4096 {
 		t.Fatal("expected the limit to count UTF-16 units after entity parsing")
 	}

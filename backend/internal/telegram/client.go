@@ -24,6 +24,13 @@ type Client struct {
 
 func decimal(id int64) string { return strconv.FormatInt(id, 10) }
 
+// Keep only machine-readable fields from an explicit Bot API rejection.
+type rejection struct {
+	code, retryAfter int
+}
+
+func (*rejection) Error() string { return "Telegram request rejected" }
+
 // Never propagate transport errors, response text or redirect the token.
 func (m Membership) call(ctx context.Context, method string, form url.Values, result any, timeout time.Duration) error {
 	if m.Token == "" {
@@ -41,15 +48,22 @@ func (m Membership) call(ctx context.Context, method string, form url.Values, re
 		return unavailable
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return unavailable
-	}
 	var reply struct {
-		OK     bool            `json:"ok"`
-		Result json.RawMessage `json:"result"`
+		OK         *bool           `json:"ok"`
+		Result     json.RawMessage `json:"result"`
+		Code       int             `json:"error_code"`
+		Parameters struct {
+			RetryAfter int `json:"retry_after"`
+		} `json:"parameters"`
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if err != nil || json.Unmarshal(body, &reply) != nil || !reply.OK || len(reply.Result) == 0 || string(reply.Result) == "null" {
+	if err != nil || json.Unmarshal(body, &reply) != nil || reply.OK == nil {
+		return unavailable
+	}
+	if !*reply.OK && reply.Code >= 400 && reply.Code < 500 && (resp.StatusCode == reply.Code || resp.StatusCode == http.StatusOK) {
+		return &rejection{reply.Code, reply.Parameters.RetryAfter}
+	}
+	if resp.StatusCode != http.StatusOK || !*reply.OK || len(reply.Result) == 0 || string(reply.Result) == "null" {
 		return unavailable
 	}
 	if result != nil && json.Unmarshal(reply.Result, result) != nil {
@@ -61,7 +75,7 @@ func (m Membership) call(ctx context.Context, method string, form url.Values, re
 func (c *Client) Configure(ctx context.Context, webhookURL, secret string) error {
 	var me user
 	if c.call(ctx, "getMe", nil, &me, 5*time.Second) != nil || !me.IsBot || me.ID <= 0 ||
-		!strings.EqualFold(me.Username, strings.TrimPrefix(c.Username, "@")) {
+		!strings.EqualFold(me.Username, c.Username) {
 		return errors.New("cannot verify configured Telegram bot")
 	}
 	c.BotID, c.Username = me.ID, me.Username
@@ -83,9 +97,12 @@ func (c *Client) Configure(ctx context.Context, webhookURL, secret string) error
 }
 
 type chat struct {
-	ID    int64  `json:"id"`
-	Type  string `json:"type"`
-	Title string `json:"title"`
+	ID          int64  `json:"id"`
+	Type        string `json:"type"`
+	Title       string `json:"title"`
+	Permissions struct {
+		CanSend bool `json:"can_send_messages"`
+	} `json:"permissions"`
 }
 
 func (g chat) group() bool {
@@ -105,7 +122,10 @@ func (c Client) CheckSetup(ctx context.Context, chatID, actorID int64) (teams.Se
 	if err != nil {
 		return teams.SetupInfo{}, err
 	}
-	if !bot.User.IsBot || !bot.canDeliver() {
+	if !bot.User.IsBot || !bot.canSendIn(g) {
+		return teams.SetupInfo{}, teams.ErrBotCannotSend
+	}
+	if !bot.canDeliver() {
 		return teams.SetupInfo{}, teams.ErrBotRights
 	}
 	actor, err := c.lookup(ctx, chatID, actorID)

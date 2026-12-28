@@ -1,8 +1,8 @@
+import { ApiError } from './client';
 import type { Client, Schema } from './client';
 
 export type ScheduleItem = { game: Schema['Game']; overlaps?: Schema['PersonalPage']['items'][number]['overlaps'] };
 export type GameTarget = Pick<Schema['Game'], 'teamId' | 'gameId'>;
-export type RegistrationIntent = GameTarget & { registrationId?: string };
 
 const gameRoute = '/teams/{teamId}/games/{gameId}';
 const registrationRoute = '/teams/{teamId}/games/{gameId}/registrations/me';
@@ -11,35 +11,53 @@ export function gameKey({ teamId, gameId }: GameTarget) {
   return teamId + '/' + gameId;
 }
 
-export function loadGame(api: Client, { teamId, gameId }: GameTarget, signal: AbortSignal) {
-  return api.get(gameRoute, { path: { teamId, gameId } }, signal);
+export async function loadGame(api: Client, { teamId, gameId }: GameTarget, signal: AbortSignal) {
+  const detail = await api.get(gameRoute, { path: { teamId, gameId } }, signal);
+  if (detail.game.teamId !== teamId || detail.game.gameId !== gameId) throw new ApiError(403);
+  return detail;
 }
 
-export function prepareRegistration(api: Client, { teamId, gameId, registrationId }: RegistrationIntent) {
+export function isNotFound(error: unknown) {
+  return error instanceof ApiError && error.status === 404 && error.detail?.code === 'NOT_FOUND';
+}
+
+export function prepareRegistration(api: Client, { teamId, gameId, myRegistration, actions }: Schema['Game']) {
   const path = { teamId, gameId };
-  return registrationId
-    ? api.command('delete', registrationRoute, { path, query: { registrationId } })
-    : api.command('put', registrationRoute, { path });
+  if (!myRegistration || myRegistration.status === 'LEFT') {
+    return api.command('put', registrationRoute, { path });
+  }
+  return api.command('delete', registrationRoute, { path, query: {
+    registrationId: myRegistration.registrationId,
+    expectedStatus: myRegistration.status,
+    expectedWarnBeforeLeave: actions.warnBeforeLeave,
+  } });
 }
 
 export function activeRegistration(game: Schema['Game']) {
   return game.myRegistration?.status === 'LEFT' ? null : game.myRegistration;
 }
 
+export function canJoin(game: Schema['Game']) {
+  return game.actions.canJoin && game.bookingStatus !== 'DECLINED' && game.roster.mainCount <= game.roster.capacity;
+}
+
+export function hasFreeSeat(game: Schema['Game'], now: number) {
+  return game.status === 'PUBLISHED' && Date.parse(game.conditions.startsAt) > now
+    && game.bookingStatus !== 'DECLINED' && game.roster.mainCount < game.roster.capacity;
+}
+
 export function applyRegistration(game: Schema['Game'], result: Schema['RegistrationChange']): Schema['Game'] {
-  const myRegistration = result.registration.status === 'LEFT' ? null : result.registration;
+  if (result.rosterVersion <= game.rosterVersion) return game;
+  // The mutation contains neither a new price estimate nor the caller's permissions.
+  // Wait for the next card or schedule response before offering another action.
   return {
     ...game,
-    myRegistration,
+    myRegistration: result.registration.status === 'LEFT' ? null : result.registration,
     roster: result.roster,
     rosterVersion: result.rosterVersion,
     bookingStatus: result.bookingStatus,
-    actions: {
-      ...game.actions,
-      canJoin: !myRegistration && (game.waitlistEnabled || result.roster.mainCount < result.roster.capacity),
-      canLeave: !!myRegistration,
-      warnBeforeLeave: myRegistration?.status === 'MAIN' && result.bookingStatus === 'CONFIRMED',
-    },
+    estimate: null,
+    actions: { ...game.actions, canJoin: false, canLeave: false, warnBeforeLeave: false },
   };
 }
 

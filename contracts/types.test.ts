@@ -25,5 +25,11 @@ const missingId: Leave = {};
 const registration = card.game.myRegistration;
 if (registration?.status === "WAITLIST") {
   const position: number = registration.position;
-  const query: Leave = { registrationId: registration.registrationId };
+  // @ts-expect-error Promotion preserves the registration ID, so ID alone is insufficient.
+  const missingState: Leave = { registrationId: registration.registrationId };
+  const query: Leave = {
+    registrationId: registration.registrationId,
+    expectedStatus: registration.status,
+    expectedWarnBeforeLeave: card.game.actions.warnBeforeLeave,
+  };
 }

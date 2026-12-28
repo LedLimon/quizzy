@@ -51,6 +51,7 @@ type PinSchedule struct {
 // roster order. Details are optional display fields such as venue and price.
 type PinGame struct {
 	ID             string
+	TimeZone       string // Snapshot at publication. Empty uses the schedule's zone.
 	StartsAt       time.Time
 	EndsAt         time.Time // An ongoing game may have started before local midnight.
 	Title          string
@@ -64,9 +65,17 @@ type PinGame struct {
 	Details        []string
 }
 
+// PinSize counts the visible text in the units of the selected format.
+type PinSize struct {
+	Format PinFormat `json:"format"`
+	Used   int       `json:"used"`
+	Limit  int       `json:"limit"`
+}
+
 // PinPayload provides the same visible text to the preview and to Telegram.
 // Its JSON fields can be embedded directly in a send or edit request.
 type PinPayload struct {
+	Size        PinSize         `json:"-"`
 	PreviewText string          `json:"-"`
 	Compact     bool            `json:"-"`
 	Text        string          `json:"text,omitempty"`
@@ -124,6 +133,7 @@ func Render(schedule PinSchedule, format PinFormat) (PinPayload, error) {
 
 	entries := make([]pinEntry, 0, len(games))
 	seen := make(map[string]bool, len(games))
+	mixedZones := false
 	for _, game := range games {
 		id, err := pinCallbackID(game.ID)
 		if err != nil {
@@ -141,6 +151,17 @@ func Render(schedule PinSchedule, format PinFormat) (PinPayload, error) {
 		if title == "" || status == "" || game.Capacity < 1 {
 			return PinPayload{}, fmt.Errorf("для игры %q нужны название, статус и рабочий лимит", id)
 		}
+		// The scheduling window follows the team. Display the original wall
+		// time of games published before a change of team settings.
+		if game.TimeZone != "" && game.TimeZone != location.String() {
+			zone, err := time.LoadLocation(game.TimeZone)
+			if err != nil || game.TimeZone == "Local" {
+				return PinPayload{}, fmt.Errorf("неверная зона игры %q", id)
+			}
+			mixedZones = true
+			when = when.In(zone)
+			status += " · " + game.TimeZone
+		}
 		entry := pinEntry{
 			when:         when.Format("02.01 15:04"),
 			title:        title,
@@ -153,6 +174,9 @@ func Render(schedule PinSchedule, format PinFormat) (PinPayload, error) {
 		}
 		entry.buttons = pinActions(game, id, entry, format)
 		entries = append(entries, entry)
+	}
+	if mixedZones {
+		header += " · " + location.String()
 	}
 	return renderPin(header, entries, PinButton{Text: "Мои игры", URL: schedule.MyGamesURL}, format)
 }
@@ -214,12 +238,16 @@ func renderPin(header string, entries []pinEntry, appButton PinButton, format Pi
 	} {
 		paragraphs := pinParagraphs(header, entries, fields.details, fields.names, fields.shortTitles)
 		preview := strings.Join(paragraphs, "\n\n")
-		fits := format == PinText && pinUTF16Length(preview) <= pinTextLimit ||
-			format == PinRich && utf8.RuneCountInString(preview) <= pinRichTextLimit
-		if !fits {
+		size := PinSize{Format: format}
+		if format == PinText {
+			size.Used, size.Limit = pinUTF16Length(preview), pinTextLimit
+		} else {
+			size.Used, size.Limit = utf8.RuneCountInString(preview), pinRichTextLimit
+		}
+		if size.Used > size.Limit {
 			continue
 		}
-		payload := PinPayload{PreviewText: preview, Compact: !fields.details}
+		payload := PinPayload{PreviewText: preview, Compact: !fields.details, Size: size}
 		if format == PinText {
 			payload.Text = html.EscapeString(preview)
 			payload.ParseMode = "HTML"

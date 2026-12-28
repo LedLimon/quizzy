@@ -20,40 +20,67 @@ func (s Updates) prepare(ctx context.Context, id int64, kind string, e event) (o
 	switch kind {
 	case "setup":
 		plan, err := s.Teams.PrepareSetup(ctx, e.ChatID, e.UserID)
-		var hint string
+		var moved *teams.ChatMigrated
+		if errors.As(err, &moved) {
+			e.ChatID = moved.NewID
+			plan, err = s.Teams.PrepareSetup(ctx, e.ChatID, e.UserID)
+		}
 		switch {
+		case errors.Is(err, teams.ErrChatConflict):
+			return nil, nil
 		case errors.Is(err, teams.ErrRoleRequired):
-			hint = "Попросите администратора группы выполнить /setup."
+			return queueSetupHint(id, e.ChatID, "ROLE_REQUIRED", "PENDING"), nil
+		case errors.Is(err, teams.ErrBotCannotSend):
+			return queueSetupHint(id, e.ChatID, "BOT_RIGHTS", "FAILED"), nil
 		case errors.Is(err, teams.ErrBotRights):
-			hint = "Назначьте бота администратором, разрешите отправлять и закреплять сообщения и повторите /setup."
+			return queueSetupHint(id, e.ChatID, "BOT_RIGHTS", "PENDING"), nil
 		case errors.Is(err, teams.ErrAdminExists):
-			hint = "Чат уже подключён. Для передачи прав обратитесь к администратору команды."
+			return queueSetupHint(id, e.ChatID, "ADMIN_EXISTS", "PENDING"), nil
 		case err != nil:
 			return nil, err
-		default:
-			return func(ctx context.Context, tx pgx.Tx) error {
-				_, err := plan.Apply(ctx, tx)
-				if errors.Is(err, teams.ErrNotFound) {
-					return nil // obsolete chat or disconnected team
-				}
-				return err
-			}, nil
 		}
-		// The bot might no longer be able to send. Never retry a rejected
-		// setup as a new request for privileges after permissions change.
-		_ = s.Client.call(ctx, "sendMessage", url.Values{"chat_id": {decimal(e.ChatID)}, "text": {hint}}, nil, 4*time.Second)
-		return nil, nil
+		return func(ctx context.Context, tx pgx.Tx) error {
+			// A competing setup may win after the check. Roll back this plan's
+			// changes to the savepoint and commit only the rejection.
+			err := pgx.BeginFunc(ctx, tx, func(sub pgx.Tx) error {
+				_, err := plan.Apply(ctx, sub)
+				return err
+			})
+			if errors.Is(err, teams.ErrAdminExists) {
+				return queueSetupHint(id, e.ChatID, "ADMIN_EXISTS", "PENDING")(ctx, tx)
+			}
+			if err == teams.ErrNotFound {
+				return nil // disconnected team; a migration must retry the checks
+			}
+			return err
+		}, nil
 	case "migrate":
 		return func(ctx context.Context, tx pgx.Tx) error {
-			return teams.MigrateChat(ctx, tx, e.ChatID, e.NewChatID)
+			err := teams.MigrateChat(ctx, tx, e.ChatID, e.NewChatID)
+			switch {
+			case errors.Is(err, teams.ErrChatConflict):
+				slog.Warn("Telegram migration requires manual resolution", "update_id", id)
+				return teams.BlockChatConflict(ctx, tx, e.ChatID, e.NewChatID)
+			case errors.Is(err, teams.ErrNotFound):
+				return nil // malformed pair, retrying cannot change the IDs
+			default:
+				return err
+			}
 		}, nil
-	case "depart":
+	case "depart", "join":
 		return func(ctx context.Context, tx pgx.Tx) error {
-			return teams.Depart(ctx, tx, e.ChatID, e.UserID, e.Date)
+			return teams.MembershipChange(ctx, tx, e.ChatID, e.UserID, e.Date, id, kind == "join")
 		}, nil
 	case "bot":
 		return func(ctx context.Context, tx pgx.Tx) error {
-			return teams.BotRights(ctx, tx, e.ChatID, e.Date, id, e.Allowed)
+			// Older persisted events only have Allowed (send and pin).
+			canSend := e.Allowed || e.CanSend
+			if !canSend {
+				if err := cancelUnboundHints(ctx, tx, e.ChatID); err != nil {
+					return err
+				}
+			}
+			return teams.BotPermissions(ctx, tx, e.ChatID, e.Date, id, e.Allowed, canSend)
 		}, nil
 	case "callback":
 		// Registration commands are connected in #19. Do not imply that a
@@ -74,8 +101,12 @@ func (s Updates) ProcessOne(ctx context.Context) (bool, error) {
 	var e event
 	err := s.Pool.QueryRow(ctx, `
 		WITH candidate AS (
-			SELECT update_id FROM telegram_inbox
-			WHERE (status='PENDING' AND run_at<=now()) OR (status='PROCESSING' AND lease_until<=now())
+			SELECT update_id FROM telegram_inbox i
+			WHERE ((status='PENDING' AND run_at<=now()) OR (status='PROCESSING' AND lease_until<=now()))
+			  AND (kind IN ('callback','migrate') OR NOT EXISTS (
+				SELECT FROM telegram_pending_migration
+				WHERE (i.payload->>'ChatID')::bigint IN (old_chat_id,new_chat_id)
+			  ))
 			ORDER BY (kind='callback') DESC, (kind='migrate') DESC, update_id
 			LIMIT 1 FOR UPDATE SKIP LOCKED
 		)
@@ -84,7 +115,7 @@ func (s Updates) ProcessOne(ctx context.Context) (bool, error) {
 		FROM candidate AS c WHERE i.update_id=c.update_id
 		RETURNING i.update_id,i.attempts,i.kind,i.payload`).Scan(&id, &attempt, &kind, &e)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return s.sendSetupHint(ctx)
 	}
 	if err != nil {
 		return false, err
@@ -101,7 +132,11 @@ func (s Updates) ProcessOne(ctx context.Context) (bool, error) {
 			if err != nil || tag.RowsAffected() != 1 || apply == nil {
 				return err
 			}
-			return apply(work, tx)
+			err = apply(work, tx)
+			if kind == "setup" && errors.Is(err, teams.ErrChatConflict) {
+				return nil // the binding was blocked while Telegram was being checked
+			}
+			return err
 		})
 	}
 	if err != nil {
@@ -111,7 +146,10 @@ func (s Updates) ProcessOne(ctx context.Context) (bool, error) {
 			WHERE update_id=$1 AND attempts=$2 AND status='PROCESSING'`, id, attempt, 1<<min(attempt-1, 8))
 		return true, errors.Join(err, retryErr)
 	}
-	return true, nil
+	if kind == "setup" {
+		_, err = s.sendSetupHint(ctx)
+	}
+	return true, err
 }
 
 func (s Updates) Run(ctx context.Context) {

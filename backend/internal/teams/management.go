@@ -8,6 +8,7 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 var (
@@ -31,16 +32,37 @@ type Command struct {
 }
 
 func (m Manager) withTeam(ctx context.Context, teamID string, action Action, write bool, run func(pgx.Tx, Membership) error) error {
+	for attempt := 1; ; attempt++ {
+		err := m.teamAttempt(ctx, teamID, action, write, run)
+		var dbErr *pgconn.PgError
+		if attempt == 3 || !errors.As(err, &dbErr) || (dbErr.Code != "40P01" && dbErr.Code != "40001") {
+			return err
+		}
+	}
+}
+
+func (m Manager) teamAttempt(ctx context.Context, teamID string, action Action, write bool, run func(pgx.Tx, Membership) error) error {
 	member, err := m.Access.RequireAccess(ctx, teamID, m.UserID, action)
 	if err != nil {
 		return err
 	}
 	return pgx.BeginFunc(ctx, m.Access.Pool, func(tx pgx.Tx) error {
-		// Lock the team before any membership, in the same order as /setup.
-		// This serializes simultaneous demotions and first writes of missing rows.
 		lock := " FOR SHARE"
 		if write {
-			lock = " FOR NO KEY UPDATE"
+			// Serialize management commands (including simultaneous demotions
+			// and disconnect) separately from the roster's schedule revision.
+			// The two-key namespace is disjoint from Telegram chat locks.
+			if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(1, hashtext($1))", member.TeamID); err != nil {
+				return err
+			}
+			if action == ChangeRoles {
+				// Keep the chat binding stable against migration and /setup.
+				// A Join holding the target member must still be able to
+				// update team.schedule_revision before releasing that member.
+				lock = " FOR KEY SHARE"
+			} else {
+				lock = " FOR NO KEY UPDATE"
+			}
 		}
 		var chatID int64
 		err := tx.QueryRow(ctx, `SELECT chat_id FROM team WHERE id = $1 AND status = 'ACTIVE'`+lock, member.TeamID).Scan(&chatID)

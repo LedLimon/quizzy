@@ -45,10 +45,10 @@ func (s Service) lock(ctx context.Context, tx pgx.Tx, cmd Command, m teams.Membe
 	var assigned bool
 	err := tx.QueryRow(ctx, `
 		SELECT team_id, id, status, starts_at, roster_frozen_at IS NOT NULL,
-			captain_id IS NOT DISTINCT FROM $3, booking_status, confirmed_seats, min_to_book,
+			booking_status, confirmed_seats, min_to_book,
 			capacity, organizer_limit, waitlist_enabled, next_seq, version, roster_version
-		FROM game WHERE team_id=$1 AND id=$2 FOR UPDATE`, m.TeamID, cmd.GameID, m.MemberID).
-		Scan(&g.TeamID, &g.GameID, &g.status, &g.startsAt, &g.frozen, &assigned,
+		FROM game WHERE team_id=$1 AND id=$2 FOR UPDATE`, m.TeamID, cmd.GameID).
+		Scan(&g.TeamID, &g.GameID, &g.status, &g.startsAt, &g.frozen,
 			&g.BookingStatus, &g.seats, &g.minimum, &g.capacity, &g.organizerLimit,
 			&g.waitlist, &g.nextSeq, &g.version, &g.RosterVersion)
 	if err != nil {
@@ -61,10 +61,11 @@ func (s Service) lock(ctx context.Context, tx pgx.Tx, cmd Command, m teams.Membe
 	var manager bool
 	var chatID int64
 	err = tx.QueryRow(ctx, `
-		SELECT t.chat_id, m.role IN ('CAPTAIN','ADMIN')
+		SELECT t.chat_id, m.role IN ('CAPTAIN','ADMIN'), coalesce(current_captain(g, m), false)
 		FROM team_member m JOIN team t ON t.id=m.team_id
+		JOIN game g ON g.team_id=m.team_id AND g.id=$4
 		WHERE m.team_id=$1 AND m.id=$2 AND m.user_id=$3 AND m.active AND t.status='ACTIVE'
-		FOR SHARE OF m`, g.TeamID, g.memberID, cmd.Caller.userID).Scan(&chatID, &manager)
+		FOR SHARE OF m`, g.TeamID, g.memberID, cmd.Caller.userID, g.GameID).Scan(&chatID, &manager, &assigned)
 	if err != nil {
 		return nil, lookup(err)
 	}
@@ -184,10 +185,10 @@ func (g *game) mutate(ctx context.Context, tx pgx.Tx, userID string, m teams.Mem
 		return err
 	}
 	if g.action != "" {
-		if err := g.counts(ctx, tx); err != nil {
+		if err := g.saveRoster(ctx, tx, userID, before); err != nil {
 			return err
 		}
-		if err := g.finish(ctx, tx, userID, m, before); err != nil {
+		if err := g.refreshPin(ctx, tx, m); err != nil {
 			return err
 		}
 	}

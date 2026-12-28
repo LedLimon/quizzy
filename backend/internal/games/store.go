@@ -54,12 +54,19 @@ func newDraft(ctx context.Context, tx pgx.Tx, a actor, templateKey *string) (dra
 	return d, settings, nil
 }
 
-const draftColumns = `g.id, g.title, g.starts_at, g.ends_at, g.time_zone, g.details, g.organizer_limit,
-	g.limit_correction_reason, g.captain_id, g.note, g.min_to_book, g.capacity, g.waitlist_enabled,
+const draftColumns = `g.id, g.title, g.starts_at, g.ends_at, g.time_zone, g.city, g.details, g.organizer_limit,
+	g.limit_correction_reason, captain.id, g.note, g.min_to_book, g.capacity, g.waitlist_enabled,
 	g.reminders, g.booking_deadline_at, g.status, g.booking_status, g.version, g.roster_version, g.timing_version`
 
+// Do not lock other games when building the schedule. Lock only the member
+// whose assignment is being checked, through publication or edit.
+const lockedCaptain = `LEFT JOIN LATERAL (
+	SELECT m.id, m.display_name FROM team_member m
+	WHERE m.team_id = g.team_id AND m.id = g.captain_id AND current_captain(g, m) FOR SHARE OF m
+) captain ON true`
+
 func (d *draft) scanFields() []any {
-	return []any{&d.ID, &d.Title, &d.StartsAt, &d.EndsAt, &d.TimeZone, &d.Description, &d.OrganizerLimit,
+	return []any{&d.ID, &d.Title, &d.StartsAt, &d.EndsAt, &d.TimeZone, &d.City, &d.Description, &d.OrganizerLimit,
 		&d.LimitCorrectionReason, &d.CaptainID, &d.Note, &d.MinToBook, &d.Capacity, &d.WaitlistEnabled,
 		&d.Reminders, &d.BookingDeadlineAt, &d.Status, &d.BookingStatus, &d.Version, &d.RosterVersion, &d.TimingVersion}
 }
@@ -70,18 +77,15 @@ func (d *draft) normalizeInstants() {
 	d.BookingDeadlineAt = utc(d.BookingDeadlineAt)
 }
 
-func readDraft(ctx context.Context, tx pgx.Tx, teamID, gameID string, write bool) (draft, error) {
+func readDraft(ctx context.Context, tx pgx.Tx, teamID, gameID string) (draft, error) {
 	if !validID(gameID) {
 		return draft{}, teams.ErrNotFound
 	}
-	lock := " FOR SHARE"
-	if write {
-		lock = " FOR UPDATE"
-	}
 	d := draft{TeamID: teamID}
 	err := tx.QueryRow(ctx, `SELECT `+draftColumns+`, g.confirmed_seats, g.roster_frozen_at IS NOT NULL,
-		g.show_price, g.show_address FROM game g WHERE g.team_id = $1 AND g.id = $2`+lock, teamID, gameID).
-		Scan(append(d.scanFields(), &d.ConfirmedSeats, &d.Frozen, &d.ShowPrice, &d.ShowAddress)...)
+		g.show_price, g.show_address, g.captain_id FROM game g `+lockedCaptain+`
+		WHERE g.team_id = $1 AND g.id = $2`, teamID, gameID).
+		Scan(append(d.scanFields(), &d.ConfirmedSeats, &d.Frozen, &d.ShowPrice, &d.ShowAddress, &d.storedCaptainID)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return draft{}, teams.ErrNotFound
 	}
@@ -90,24 +94,25 @@ func readDraft(ctx context.Context, tx pgx.Tx, teamID, gameID string, write bool
 }
 
 func listManagedGames(ctx context.Context, tx pgx.Tx, a actor, from, to *time.Time, now time.Time) ([]Game, error) {
-	rows, err := tx.Query(ctx, `SELECT `+draftColumns+`, m.id, m.display_name, g.confirmed_seats
-		FROM game g LEFT JOIN team_member m ON m.team_id = g.team_id AND m.id = g.captain_id AND m.active
+	rows, err := tx.Query(ctx, `SELECT `+draftColumns+`, captain.display_name, g.confirmed_seats
+		FROM game g LEFT JOIN team_member captain ON captain.team_id = g.team_id
+			AND captain.id = g.captain_id AND current_captain(g, captain)
 		WHERE g.team_id = $1 AND g.status IN ('DRAFT','PUBLISHED')
 			AND ($2::timestamptz IS NULL OR g.starts_at >= $2)
 			AND ($3::timestamptz IS NULL OR g.starts_at < $3)
-		ORDER BY g.starts_at, g.id FOR SHARE OF g`, a.teamID, from, to)
+		ORDER BY g.starts_at, g.id`, a.teamID, from, to)
 	if err != nil {
 		return nil, err
 	}
 	entries, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (scheduledGame, error) {
 		d := scheduledGame{draft: draft{TeamID: a.teamID}}
-		var memberID, name *string
-		if err := row.Scan(append(d.scanFields(), &memberID, &name, &d.confirmedSeats)...); err != nil {
+		var name *string
+		if err := row.Scan(append(d.scanFields(), &name, &d.confirmedSeats)...); err != nil {
 			return scheduledGame{}, err
 		}
 		d.normalizeInstants()
-		if memberID != nil {
-			d.Captain = &Person{MemberID: *memberID, DisplayName: *name}
+		if d.CaptainID != nil {
+			d.Captain = &Person{MemberID: *d.CaptainID, DisplayName: *name}
 		}
 		return d, nil
 	})
@@ -132,9 +137,9 @@ func (d *draft) loadCaptain(ctx context.Context, tx pgx.Tx, required bool) error
 	}
 	var person Person
 	err := tx.QueryRow(ctx, `
-		SELECT id, display_name FROM team_member
+		SELECT id, display_name, version FROM team_member
 		WHERE team_id = $1 AND id = $2 AND active FOR SHARE`, d.TeamID, *d.CaptainID).
-		Scan(&person.MemberID, &person.DisplayName)
+		Scan(&person.MemberID, &person.DisplayName, &d.captainMemberVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if required {
 			return invalidField("fields.captainId", "Капитан должен быть активным участником команды")
@@ -148,22 +153,27 @@ func (d *draft) loadCaptain(ctx context.Context, tx pgx.Tx, required bool) error
 	return err
 }
 
-func (d *draft) insert(ctx context.Context, tx pgx.Tx) error {
+func (d *draft) insert(ctx context.Context, tx pgx.Tx, assignedAt time.Time) error {
 	return tx.QueryRow(ctx, `
 		INSERT INTO game(team_id, captain_id, join_creator_id, title, starts_at, ends_at, time_zone,
 			details, organizer_limit, limit_correction_reason, note, min_to_book, capacity,
-			waitlist_enabled, reminders, booking_deadline_at, show_price, show_address)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
-		RETURNING id, status, booking_status, version, roster_version, timing_version`,
+			waitlist_enabled, reminders, booking_deadline_at, show_price, show_address, city,
+			captain_member_version, captain_assigned_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
+			(SELECT city FROM team WHERE id = $1), $19, $20)
+		RETURNING id, status, booking_status, version, roster_version, timing_version, city`,
 		d.TeamID, d.CaptainID, d.JoinCreatorID, d.Title, d.StartsAt, d.EndsAt, d.TimeZone,
 		d.Description, d.OrganizerLimit, d.LimitCorrectionReason, d.Note, d.MinToBook, d.Capacity,
-		d.WaitlistEnabled, d.Reminders, d.BookingDeadlineAt, d.ShowPrice, d.ShowAddress).
-		Scan(&d.ID, &d.Status, &d.BookingStatus, &d.Version, &d.RosterVersion, &d.TimingVersion)
+		d.WaitlistEnabled, d.Reminders, d.BookingDeadlineAt, d.ShowPrice, d.ShowAddress, d.captainMemberVersion, assignedAt).
+		Scan(&d.ID, &d.Status, &d.BookingStatus, &d.Version, &d.RosterVersion, &d.TimingVersion, &d.City)
 }
 
-func (d *draft) update(ctx context.Context, tx pgx.Tx, timingChanged bool) error {
+func (d *draft) update(ctx context.Context, tx pgx.Tx, timingChanged bool, assignedAt *time.Time) error {
 	return tx.QueryRow(ctx, `
-		UPDATE game SET captain_id = $3, title = $4, starts_at = $5, ends_at = $6, details = $7,
+		UPDATE game SET captain_id = CASE WHEN $19::timestamptz IS NULL THEN captain_id ELSE $3 END,
+			captain_member_version = CASE WHEN $19 IS NULL THEN captain_member_version ELSE $20 END,
+			captain_assigned_at = coalesce($19, captain_assigned_at),
+			title = $4, starts_at = $5, ends_at = $6, details = $7,
 			organizer_limit = $8, limit_correction_reason = $9, note = $10,
 			min_to_book = $11, capacity = $12, waitlist_enabled = $13, reminders = $14,
 			booking_deadline_at = $15, show_price = $17, show_address = $18, version = version + 1,
@@ -173,5 +183,6 @@ func (d *draft) update(ctx context.Context, tx pgx.Tx, timingChanged bool) error
 		RETURNING version, timing_version`,
 		d.TeamID, d.ID, d.CaptainID, d.Title, d.StartsAt, d.EndsAt, d.Description, d.OrganizerLimit,
 		d.LimitCorrectionReason, d.Note, d.MinToBook, d.Capacity, d.WaitlistEnabled, d.Reminders,
-		d.BookingDeadlineAt, timingChanged, d.ShowPrice, d.ShowAddress).Scan(&d.Version, &d.TimingVersion)
+		d.BookingDeadlineAt, timingChanged, d.ShowPrice, d.ShowAddress, assignedAt, d.captainMemberVersion).
+		Scan(&d.Version, &d.TimingVersion)
 }

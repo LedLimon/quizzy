@@ -81,13 +81,22 @@ func (m Membership) allows(action Action, assigned bool) bool {
 	}
 }
 
-// A check may race a rejoin, a role change or a group migration. Apply
-// the departure only to the exact membership and chat that were checked.
+// A negative check can finish after a new positive check or promotion. Keep
+// the return and subsequent grants, but revoke pre-gap assignments even if
+// only the team role changed. A delayed older event may also have advanced
+// the version. An inactive member's old check must never cross a re-login.
 const deactivate = `
-	UPDATE team_member m SET active = false, role = 'PLAYER', version = m.version + 1,
-		verified_at = $4, updated_at = $4
+	UPDATE team_member m SET active = m.active AND (m.verified_at > $4 OR
+			(m.version > $3 AND coalesce(m.role_granted_at >= $4, false))),
+		joined_at = CASE WHEN m.verified_at > $4 THEN m.verified_at END,
+		role = CASE WHEN m.version > $3 AND m.role_granted_at >= $4 THEN m.role ELSE 'PLAYER' END,
+		role_granted_at = CASE WHEN m.version > $3 AND m.role_granted_at >= $4 THEN m.role_granted_at END,
+		revoked_version = m.version + 1, revoked_before = greatest(m.revoked_before, $4 + interval '1 microsecond'),
+		version = m.version + 1,
+		verified_at = greatest(m.verified_at, $4), updated_at = now()
 	FROM team t WHERE t.id = m.team_id AND t.chat_id = $1 AND t.status = 'ACTIVE'
-		AND m.id = $2 AND m.active AND m.version = $3`
+		AND m.id = $2 AND (m.version = $3 OR
+			($5::boolean AND m.active AND (m.revoked_version <= $3 OR m.revoked_before <= $4)))`
 
 // RequireAccess takes internal team and user IDs. Never discover or create
 // memberships by probing a team ID. Re-read permissions after the network call.
@@ -105,24 +114,25 @@ func (a Access) RequireAccess(ctx context.Context, teamID, actorID string, actio
 	if err != nil {
 		return Membership{}, lookupError(err)
 	}
+	checked := a.Now()
 	present, err := a.Members.IsMember(ctx, chatID, telegramID)
 	if err != nil {
 		return Membership{}, ErrUnavailable
 	}
 	if !present {
-		if _, err := a.Pool.Exec(ctx, deactivate, chatID, memberID, version, a.Now()); err != nil {
-			return Membership{}, ErrUnavailable
+		if _, err := a.Pool.Exec(ctx, deactivate, chatID, memberID, version, checked, true); err != nil {
+			return Membership{}, err
 		}
 		return Membership{}, ErrNotFound
 	}
 	m := Membership{chatID: chatID}
 	err = a.Pool.QueryRow(ctx, `
-		UPDATE team_member m SET verified_at = $4, updated_at = $4
+		UPDATE team_member m SET verified_at = greatest(m.verified_at, $4), updated_at = now()
 		FROM team t WHERE t.id = m.team_id AND t.chat_id = $1 AND t.status = 'ACTIVE'
 			AND m.id = $2 AND m.active AND m.version = $3
 			AND m.team_id = $5 AND m.user_id = $6
 		RETURNING t.id, t.name, t.time_zone, m.id, m.display_name, m.role`,
-		chatID, memberID, version, a.Now(), teamID, actorID).Scan(
+		chatID, memberID, version, checked, teamID, actorID).Scan(
 		&m.TeamID, &m.TeamName, &m.TimeZone, &m.MemberID, &m.DisplayName, &m.Role)
 	if err != nil {
 		return Membership{}, lookupError(err)
@@ -142,7 +152,9 @@ func lookupError(err error) error {
 	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, ErrNotFound) {
 		return ErrNotFound
 	}
-	return ErrUnavailable
+	// Preserve SQLSTATE for the transaction owner. Only a failed membership
+	// check should be reported as Telegram being unavailable.
+	return err
 }
 
 // GameCaptain reads the current captain's team_member.id scoped to BOTH ids.
@@ -164,17 +176,26 @@ func (a Access) RequireGameAccess(ctx context.Context, teamID, gameID, actorID s
 	if err != nil {
 		return Membership{}, lookupError(err)
 	}
-	current, err := a.current(ctx, actorID, []Membership{m})
+	// An ID from the game lookup alone cannot distinguish periods of
+	// membership. Recheck both the role and any post-break assignment in
+	// the same snapshot, including a break during the lookup itself.
+	var current bool
+	err = a.Pool.QueryRow(ctx, `
+		SELECT t.name, t.time_zone, m.display_name, m.role,
+			m.revoked_version = 0 OR EXISTS (
+				SELECT FROM game g WHERE g.team_id = m.team_id AND g.id = $5 AND current_captain(g, m)
+			)
+		FROM team_member m JOIN team t ON t.id = m.team_id
+		WHERE t.id = $1 AND t.chat_id = $2 AND t.status = 'ACTIVE'
+			AND m.id = $3 AND m.user_id = $4 AND m.active`,
+		m.TeamID, m.chatID, m.MemberID, actorID, gameID).Scan(&m.TeamName, &m.TimeZone, &m.DisplayName, &m.Role, &current)
 	if err != nil {
-		return Membership{}, err
+		return Membership{}, lookupError(err)
 	}
-	if len(current) == 0 {
-		return Membership{}, ErrNotFound
-	}
-	m = current[0]
-	if !m.allows(action, assigned == m.MemberID) {
+	if !m.allows(action, current && assigned == m.MemberID) {
 		return Membership{}, ErrRoleRequired
 	}
+	m.setPermissions()
 	return m, nil
 }
 
@@ -207,7 +228,7 @@ func (a Access) ForUser(ctx context.Context, actorID string) ([]Membership, erro
 	return a.current(ctx, actorID, list)
 }
 
-// A later game lookup or check of another chat can outlive an earlier grant.
+// A check of another chat can outlive an earlier grant.
 // Read the current roles in one snapshot and only for the exact bindings
 // verified by this request. Never include a newly joined or migrated chat.
 func (a Access) current(ctx context.Context, actorID string, verified []Membership) ([]Membership, error) {

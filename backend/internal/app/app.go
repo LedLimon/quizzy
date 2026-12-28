@@ -22,10 +22,7 @@ func New(db *pgxpool.Pool, cfg config.Config, now func() time.Time) *http.ServeM
 	sessions := identity.Sessions{Pool: db, Teams: access, BotToken: botToken, Now: now}
 	api.RegisterAuth(mux, sessions)
 	api.RegisterManagement(mux, sessions)
-	gameService := games.Service{Pool: db, Access: access, PinFormat: telegram.PinFormat(cfg.PinFormat)}
-	if cfg.TelegramBotUsername != "" {
-		gameService.MiniAppURL = "https://t.me/" + cfg.TelegramBotUsername + "/" + cfg.MiniAppShortName
-	}
+	gameService := games.Service{Pool: db, Access: access, PinFormat: telegram.PinFormat(cfg.PinFormat), MiniAppURL: cfg.MiniAppURL()}
 	api.RegisterGames(mux, sessions, gameService)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)

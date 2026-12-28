@@ -25,12 +25,13 @@ func RegisterGames(mux *http.ServeMux, sessions identity.Sessions, service games
 	mux.HandleFunc("POST "+team+"/schedule/publish", scheduleHandler(sessions, service.Publish))
 	mux.HandleFunc("POST "+team+"/pin/repair", WithSession(sessions, func(w http.ResponseWriter, r *http.Request, actor identity.Actor) {
 		key, ok := operationKey(r)
-		body, err := io.ReadAll(io.LimitReader(r.Body, 1))
-		if !ok || err != nil || len(body) != 0 {
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 32<<10))
+		media, _, mediaErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if !ok || err != nil || (len(body) != 0 && (mediaErr != nil || media != "application/json")) {
 			WriteError(w, invalid)
 			return
 		}
-		cmd := games.Command{Key: key, Target: r.URL.RequestURI()}
+		cmd := games.Command{Key: key, Target: r.URL.RequestURI(), Body: body}
 		pin, err := service.RepairPin(r.Context(), r.PathValue("teamId"), actor, cmd)
 		if err != nil {
 			writeGameError(w, err)
@@ -150,7 +151,7 @@ func writeGameError(w http.ResponseWriter, err error) {
 	case errors.Is(err, telegram.ErrPinOverflow):
 		status, code, message = 409, "PIN_TOO_LARGE", "Даже компактный закреп не помещается. Выбери меньше игр"
 	case errors.Is(err, games.ErrPinUnknown):
-		status, code, message = 409, "INVALID_STATE", "Проверь наличие сообщения в чате перед повторной доставкой"
+		status, code, message = 409, "INVALID_STATE", "Обнови статус доставки закрепа и проверь сообщение в чате"
 	case errors.Is(err, roster.ErrCapacity):
 		status, code, message = 409, "CAPACITY_BELOW_ROSTER", "Лимит меньше текущего состава"
 	case errors.Is(err, roster.ErrWaitlistNotEmpty):

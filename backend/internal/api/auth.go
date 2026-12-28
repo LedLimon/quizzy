@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/LedLimon/quizzy/backend/internal/identity"
 	"github.com/LedLimon/quizzy/backend/internal/teams"
@@ -135,8 +137,12 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 // WriteError uses a closed list. Database and Telegram errors may contain
 // secrets or identifying details and must not be echoed or logged verbatim.
 func WriteError(w http.ResponseWriter, err error) {
-	status, code, message := http.StatusServiceUnavailable, "MEMBERSHIP_UNAVAILABLE", "Проверка недоступна. Повтори позже"
+	requestID := uuid.NewString()
+	var status int
+	var code, message string
 	switch {
+	case errors.Is(err, teams.ErrUnavailable):
+		status, code, message = http.StatusServiceUnavailable, "MEMBERSHIP_UNAVAILABLE", "Проверка недоступна. Повтори позже"
 	case errors.Is(err, invalid):
 		status, code, message = 422, "VALIDATION_ERROR", "Проверь данные запроса"
 	case errors.Is(err, identity.ErrExpired):
@@ -151,6 +157,18 @@ func WriteError(w http.ResponseWriter, err error) {
 		status, code, message = 403, "ROLE_REQUIRED", "Недостаточно прав"
 	case errors.Is(err, teams.ErrNotFound):
 		status, code, message = 404, "NOT_FOUND", "Ресурс не найден"
+	default:
+		status, code, message = http.StatusInternalServerError, "INTERNAL_ERROR", "Ошибка сервера. Повтори запрос позже"
+		cause := "internal"
+		var dbErr *pgconn.PgError
+		if errors.As(err, &dbErr) {
+			cause = "postgres"
+			switch dbErr.Code {
+			case "40P01", "40001", "23505", "23503", "23514":
+				cause += "/" + dbErr.Code
+			}
+		}
+		slog.Error("API request failed", "requestId", requestID, "cause", cause)
 	}
-	writeJSON(w, status, map[string]any{"code": code, "message": message, "fieldErrors": []any{}, "requestId": uuid.NewString()})
+	writeJSON(w, status, map[string]any{"code": code, "message": message, "fieldErrors": []any{}, "requestId": requestID})
 }

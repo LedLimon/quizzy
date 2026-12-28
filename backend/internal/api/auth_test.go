@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 
@@ -124,6 +125,24 @@ func checkError(t *testing.T, rec *httptest.ResponseRecorder, status int, code s
 		t.Fatalf("expected %d %s, got status %d", status, code, rec.Code)
 	}
 	rejectSecrets(t, rec.Body.String())
+}
+
+func TestInternalErrorRedaction(t *testing.T) {
+	var log bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&log, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	rec := httptest.NewRecorder()
+	api.WriteError(rec, &pgconn.PgError{Code: "40P01", Message: testToken, Detail: testutil.Dima})
+	checkError(t, rec, 500, "INTERNAL_ERROR")
+	var body struct{ RequestID string }
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	rejectSecrets(t, log.String())
+	if !strings.Contains(log.String(), body.RequestID) || !strings.Contains(log.String(), "postgres/40P01") {
+		t.Fatal("expected sanitized cause and the same request ID in the log")
+	}
 }
 
 func rejectSecrets(t *testing.T, data string, additional ...string) {

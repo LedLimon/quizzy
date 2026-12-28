@@ -22,9 +22,13 @@ func (m Manager) Members(ctx context.Context, teamID, gameID string) ([]Member, 
 			if !validID(gameID) {
 				return ErrInvalid
 			}
+			// withTeam already holds the team row FOR SHARE. Captain changes
+			// need that row for writing. Waiting for the game here would invert
+			// the game -> team lock order used by roster changes.
 			err := tx.QueryRow(ctx, `
-				SELECT captain_id IS NOT DISTINCT FROM $3::uuid FROM game
-				WHERE team_id = $1 AND id = $2 FOR SHARE`, actor.TeamID, gameID, actor.MemberID).Scan(&assigned)
+				SELECT coalesce(current_captain(g, m), false) FROM game g
+				JOIN team_member m ON m.team_id = g.team_id AND m.id = $3
+				WHERE g.team_id = $1 AND g.id = $2`, actor.TeamID, gameID, actor.MemberID).Scan(&assigned)
 			if err != nil {
 				return lookupError(err)
 			}
@@ -90,8 +94,10 @@ func (m Manager) SetRole(ctx context.Context, teamID, memberID string, cmd Comma
 		}
 		before := target.Role
 		err = tx.QueryRow(ctx, `
-			UPDATE team_member SET role = $3, version = version + 1, updated_at = now()
-			WHERE team_id = $1 AND id = $2 RETURNING role, version`, teamID, memberID, role).Scan(&target.Role, &target.Version)
+			UPDATE team_member SET role = $3, version = version + 1, updated_at = now(),
+				role_granted_at = CASE WHEN $3 <> 'PLAYER' THEN $4::timestamptz END
+			WHERE team_id = $1 AND id = $2 RETURNING role, version`,
+			teamID, memberID, role, m.Access.Now()).Scan(&target.Role, &target.Version)
 		if err != nil {
 			return Member{}, err
 		}

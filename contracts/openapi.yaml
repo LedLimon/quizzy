@@ -52,6 +52,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '409': {$ref: '#/components/responses/Conflict'}
         '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/Unavailable'}
   /auth/logout:
     post:
@@ -68,6 +69,7 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
         '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/Unavailable'}
   /me:
     get:
@@ -88,6 +90,7 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/Unavailable'}
   /me/games:
     get:
@@ -117,6 +120,7 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/Unavailable'}
   /games:
     get:
@@ -148,6 +152,7 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/Unavailable'}
   /teams/{teamId}/games/{gameId}:
     parameters:
@@ -174,6 +179,7 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/Unavailable'}
     patch:
       operationId: editGame
@@ -205,6 +211,7 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
         '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/Unavailable'}
   /teams/{teamId}/games/{gameId}/result:
     parameters:
@@ -245,6 +252,7 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
         '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/Unavailable'}
   /teams/{teamId}/games/{gameId}/registrations/me:
     parameters:
@@ -274,19 +282,32 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
         '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/Unavailable'}
     delete:
       operationId: leaveGame
       summary: Снять конкретную собственную регистрацию
       description: >-
-        До старта опубликованной игры, включая отказ и конфликт мест. Сравнить registrationId с
-        активной записью под блокировкой. Уже снятая своя запись с новым ключом даёт 409
-        STALE_REGISTRATION, даже после повторного входа. Чужой ID даёт 404. Обновить карточку,
-        автоматически не повторять с другим ID.
+        До старта опубликованной игры, включая отказ и конфликт мест. Под блокировкой игры и записи
+        сверить registrationId, статус и необходимость предупреждения (MAIN при CONFIRMED).
+        При несовпадении или уже снятой своей записи с новым ключом вернуть 409 STALE_REGISTRATION.
+        Чужой ID даёт 404. После обрыва связи перечитать карточку. Повтор с исходным ключом допустим
+        только при тех же ожиданиях. При изменениях нужно новое действие игрока с новым ключом,
+        при warnBeforeLeave также явное подтверждение выхода.
       parameters:
         - {$ref: '#/components/parameters/IdempotencyKey'}
         - {$ref: '#/components/parameters/CsrfToken'}
         - {$ref: '#/components/parameters/RegistrationId'}
+        - in: query
+          name: expectedStatus
+          required: true
+          description: Статус личной записи, которую видел игрок при выходе
+          schema: {type: string, enum: [MAIN, WAITLIST]}
+        - in: query
+          name: expectedWarnBeforeLeave
+          required: true
+          description: Значение actions.warnBeforeLeave при выходе. При true игрок подтвердил предупреждение
+          schema: {type: boolean}
       responses:
         '200':
           description: Успешный ответ
@@ -300,6 +321,7 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
         '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/Unavailable'}
   /teams/{teamId}/members:
     parameters:
@@ -322,6 +344,7 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/Unavailable'}
   /teams/{teamId}/members/{id}:
     parameters:
@@ -351,6 +374,7 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
         '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/Unavailable'}
   /teams/{teamId}/settings:
     parameters:
@@ -368,6 +392,7 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/Unavailable'}
     patch:
       operationId: updateSettings
@@ -396,6 +421,7 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
         '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/Unavailable'}
   /teams/{teamId}/templates:
     parameters:
@@ -413,6 +439,7 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/Unavailable'}
   /teams/{teamId}/templates/{key}:
     parameters:
@@ -443,6 +470,7 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
         '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/Unavailable'}
   /teams/{teamId}/catalog:
     parameters:
@@ -472,6 +500,7 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/Unavailable'}
   /teams/{teamId}/manage/games:
     parameters:
@@ -494,6 +523,7 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/Unavailable'}
   /teams/{teamId}/tasks:
     parameters:
@@ -515,6 +545,7 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/Unavailable'}
   /teams/{teamId}/games:
     parameters:
@@ -548,6 +579,7 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
         '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/Unavailable'}
   /teams/{teamId}/schedule/preview:
     parameters:
@@ -579,6 +611,7 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
         '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/Unavailable'}
   /teams/{teamId}/schedule/publish:
     parameters:
@@ -614,6 +647,7 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
         '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/Unavailable'}
   /teams/{teamId}/games/{gameId}/registrations:
     parameters:
@@ -644,6 +678,7 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
         '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/Unavailable'}
   /teams/{teamId}/games/{gameId}/registrations/{id}:
     parameters:
@@ -671,6 +706,7 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
         '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/Unavailable'}
   /teams/{teamId}/games/{gameId}/booking:
     parameters:
@@ -702,6 +738,7 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
         '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/Unavailable'}
   /teams/{teamId}/games/{gameId}/cancel:
     parameters:
@@ -732,6 +769,7 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
         '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/Unavailable'}
   /teams/{teamId}/tasks/{id}/resolve:
     parameters:
@@ -763,6 +801,7 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
         '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/Unavailable'}
   /teams/{teamId}/games/{gameId}/reminders:
     parameters:
@@ -787,6 +826,7 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
         '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/Unavailable'}
   /teams/{teamId}/pin/repair:
     parameters:
@@ -795,14 +835,24 @@ paths:
       operationId: repairPin
       summary: Повторить доставку закрепа без публикации
       description: >-
-        CAPTAIN или ADMIN. При неизвестном результате создания сначала проверить наличие
-        сообщения.
+        CAPTAIN или ADMIN. После FAILED отправить запрос без тела. При UNKNOWN проверить
+        сообщение в текущем чате команды и передать jobId и attempt из pin.review. FOUND
+        сохраняет номер найденного сообщения и ставит задачу проверки и обновления закрепа,
+        даже если ревизия уже актуальна. Только после успешной доставки появляется DELIVERED.
+        ABSENT разрешает создание после проверки отсутствия. Доставляется последняя ревизия.
+        Если решение устарело, в том числе из-за переезда чата, или при UNKNOWN
+        нет тела, сервер вернёт 409 INVALID_STATE. Перечитать настройки перед новой проверкой.
       parameters:
         - {$ref: '#/components/parameters/IdempotencyKey'}
         - {$ref: '#/components/parameters/CsrfToken'}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PinDecision'}
       responses:
         '202':
-          description: Задание принято
+          description: Запрос принят. Возвращается состояние закрепа после проверки.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Pin'}
@@ -811,6 +861,7 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
         '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/Unavailable'}
 components:
   securitySchemes:
@@ -991,6 +1042,16 @@ components:
                   code: {type: string, enum: [VALIDATION_ERROR]}
           examples:
             invalid-result: {externalValue: './examples/invalid-result.json'}
+    InternalError:
+      description: Ошибка сервера. Сохранить контекст запроса и его ключ при повторе.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Error'}
+              - type: object
+                properties:
+                  code: {type: string, enum: [INTERNAL_ERROR]}
     Unavailable:
       description: Не удалось проверить членство. Повторить позже.
       content:
@@ -1206,7 +1267,8 @@ components:
         message: {type: string, minLength: 1}
     Actions:
       description: >-
-        canJoin включает резерв. До старта при CONFIRMED предупреждать основного участника о
+        canJoin включает резерв и всегда false при DECLINED и превышении рабочего предела.
+        До старта при CONFIRMED предупреждать основного участника о
         последствиях выхода. Поля вычисляет сервер с учётом времени, состояний и
         прав.
       type: object
@@ -1277,6 +1339,10 @@ components:
         teamId: {$ref: '#/components/schemas/Id'}
         teamName: {type: string, minLength: 1}
         gameId: {$ref: '#/components/schemas/Id'}
+        city:
+          type: string
+          minLength: 1
+          description: Город площадки на момент создания игры. При отсутствии поля использовать исходный адрес без подстановки текущего города команды.
         timeZone: {type: string, minLength: 1}
         status: {$ref: '#/components/schemas/GameStatus'}
         conditions: {$ref: '#/components/schemas/Conditions'}
@@ -1621,6 +1687,18 @@ components:
         previewVersion: {type: string, minLength: 1}
         games: {type: array, items: {$ref: '#/components/schemas/Game'}}
         pinText: {type: string, minLength: 1}
+        asOf:
+          description: Время сервера, на которое отобраны незавершённые игры. Может отсутствовать в ранее сохранённом ответе.
+          $ref: '#/components/schemas/Instant'
+        pinSize:
+          description: Размер после сокращения. Для text учитываются единицы UTF-16, для rich кодовые точки. Допустимость публикации проверяет сервер.
+          type: object
+          additionalProperties: false
+          required: [format, used, limit]
+          properties:
+            format: {type: string, enum: [text, rich]}
+            used: {type: integer, minimum: 1}
+            limit: {type: integer, minimum: 1}
         compact: {type: boolean}
         warnings: {type: array, items: {type: string, minLength: 1}}
     Publish:
@@ -1633,10 +1711,29 @@ components:
       properties:
         drafts: {type: array, minItems: 1, uniqueItems: true, items: {$ref: '#/components/schemas/DraftVersion'}}
         expectedPreviewVersion: {type: string, minLength: 1}
+    PinDecision:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [jobId, attempt, decision, messageId]
+          properties:
+            jobId: {$ref: '#/components/schemas/Id'}
+            attempt: {type: integer, minimum: 0, maximum: 2147483647}
+            decision: {type: string, const: FOUND}
+            messageId: {type: integer, minimum: 1, maximum: 9007199254740991}
+        - type: object
+          additionalProperties: false
+          required: [jobId, attempt, decision]
+          properties:
+            jobId: {$ref: '#/components/schemas/Id'}
+            attempt: {type: integer, minimum: 0, maximum: 2147483647}
+            decision: {type: string, const: ABSENT}
     Pin:
       description: >-
         PENDING означает сохранение в БД и ожидание доставки, DELIVERED — обновление в чате, FAILED
-        — нужна повторная доставка, UNKNOWN — проверить сообщение до повтора.
+        — нужна повторная доставка, UNKNOWN — проверить сообщение до повтора. При UNKNOWN
+        review указывает нерешённую попытку, в том числе для предыдущей ревизии.
+        При смене jobId или attempt повторно проверить сообщение в текущем чате команды.
       type: object
       additionalProperties: false
       required: [status, canPin, lastSuccessAt, scheduleRevision, renderedRevision]
@@ -1646,6 +1743,13 @@ components:
         lastSuccessAt: {anyOf: [{$ref: '#/components/schemas/Instant'}, {type: 'null'}]}
         scheduleRevision: {type: integer, minimum: 0}
         renderedRevision: {anyOf: [{type: integer, minimum: 0}, {type: 'null'}]}
+        review:
+          type: object
+          additionalProperties: false
+          required: [jobId, attempt]
+          properties:
+            jobId: {$ref: '#/components/schemas/Id'}
+            attempt: {type: integer, minimum: 0, maximum: 2147483647}
     Publication:
       type: object
       additionalProperties: false

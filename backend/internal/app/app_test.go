@@ -10,8 +10,32 @@ import (
 	"github.com/LedLimon/quizzy/backend/internal/app"
 	"github.com/LedLimon/quizzy/backend/internal/config"
 	"github.com/LedLimon/quizzy/backend/internal/storage"
+	"github.com/LedLimon/quizzy/backend/internal/telegram"
 	"github.com/LedLimon/quizzy/backend/internal/testutil"
 )
+
+func TestConfiguredMiniAppLink(t *testing.T) {
+	for _, username := range []string{"@Quizzy_bot", "Quizzy_bot"} {
+		env := map[string]string{
+			"DATABASE_URL":          "postgres://localhost/test",
+			"TELEGRAM_BOT_USERNAME": username,
+			"MINI_APP_SHORT_NAME":   "test_quiz",
+		}
+		cfg, err := config.Load(func(k string) string { return env[k] })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.TelegramBotUsername != "Quizzy_bot" || cfg.MiniAppURL() != "https://t.me/Quizzy_bot/test_quiz" {
+			t.Fatalf("invalid bot name or URL: %q %q", cfg.TelegramBotUsername, cfg.MiniAppURL())
+		}
+		_, err = telegram.Render(telegram.PinSchedule{
+			PeriodStart: time.Now(), MyGamesURL: cfg.MiniAppURL() + "?startapp=north",
+		}, telegram.PinFormat(cfg.PinFormat))
+		if err != nil {
+			t.Fatalf("render pin for %q: %v", username, err)
+		}
+	}
+}
 
 func TestApplication(t *testing.T) {
 	ctx := t.Context()

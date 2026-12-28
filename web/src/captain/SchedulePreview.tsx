@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { Schema } from '../api/client';
 import { domain, priceText } from './form';
 import { when } from './time';
@@ -19,7 +20,7 @@ export function GameSummary({ game, games }: { game: Game; games: Game[] }) {
   const { conditions: c, roster, captain, timeZone } = game;
   const host = c.organizerUrl && domain(c.organizerUrl);
   return <>
-    <small>{when(c.startsAt, timeZone)}{c.endsAt && ' — ' + when(c.endsAt, timeZone)}</small>
+    <small>{when(c.startsAt, timeZone)}{c.endsAt && ' — ' + when(c.endsAt, timeZone)} · {timeZone}</small>
     <h3>{c.title}{c.number && ' №' + c.number}</h3>
     <p>{c.format === 'ONLINE' ? 'Онлайн · ' + c.instructions : [c.venue, c.address].filter(Boolean).join(' · ')}</p>
     <p>{priceText(c.price)}</p>
@@ -37,21 +38,20 @@ export function SchedulePreview({ preview, drafts, publish }: {
   drafts: Schema['DraftVersion'][];
   publish: () => void;
 }) {
-  const size = Array.from(preview.pinText).length;
-  const overflow = size > 4096;
+  const size = preview.pinSize;
   return <>
     <section className="cap-panel">
       <h2>Будущий закреп</h2>
-      <small>{preview.compact ? 'Компактный' : 'Полный'} · {size} из 4096 символов</small>
+      <small>{preview.compact ? 'Компактный' : 'Полный'}
+        {size && ` · ${size.format === 'rich' ? 'Rich' : 'Текст'} · ${size.used} из ${size.limit}`}</small>
       {preview.warnings.map((message, i) => <p key={i} className="warning">{message}</p>)}
-      {overflow && <p role="alert">Закреп не помещается. Уменьшите число новых игр. Текущий закреп сохранён.</p>}
       <p className="cap-pin">{preview.pinText}</p>
     </section>
     {preview.games.map(game => <article className="cap-panel cap-game" key={game.gameId}>
       <strong>{drafts.some(d => d.gameId === game.gameId) ? 'К публикации' : 'Уже в расписании'}</strong>
       <GameSummary game={game} games={preview.games} />
     </article>)}
-    <button className="cap-primary" disabled={overflow} onClick={publish}>
+    <button className="cap-primary" onClick={publish}>
       Опубликовать {gameCount(drafts.length)} в «{preview.teamName}»
     </button>
   </>;
@@ -61,21 +61,36 @@ const pinStatus = {
   PENDING: 'Сохранено, обновляем закреп',
   DELIVERED: 'Закреп в чате',
   FAILED: 'Сохранено. Не удалось обновить закреп',
-  UNKNOWN: 'Доставка не подтверждена. Проверьте закреп в чате перед повтором.',
+  UNKNOWN: 'Доставка не подтверждена. Проверьте сообщения бота в текущем чате команды, включая незакреплённые.',
 };
 
 export function Delivery({ pin, refresh, repair }: {
   pin: Schema['Pin'];
   refresh: () => void;
-  repair: () => void;
+  repair: (decision?: Schema['PinDecision']) => void;
 }) {
+  const [number, setNumber] = useState('');
+  const messageId = Number(number);
+  const valid = /^[1-9]\d*$/.test(number) && Number.isSafeInteger(messageId);
+  const review = pin.review;
   return <section className="cap-panel cap-delivery">
     <strong role="status">{pinStatus[pin.status]}</strong>
     {!pin.canPin && <p>Боту нужны права на закрепление сообщений.</p>}
     {pin.status !== 'DELIVERED' && <button className="action" onClick={refresh}>Проверить доставку</button>}
-    {pin.canPin && (pin.status === 'FAILED' || pin.status === 'UNKNOWN') &&
-      <button className="action" onClick={repair}>
-        {pin.status === 'UNKNOWN' ? 'Проверил, закрепа нет. Повторить доставку' : 'Повторить доставку'}
-      </button>}
+    {pin.canPin && pin.status === 'FAILED' &&
+      <button className="action" onClick={() => repair()}>Повторить доставку</button>}
+    {pin.canPin && pin.status === 'UNKNOWN' && review && <>
+      <label>Номер найденного сообщения
+        <input inputMode="numeric" value={number} onChange={e => setNumber(e.target.value.trim())}
+          aria-invalid={number !== '' && !valid} />
+        <small>Последнее число в ссылке на сообщение бота с расписанием.</small>
+      </label>
+      <button className="action" disabled={!valid} onClick={() => repair({ ...review, decision: 'FOUND', messageId })}>
+        Сообщение найдено. Использовать его
+      </button>
+      <button className="action" disabled={number !== ''} onClick={() => repair({ ...review, decision: 'ABSENT' })}>
+        Проверил, сообщения нет. Повторить доставку
+      </button>
+    </>}
   </section>;
 }

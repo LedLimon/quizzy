@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/LedLimon/quizzy/backend/internal/teams"
@@ -35,6 +36,7 @@ type message struct {
 type memberChange struct {
 	Chat chat   `json:"chat"`
 	Date int64  `json:"date"`
+	Old  member `json:"old_chat_member"`
 	New  member `json:"new_chat_member"`
 }
 
@@ -59,6 +61,7 @@ type event struct {
 	NewChatID  int64  `json:",omitempty"`
 	Date       int64  `json:",omitempty"`
 	Allowed    bool   `json:",omitempty"`
+	CanSend    bool   `json:",omitempty"`
 	CallbackID string `json:",omitempty"`
 	MessageID  int64  `json:",omitempty"`
 	Data       string `json:",omitempty"`
@@ -87,12 +90,19 @@ func (c Client) classify(u update) (string, event) {
 	case u.Bot != nil && u.Bot.Chat.group() && u.Bot.Date > 0:
 		b := u.Bot
 		if b.New.User.ID == c.BotID && b.New.User.IsBot {
-			return "bot", event{ChatID: b.Chat.ID, Date: b.Date, Allowed: b.New.canDeliver()}
+			return "bot", event{ChatID: b.Chat.ID, Date: b.Date, Allowed: b.New.canDeliver(), CanSend: b.New.canSendIn(b.Chat)}
 		}
 	case u.Member != nil && u.Member.Chat.group() && u.Member.Date > 0:
 		m := u.Member
-		if present, err := m.New.present(); err == nil && !present && m.New.User.ID > 0 && !m.New.User.IsBot {
-			return "depart", event{ChatID: m.Chat.ID, UserID: m.New.User.ID, Date: m.Date}
+		if present, err := m.New.present(); err == nil && m.New.User.ID > 0 && !m.New.User.IsBot {
+			e := event{ChatID: m.Chat.ID, UserID: m.New.User.ID, Date: m.Date}
+			if !present {
+				return "depart", e
+			}
+			// A promotion or change of restrictions is not a new membership.
+			if wasPresent, err := m.Old.present(); err == nil && !wasPresent && m.Old.User.ID == m.New.User.ID {
+				return "join", e
+			}
 		}
 	}
 	return "", event{}
@@ -112,8 +122,18 @@ func (s Updates) save(ctx context.Context, u update) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.Pool.Exec(ctx, `INSERT INTO telegram_inbox(update_id,kind,payload)
-		VALUES ($1,$2,$3) ON CONFLICT (update_id) DO NOTHING`, *u.ID, kind, payload)
+	const insert = `INSERT INTO telegram_inbox(update_id,kind,payload)
+		VALUES ($1,$2,$3) ON CONFLICT (update_id) DO NOTHING`
+	if kind == "migrate" {
+		return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+			tag, err := tx.Exec(ctx, insert, *u.ID, kind, payload)
+			if err != nil || tag.RowsAffected() == 0 {
+				return err
+			}
+			return teams.LockMigration(ctx, tx, e.ChatID, e.NewChatID)
+		})
+	}
+	_, err = s.Pool.Exec(ctx, insert, *u.ID, kind, payload)
 	return err
 }
 

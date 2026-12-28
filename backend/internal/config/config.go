@@ -3,9 +3,15 @@ package config
 import (
 	"errors"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+)
+
+var (
+	botUsername  = regexp.MustCompile(`^@?\w{1,32}$`)
+	appShortName = regexp.MustCompile(`^\w{3,30}$`)
 )
 
 type Config struct {
@@ -47,7 +53,7 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	var err error
 	cfg.DefaultTimeZone, err = time.LoadLocation(value("DEFAULT_TIME_ZONE", "Europe/Moscow"))
-	if err != nil {
+	if err != nil || cfg.DefaultTimeZone == time.Local {
 		return Config{}, errors.New("invalid DEFAULT_TIME_ZONE")
 	}
 	cfg.ImportInterval, err = time.ParseDuration(value("IMPORT_INTERVAL", "3h"))
@@ -69,7 +75,15 @@ func Load(getenv func(string) string) (Config, error) {
 	if err := cfg.validate(); err != nil {
 		return Config{}, err
 	}
+	cfg.TelegramBotUsername = strings.TrimPrefix(cfg.TelegramBotUsername, "@")
 	return cfg, nil
+}
+
+func (c Config) MiniAppURL() string {
+	if c.TelegramBotUsername == "" {
+		return ""
+	}
+	return "https://t.me/" + c.TelegramBotUsername + "/" + c.MiniAppShortName
 }
 
 func (c Config) validate() error {
@@ -100,6 +114,12 @@ func (c Config) validate() error {
 	}
 	if c.PinFormat != "rich" && c.PinFormat != "text" {
 		return errors.New("invalid PIN_FORMAT")
+	}
+	if c.TelegramBotUsername != "" && !botUsername.MatchString(c.TelegramBotUsername) {
+		return errors.New("invalid TELEGRAM_BOT_USERNAME")
+	}
+	if !appShortName.MatchString(c.MiniAppShortName) {
+		return errors.New("invalid MINI_APP_SHORT_NAME")
 	}
 	if c.Env == "production" || c.ExternalDeliveryEnabled {
 		if c.TelegramBotToken == "" || c.TelegramBotUsername == "" {

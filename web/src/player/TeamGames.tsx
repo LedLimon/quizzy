@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { ComponentProps } from 'react';
-import { activeRegistration } from '../api/games';
+import { activeRegistration, hasFreeSeat } from '../api/games';
 import type { ScheduleItem } from '../api/games';
 import { StateMessage } from '../shared/StateMessage';
 import { GameDays, weekOffset } from './GameDays';
@@ -25,7 +25,7 @@ export function TeamGames({ items, renderCard, now, teamId, resetTeam, hidden }:
   const [notJoined, setNotJoined] = useState(false);
   const visible = items?.filter(({ game }) => {
     if (week !== 'all' && weekOffset(game, now) !== (week === 'current' ? 0 : 1)) return false;
-    if (available && (game.roster.mainCount >= game.roster.capacity || !(game.actions.canJoin || game.actions.canLeave))) return false;
+    if (available && !hasFreeSeat(game, now)) return false;
     return !notJoined || !activeRegistration(game);
   });
 

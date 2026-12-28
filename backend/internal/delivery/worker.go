@@ -12,14 +12,15 @@ import (
 
 type Worker struct {
 	Pool *pgxpool.Pool
-	// Prepare reads fresh state without sending anything. It may choose an
-	// edit or a new message dynamically, e.g. when repairing a deleted pin.
+	// Prepare reads fresh state without sending anything. With PinMessageID
+	// set, verify the bot's post in this chat and prepare an in-place update.
 	Prepare func(context.Context, Job) (Request, error)
 }
 
 type Request struct {
 	// Set Edit only for an idempotent edit of a known message. Send must
 	// honor the context and must never fall back to creating another post.
+	// A successful REFRESH_PIN must also confirm the post is pinned.
 	Edit bool
 	Send func(context.Context) (messageID int64, err error)
 }
@@ -74,28 +75,56 @@ func (w Worker) RunOnce(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if l.checkChat {
+		return true, w.finish(ctx, l, outcome{status: "UNKNOWN", reason: "check pin in current chat"})
+	}
+	if w.Prepare == nil {
+		return true, w.finish(ctx, l, failure(ErrNotSent, true, l.attempt))
+	}
 	req, err := w.Prepare(ctx, l.Job)
 	if err != nil {
-		return true, w.finish(ctx, l, failure(err, true, l.attempt))
+		return true, w.finish(ctx, l, l.failure(err, true))
 	}
-	if err := w.start(ctx, l, req.Edit); err != nil {
+	if l.PinMessageID > 0 && !req.Edit {
+		return true, w.finish(ctx, l, outcome{status: "FAILED", reason: "existing pin requires edit"})
+	}
+	if req.Send == nil {
+		return true, w.finish(ctx, l, failure(ErrNotSent, true, l.attempt))
+	}
+	if err := w.start(ctx, l, req.Edit); errors.Is(err, errSkipped) {
+		return true, nil
+	} else if err != nil {
 		return true, err
 	}
 	id, err := req.Send(ctx)
 	result := outcome{status: "SENT", messageID: id}
 	if err != nil {
-		result = failure(err, req.Edit, l.attempt)
-	} else if !req.Edit && id <= 0 {
+		result = l.failure(err, req.Edit)
+	} else if l.PinMessageID > 0 && id != 0 && id != l.PinMessageID {
+		result = outcome{status: "FAILED", reason: "unexpected pin message ID"}
+	} else if l.PinMessageID > 0 {
+		result.messageID = l.PinMessageID
+	} else if id <= 0 && (!req.Edit || l.Kind == "REFRESH_PIN") {
 		result = outcome{status: "UNKNOWN", reason: "missing message ID"}
 	}
 	return true, w.finish(ctx, l, result)
 }
 
 type outcome struct {
-	status    string
-	reason    string
-	delay     time.Duration
-	messageID int64
+	status      string
+	reason      string
+	delay       time.Duration
+	messageID   int64
+	rateLimited bool
+}
+
+// A definitive rejection of an operator-supplied target requires a new
+// decision. Do not retry the same number or create a replacement unaided.
+func (l lease) failure(err error, safeToRepeat bool) outcome {
+	if l.manualPin && l.PinMessageID > 0 && errors.Is(err, ErrPermanent) {
+		return outcome{status: "UNKNOWN", reason: "check rejected pin number"}
+	}
+	return failure(err, safeToRepeat, l.attempt)
 }
 
 // Store only safe reasons. Raw HTTP errors may include bot tokens or chat data.
@@ -107,7 +136,7 @@ func failure(err error, safeToRepeat bool, attempt int) outcome {
 	case errors.Is(err, ErrPermanent):
 		return outcome{status: "FAILED", reason: ErrPermanent.Error()}
 	case errors.As(err, &limit):
-		return outcome{status: "PENDING", reason: limit.Error(), delay: max(limit.RetryAfter, backoff(attempt))}
+		return outcome{status: "PENDING", reason: limit.Error(), delay: max(limit.RetryAfter, backoff(attempt)), rateLimited: true}
 	case safeToRepeat || errors.Is(err, ErrNotSent):
 		return outcome{status: "PENDING", reason: "temporary failure", delay: backoff(attempt)}
 	}

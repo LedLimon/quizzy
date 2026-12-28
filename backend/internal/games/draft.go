@@ -87,11 +87,14 @@ type draftFields struct {
 type draft struct {
 	draftFields
 	ID, TeamID, TimeZone, Status, BookingStatus string
+	City                                        *string
 	JoinCreatorID                               *string
 	Frozen                                      bool
 	ConfirmedSeats                              *int
 	Version, RosterVersion, TimingVersion       int64
 	Captain                                     *Person
+	storedCaptainID                             *string
+	captainMemberVersion                        int64
 }
 
 // decodeObject rejects unknown fields as well as absent or null required fields.

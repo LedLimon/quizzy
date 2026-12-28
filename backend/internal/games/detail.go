@@ -19,6 +19,7 @@ type Game struct {
 	TeamID             string          `json:"teamId"`
 	TeamName           string          `json:"teamName"`
 	ID                 string          `json:"gameId"`
+	City               *string         `json:"city,omitempty"`
 	TimeZone           string          `json:"timeZone"`
 	Status             string          `json:"status"`
 	Conditions         Conditions      `json:"conditions"`
@@ -113,7 +114,7 @@ func (d draft) managedDetail(ctx context.Context, tx pgx.Tx, a actor, now time.T
 func (d draft) detail(a actor) Detail {
 	lineup := Lineup{Main: []Participant{}, Waitlist: []Participant{}}
 	game := Game{
-		ID: d.ID, TeamID: a.teamID, TeamName: a.teamName, TimeZone: d.TimeZone, Status: d.Status,
+		ID: d.ID, TeamID: a.teamID, TeamName: a.teamName, TimeZone: d.TimeZone, City: d.City, Status: d.Status,
 		Conditions: d.Conditions, Captain: d.Captain, BookingStatus: d.BookingStatus,
 		Roster:        Roster{MainCount: len(lineup.Main), Capacity: d.Capacity, WaitingCount: len(lineup.Waitlist)},
 		RosterVersion: d.RosterVersion, MinToBook: d.MinToBook, WaitlistEnabled: d.WaitlistEnabled,

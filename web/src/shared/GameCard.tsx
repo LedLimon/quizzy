@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import type { Schema } from '../api/client';
+import { canJoin } from '../api/games';
 import { Icon } from './Icon';
 import bulb from './quiz-bulb.svg';
 
@@ -14,29 +15,51 @@ function registration(game: Schema['Game']) {
   if (game.status === 'CANCELLED') return { label: 'Игра отменена', icon: 'alert' } as const;
   if (game.myRegistration?.status === 'MAIN') return { label: 'В составе', icon: 'check' } as const;
   if (game.myRegistration?.status === 'WAITLIST') return { label: 'В резерве', icon: 'clock' } as const;
-  if (!game.actions.canJoin) return { label: 'Запись закрыта', icon: 'alert' } as const;
+  if (!canJoin(game)) return { label: 'Запись закрыта', icon: 'alert' } as const;
   if (game.roster.mainCount >= game.roster.capacity) return { label: 'Есть резерв', icon: 'clock' } as const;
   return { label: 'Есть места', icon: 'check' } as const;
 }
 
-function amountText(unit: Schema['Price']['unit'], amountKopecks: number | null) {
-  if (unit === 'FREE') return 'Бесплатно';
-  if (amountKopecks === null || unit === 'UNKNOWN') return 'Цена уточняется';
-  return `${(amountKopecks / 100).toLocaleString('ru-RU')} ₽ ${unit === 'PER_PERSON' ? 'с человека' : 'за команду'}`;
+function rubles(kopecks: number) {
+  return (kopecks / 100).toLocaleString('ru-RU') + ' ₽';
 }
 
-function priceText({ sourceText, unit, amountKopecks, extra }: Schema['Price']) {
-  if (sourceText) return sourceText;
-  const base = amountText(unit, amountKopecks);
+function amountText(unit: Schema['Price']['unit'], amountKopecks: number | null) {
+  if (unit === 'FREE') return 'Бесплатно';
+  if (amountKopecks === null) return 'Цена уточняется';
+  return rubles(amountKopecks) + (unit === 'PER_PERSON' ? ' с человека' : unit === 'PER_TEAM' ? ' за команду' : '');
+}
+
+function priceText({ unit, amountKopecks, extra }: Schema['Price']) {
+  const base = unit === 'UNKNOWN' ? 'Цена уточняется' : amountText(unit, amountKopecks);
   if (!extra) return base;
   const label = extra.description ?? (extra.kind === 'DEPOSIT' ? 'Депозит' : extra.kind === 'MIN_ORDER' ? 'Минимальный заказ' : 'Доплата');
   return `${base} · ${label} ${amountText(extra.unit, extra.amountKopecks)}`;
 }
 
-function routeUrl({ format, address }: Schema['Conditions']) {
-  return format !== 'ONLINE' && address
-    ? 'https://yandex.ru/maps/?mode=routes&rtext=~' + encodeURIComponent(address)
-    : undefined;
+function estimateText({ estimate, roster }: Schema['Game']) {
+  if (!estimate || !roster.mainCount) return;
+  const { gamePerPersonKopecks: game, minimumPerPersonKopecks: minimum } = estimate;
+  const parts = [
+    game !== null && rubles(game) + ' за игру',
+    minimum !== null && 'минимум ' + rubles(minimum) + ' за вечер',
+  ].filter(Boolean);
+  if (parts.length) return 'Ориентировочно на человека · ' + parts.join(', ');
+}
+
+function venueAddress({ conditions, city }: Schema['Game']) {
+  const address = conditions.address?.trim();
+  const town = city?.trim();
+  if (!address || !town) return address;
+  const includesCity = address.split(',').some(part =>
+    part.trim().replace(/^(?:г\.|город)\s*/i, '').toLocaleLowerCase('ru') === town.toLocaleLowerCase('ru'));
+  return includesCity ? address : town + ', ' + address;
+}
+
+function organizerLink(value: string | null) {
+  if (!value || !URL.canParse(value)) return;
+  const url = new URL(value);
+  if (url.protocol === 'https:' && !url.username && !url.password) return url;
 }
 
 export function GameCard({ game, featured, overlap, onOpen, onShowOverlap, details, manage, action }: {
@@ -54,14 +77,16 @@ export function GameCard({ game, featured, overlap, onOpen, onShowOverlap, detai
   const date = startsAt.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', timeZone });
   const time = startsAt.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone });
   const status = registration(game);
-  const location = conditions.format === 'ONLINE' ? 'Онлайн' : [conditions.venue, conditions.address].filter(Boolean).join(' · ');
-  const route = routeUrl(conditions);
+  const address = conditions.format === 'ONLINE' ? undefined : venueAddress(game);
+  const location = conditions.format === 'ONLINE' ? 'Онлайн' : [conditions.venue, address].filter(Boolean).join(' · ');
+  const route = address && 'https://yandex.ru/maps/?mode=routes&rtext=~' + encodeURIComponent(address);
+  const estimate = estimateText(game);
   const position = game.status === 'PUBLISHED' && game.myRegistration?.status === 'WAITLIST' ? game.myRegistration.position : null;
 
   return (
     <article className={featured ? 'ticket ticket-featured' : 'ticket'}>
       <div className="ticket-main">
-        <time dateTime={conditions.startsAt}>{date} · {time}</time>
+        <time dateTime={conditions.startsAt}>{date} · {time} · {timeZone}</time>
         <div className="ticket-heading">
           <div>
             <h3>{onOpen ? <button className="game-title" type="button" onClick={onOpen}>{conditions.title}</button> : conditions.title}</h3>
@@ -71,6 +96,7 @@ export function GameCard({ game, featured, overlap, onOpen, onShowOverlap, detai
         </div>
         {location && <p className="ticket-detail"><Icon name="map" />{location}</p>}
         <p className="ticket-detail"><Icon name="ticket" />{priceText(conditions.price)}</p>
+        {estimate && <p className="ticket-detail">{estimate}</p>}
         {game.actions.canManage && onOpen && <p className="team">Доступно управление игрой</p>}
         {overlap && <p className="warning"><Icon name="alert" size={16} />{overlap}</p>}
         {overlap && onShowOverlap && <button className="game-text-action" type="button" onClick={onShowOverlap}>Показать обе игры</button>}
@@ -82,7 +108,7 @@ export function GameCard({ game, featured, overlap, onOpen, onShowOverlap, detai
         <p className="booking-status">{booking[game.bookingStatus]}</p>
       </div>
       {details && <GameDetails details={details} route={route} />}
-      {(action || manage || (!details && route && !game.actions.canJoin && !game.actions.canLeave)) && (
+      {(action || manage || (!details && route && !canJoin(game) && !game.actions.canLeave)) && (
         <div className="card-actions">
           {action ?? (!details && route && <a className="game-link action" href={route} target="_blank" rel="noreferrer">Маршрут</a>)}
           {manage}
@@ -95,7 +121,7 @@ export function GameCard({ game, featured, overlap, onOpen, onShowOverlap, detai
 function GameDetails({ details, route }: { details: Schema['GameDetail']; route?: string }) {
   const { game, lineup } = details;
   const { conditions } = game;
-  const organizer = conditions.organizerUrl?.startsWith('https://') ? conditions.organizerUrl : undefined;
+  const organizer = organizerLink(conditions.organizerUrl);
   return (
     <div className="game-details">
       {game.captain && <p>Капитан · {game.captain.displayName}</p>}
@@ -104,9 +130,12 @@ function GameDetails({ details, route }: { details: Schema['GameDetail']; route?
       {game.cancellationReason && <p className="warning">{game.cancellationReason}</p>}
       {conditions.instructions && <p>{conditions.instructions}</p>}
       {game.note && <p>{game.note}</p>}
+      {conditions.price.sourceText && <details><summary>Исходный текст о цене</summary>{conditions.price.sourceText}</details>}
       <div className="game-detail-links">
         {route && <a className="game-link" href={route} target="_blank" rel="noreferrer">Маршрут</a>}
-        {organizer && <a className="game-link" href={organizer} target="_blank" rel="noreferrer">Страница организатора</a>}
+        {organizer && <a className="game-link" href={organizer.href} target="_blank" rel="noreferrer">
+          Страница организатора · {organizer.hostname}
+        </a>}
       </div>
       {lineup && (
         <div className="game-lineup">

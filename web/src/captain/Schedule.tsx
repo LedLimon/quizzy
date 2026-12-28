@@ -54,8 +54,25 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
   const { teamId, teamName, timeZone } = team;
   const path = { teamId };
   const { weeks, from, to } = pinPeriod(localTime(Date.now(), timeZone).slice(0, 10), timeZone);
-  const dayOf = (g: Game) => localTime(g.conditions.startsAt, timeZone).slice(0, 10);
-  const days = weeks[week] ?? weeks[0];
+  const dayOf = (g: Game) => localTime(g.conditions.startsAt, g.timeZone).slice(0, 10);
+  // The API window is in the current team zone. At either edge a game
+  // published in a different zone may have a local date outside that window.
+  const weekOf = (g: Game) => {
+    const start = Date.parse(g.conditions.startsAt);
+    if (start < Date.parse(from) || start >= Date.parse(to)) return -1;
+    const day = dayOf(g);
+    if (day < weeks[0][0]) return 0;
+    if (day > weeks.at(-1)!.at(-1)!) return weeks.length - 1;
+    return weeks.findIndex(w => w.includes(day));
+  };
+  const currentWeek = weeks[week] ? week : 0;
+  const byDay = new Map<string, Game[]>(weeks[currentWeek].map(day => [day, []]));
+  for (const game of games) {
+    if (weekOf(game) !== currentWeek) continue;
+    const day = dayOf(game);
+    if (!byDay.has(day)) byDay.set(day, []);
+    byDay.get(day)!.push(game);
+  }
   const drafts = games.filter(g => g.status === 'DRAFT' && selected.includes(g.gameId))
     .map(g => ({ gameId: g.gameId, expectedVersion: g.version }));
 
@@ -115,6 +132,7 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
 
   async function refreshPin(signal: AbortSignal) {
     const config = await api.get('/teams/{teamId}/settings', { path }, signal);
+    signal.throwIfAborted();
     setSettings(config);
   }
 
@@ -163,8 +181,20 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
     } catch (error) {
       if (signal.aborted || accessError(error)) return;
       if (error instanceof ApiError && error.detail?.code === 'PIN_TOO_LARGE') {
-        show({ kind: 'schedule' });
-        setFailure('Закреп не помещается даже после сокращения. Выберите меньше игр. Текущий закреп сохранён.');
+        if (screen.kind === 'edit' && screen.data.detail) {
+          const message = 'Закреп не помещается. Сократите текст игры и проверьте изменения ещё раз.';
+          setFieldErrors({ form: message });
+          setFailure(message);
+        } else {
+          show({ kind: 'schedule' });
+          setFailure('Закреп не помещается даже после сокращения. Выберите меньше игр. Текущий закреп сохранён.');
+        }
+      } else if (error instanceof ApiError && error.detail?.code === 'CAPACITY_BELOW_ROSTER') {
+        setFieldErrors({ capacity: 'Увеличьте лимит или измените состав.' });
+        setFailure('Лимит меньше текущего состава. Проверьте число участников.');
+      } else if (error instanceof ApiError && error.detail?.code === 'WAITLIST_NOT_EMPTY') {
+        setFieldErrors({ waitlistEnabled: 'Оставьте резерв включённым, пока в нём есть игроки.' });
+        setFailure('В резерве есть игроки. Сначала освободите резерв.');
       } else if (error instanceof ApiError && error.status === 409) {
         setGames([]);
         setSettings(undefined);
@@ -187,7 +217,9 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
         setFailure([error.detail?.message ?? 'Проверьте условия', ...fields.map(e => e.message)].join(' '));
         if (screen.kind === 'preview') setScreen({ kind: 'schedule' });
       } else {
-        setFailure('Не удалось подтвердить результат. Повторите запрос.');
+        setFailure(error instanceof ApiError && error.detail?.code === 'INTERNAL_ERROR'
+          ? 'Ошибка сервера. Повторите запрос. Номер запроса ' + error.detail.requestId
+          : 'Не удалось подтвердить результат. Повторите запрос.');
         setRetry(() => () => run(task, true));
       }
     } finally {
@@ -250,7 +282,7 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
         close();
         return;
       }
-      const index = weeks.findIndex(w => w.includes(dayOf(game)));
+      const index = weekOf(game);
       setGames(old => [...old.filter(g => g.gameId !== game.gameId), ...(index >= 0 ? [game] : [])]);
       if (index >= 0) setWeek(index);
       if (game.status === 'DRAFT' && index >= 0) setSelected(ids => [...new Set([...ids, game.gameId])]);
@@ -268,8 +300,17 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
         accessError(new ApiError(403));
         return;
       }
-      const included = games.filter(g => g.status === 'PUBLISHED' || selected.includes(g.gameId));
-      if (included.some(g => !result.games.some(r => r.gameId === g.gameId && r.version === g.version)) ||
+      const asOf = result.asOf ? Date.parse(result.asOf) : Date.now();
+      const period = pinPeriod(localTime(asOf, timeZone).slice(0, 10), timeZone);
+      const until = Date.parse(period.to);
+      const included = games.filter(g => {
+        if (g.status === 'DRAFT') return selected.includes(g.gameId);
+        const { startsAt, endsAt } = g.conditions;
+        const start = Date.parse(startsAt);
+        const end = endsAt ? Date.parse(endsAt) : start + 3 * 60 * 60 * 1000;
+        return start < until && end > asOf;
+      });
+      if (included.some(g => !result.games.some(r => r.gameId === g.gameId && r.status === g.status && r.version === g.version)) ||
         result.games.some(g => g.status === 'DRAFT' && !selected.includes(g.gameId))) {
         throw new ApiError(409);
       }
@@ -308,9 +349,25 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
     });
   }
 
-  function repair() {
-    const send = api.command('post', '/teams/{teamId}/pin/repair', { path });
-    void run(async signal => setSettings({ ...settings!, pin: await send(signal) }));
+  function repair(body?: Schema['PinDecision']) {
+    const send = api.command('post', '/teams/{teamId}/pin/repair', { path, body });
+    void run(async signal => {
+      try {
+        const pin = await send(signal);
+        setSettings({ ...settings!, pin });
+      } catch (error) {
+        if (!(error instanceof ApiError && error.status === 409)) throw error;
+        // A decision for an old delivery must never be resubmitted for a new one.
+        try {
+          await refreshPin(signal);
+          setFailure('Статус доставки закрепа изменился. Если доставка не подтверждена, проверьте сообщение в чате ещё раз.');
+        } catch (reloadError) {
+          if (signal.aborted || accessError(reloadError)) return;
+          setFailure('Не удалось обновить статус доставки закрепа. Повторите проверку.');
+          setRetry(() => () => run(refreshPin));
+        }
+      }
+    });
   }
 
   return <dialog className="captain shell" ref={dialog} aria-label={gameId ? 'Управление игрой' : 'Управление расписанием'}
@@ -332,14 +389,15 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
           {settings && <>
             <small>{shortDate(weeks[0][0])} — {shortDate(weeks.at(-1)!.at(-1)!)} · {timeZone}</small>
             <button className="cap-primary" onClick={() => edit()}>＋ Создать вручную</button>
-            <Delivery pin={settings.pin} repair={repair} refresh={() => run(refreshPin)} />
+            <Delivery key={settings.pin.review?.jobId + ':' + settings.pin.review?.attempt}
+              pin={settings.pin} repair={repair} refresh={() => run(refreshPin)} />
             <div className="cap-weeks" aria-label="Недели закрепа">
-              {weeks.map((w, index) => <button key={w[0]} aria-pressed={days === w} onClick={() => setWeek(index)}>
+              {weeks.map((w, index) => <button key={w[0]} aria-pressed={currentWeek === index} onClick={() => setWeek(index)}>
                 {index === 0 ? 'Эта неделя' : index === 1 ? 'Следующая' : 'С ' + shortDate(w[0])}
               </button>)}
             </div>
-            {days.map(day => {
-              const items = games.filter(g => dayOf(g) === day).sort((a, b) => Date.parse(a.conditions.startsAt) - Date.parse(b.conditions.startsAt));
+            {[...byDay.keys()].sort().map(day => {
+              const items = byDay.get(day)!.sort((a, b) => Date.parse(a.conditions.startsAt) - Date.parse(b.conditions.startsAt));
               return <section key={day} className="cap-stack">
                 <div className="cap-date"><time dateTime={day}>
                   {new Date(day).toLocaleDateString('ru-RU', { weekday: 'short', day: 'numeric', month: 'long', timeZone: 'UTC' })}
@@ -367,7 +425,7 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
         {screen.kind === 'preview' && <SchedulePreview preview={screen.preview} drafts={screen.drafts} publish={publish} />}
         {screen.kind === 'cancel' && <section className="cap-panel">
           <h2>Отменить «{screen.game.conditions.title}» в «{teamName}»?</h2>
-          <p>{when(screen.game.conditions.startsAt, timeZone)} · Состав и резерв получат уведомление.</p>
+          <p>{when(screen.game.conditions.startsAt, screen.game.timeZone)} · {screen.game.timeZone} · Состав и резерв получат уведомление.</p>
           <label>Причина отмены<input value={reason} onChange={e => setReason(e.target.value)} /></label>
           <button className="cap-danger" disabled={!reason.trim()} onClick={() => cancel(screen.game)}>Подтвердить отмену</button>
         </section>}

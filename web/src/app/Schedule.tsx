@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError } from '../api/client';
 import type { Schema } from '../api/client';
+import { isNotFound } from '../api/games';
 import { PlayerGames } from '../player/PlayerGames';
 import { Icon } from '../shared/Icon';
 import { StateMessage } from '../shared/StateMessage';
@@ -37,7 +38,7 @@ export function Schedule({ session, expire, logout }: {
     if (!(error instanceof ApiError)) return false;
     if (error.status === 401 || error.detail?.code === 'INVALID_CSRF') {
       expire();
-    } else if ([403, 404].includes(error.status) || error.detail?.code === 'MEMBERSHIP_UNAVAILABLE') {
+    } else if (error.status === 403 || isNotFound(error) || error.detail?.code === 'MEMBERSHIP_UNAVAILABLE') {
       setProfile(undefined);
       setOpened(undefined);
       setProblem(error.status === 503 ? 'Не удалось проверить членство в чате' : 'Нет доступа. Откройте Quizzy из закрепа своей команды.');
@@ -71,8 +72,7 @@ export function Schedule({ session, expire, logout }: {
         setProblem('');
       } catch (error) {
         if (!signal.aborted && !accessError(error)) {
-          setProblem(error instanceof ApiError && error.status === 503
-            ? 'Не удалось проверить членство в чате' : 'Не удалось обновить профиль');
+          setProblem('Не удалось обновить профиль');
         }
       }
     }

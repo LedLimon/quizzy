@@ -39,7 +39,10 @@ func (g *game) promote(ctx context.Context, tx pgx.Tx) error {
 	return err
 }
 
-func (g *game) finish(ctx context.Context, tx pgx.Tx, userID string, m teams.Membership, before Counts) error {
+func (g *game) saveRoster(ctx context.Context, tx pgx.Tx, userID string, before Counts) error {
+	if err := g.counts(ctx, tx); err != nil {
+		return err
+	}
 	if g.Registration != nil || len(g.promoted) > 0 {
 		g.RosterVersion++
 	}
@@ -75,8 +78,12 @@ func (g *game) finish(ctx context.Context, tx pgx.Tx, userID string, m teams.Mem
 		return err
 	}
 
+	return g.enqueuePromotions(ctx, tx)
+}
+
+func (g *game) refreshPin(ctx context.Context, tx pgx.Tx, m teams.Membership) error {
 	var revision, chatID int64
-	err = tx.QueryRow(ctx, `
+	err := tx.QueryRow(ctx, `
 		UPDATE team SET schedule_revision=schedule_revision+1, updated_at=clock_timestamp()
 		WHERE id=$1 AND status='ACTIVE' RETURNING schedule_revision, chat_id`, g.TeamID).Scan(&revision, &chatID)
 	if err != nil {
@@ -85,12 +92,8 @@ func (g *game) finish(ctx context.Context, tx pgx.Tx, userID string, m teams.Mem
 	if !m.VerifiedForChat(chatID) {
 		return teams.ErrNotFound
 	}
-	err = g.enqueue(ctx, tx, "REFRESH_PIN", fmt.Sprintf("pin:%s:%d", g.TeamID, revision),
+	return g.enqueue(ctx, tx, "REFRESH_PIN", fmt.Sprintf("pin:%s:%d", g.TeamID, revision),
 		map[string]any{"revision": revision, "reason": g.action})
-	if err != nil {
-		return err
-	}
-	return g.enqueuePromotions(ctx, tx)
 }
 
 func (g *game) enqueue(ctx context.Context, tx pgx.Tx, kind, key string, payload any) error {
@@ -124,11 +127,13 @@ func (g *game) threshold(ctx context.Context, tx pgx.Tx, before, previousMinimum
 		_, err := tx.Exec(ctx, `
 			WITH cycle AS (
 				UPDATE game SET threshold_cycle=threshold_cycle+1 WHERE team_id=$1 AND id=$2
-				RETURNING team_id, id, captain_id, threshold_cycle
+				RETURNING *
 			)
 			INSERT INTO captain_task(team_id, game_id, assignee_id, kind, reason_key, data)
-			SELECT team_id, id, captain_id, 'BOOK_NOW', 'book:' || id || ':' || threshold_cycle,
-				jsonb_build_object('mainCount', $3::int) FROM cycle`, g.TeamID, g.GameID, after)
+			SELECT g.team_id, g.id, m.id, 'BOOK_NOW', 'book:' || g.id || ':' || g.threshold_cycle,
+				jsonb_build_object('mainCount', $3::int) FROM cycle g
+			LEFT JOIN team_member m ON m.team_id = g.team_id AND m.id = g.captain_id AND current_captain(g, m)`,
+			g.TeamID, g.GameID, after)
 		return err
 	case before >= previousMinimum:
 		_, err := tx.Exec(ctx, `

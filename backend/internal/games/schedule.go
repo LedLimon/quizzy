@@ -11,8 +11,8 @@ import (
 	"github.com/LedLimon/quizzy/backend/internal/telegram"
 )
 
-// Registration writers lock game first. Read all active names after locking
-// the games, from the same transaction used to validate the final pin.
+// Read active names from the management snapshot or the transaction that
+// owns the schedule revision, including any registrations it just created.
 func scheduleLineups(ctx context.Context, tx pgx.Tx, teamID string, games []scheduledGame) (map[string]Lineup, error) {
 	var available bool
 	if err := tx.QueryRow(ctx, `SELECT to_regclass('registration') IS NOT NULL`).Scan(&available); err != nil {
@@ -64,10 +64,15 @@ func renderSchedule(a actor, games []scheduledGame, lineups map[string]Lineup, s
 	p := Preview{TeamID: a.teamID, TeamName: a.teamName, PreviewVersion: version, Warnings: overlaps(games)}
 	for _, g := range games {
 		lineup := lineups[g.ID]
-		if g.Status == "DRAFT" && g.JoinCreatorID != nil {
-			// Until the roster service processes this intent, don't promise a
-			// seat or count a member who has no registration.
-			p.Warnings = append(p.Warnings, fmt.Sprintf("«%s» — создатель выбрал участие. Проверь его запись после публикации", g.Title))
+		if seat := g.creatorSeat; seat != nil {
+			lineup.Main = append(lineup.Main, lineup.Waitlist[:seat.Promotions]...)
+			lineup.Waitlist = lineup.Waitlist[seat.Promotions:]
+			creator := Participant{MemberID: g.JoinCreatorID, DisplayName: seat.DisplayName}
+			if seat.Status == "MAIN" {
+				lineup.Main = append(lineup.Main, creator)
+			} else {
+				lineup.Waitlist = append(lineup.Waitlist, creator)
+			}
 		}
 		game, pin := g.scheduleEntry(a, lineup, now)
 		p.Games = append(p.Games, game)
@@ -77,6 +82,8 @@ func renderSchedule(a actor, games []scheduledGame, lineups map[string]Lineup, s
 	if err != nil {
 		return Preview{}, err
 	}
+	asOf := now.UTC()
+	p.AsOf, p.PinSize = &asOf, &payload.Size
 	p.PinText, p.Compact = payload.PreviewText, payload.Compact
 	return p, nil
 }
@@ -100,14 +107,15 @@ func (g scheduledGame) scheduleEntry(a actor, lineup Lineup, now time.Time) (Gam
 		game.Actions.CanJoin = join
 	}
 	pin := telegram.PinGame{
-		ID: g.ID, Title: g.Title, StartsAt: g.StartsAt, EndsAt: g.end(), Capacity: game.Roster.Capacity, ReserveEnabled: g.WaitlistEnabled,
+		TimeZone: g.TimeZone,
+		ID:       g.ID, Title: g.Title, StartsAt: g.StartsAt, EndsAt: g.end(), Capacity: game.Roster.Capacity, ReserveEnabled: g.WaitlistEnabled,
 		CanJoin: join, CanLeave: future, Status: pinStatus(game, future), Details: g.pinDetails(),
 	}
 	names := func(players []Participant, status string) []string {
 		names := make([]string, len(players))
 		for i, p := range players {
 			names[i] = p.DisplayName
-			if p.MemberID != nil && *p.MemberID == a.memberID {
+			if p.RegistrationID != "" && p.MemberID != nil && *p.MemberID == a.memberID {
 				var position *int
 				if status == "WAITLIST" {
 					position = new(i + 1)
