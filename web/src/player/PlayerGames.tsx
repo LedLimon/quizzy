@@ -16,13 +16,18 @@ type Tab = 'mine' | 'all';
 type Profile = { me: Schema['Me']; signal: AbortSignal };
 type Game = Schema['Game'];
 type Feed = { filter: string; items: ScheduleItem[] };
+type Feeds = Partial<Record<Tab, Feed>>;
 type Detail = { key: string; value?: Schema['GameDetail']; error?: string };
+
+function older(game: Game, previous: Game) {
+  return game.version < previous.version || game.rosterVersion < previous.rosterVersion;
+}
 
 function updateFeed(feed: Feed, tab: Tab, game: Game): Feed {
   if (feed.filter && feed.filter !== game.teamId) return feed;
   const key = gameKey(game);
   const item = feed.items.find(item => gameKey(item.game) === key);
-  if (item && item.game.rosterVersion > game.rosterVersion) return feed;
+  if (item && older(game, item.game)) return feed;
   if (game.status !== 'PUBLISHED' || (tab === 'mine' && !activeRegistration(game))) {
     return {
       ...feed,
@@ -33,6 +38,21 @@ function updateFeed(feed: Feed, tab: Tab, game: Game): Feed {
   }
   if (!item && tab === 'mine') return { ...feed, items: [...feed.items, { game }] };
   return { ...feed, items: feed.items.map(item => gameKey(item.game) === key ? { ...item, game } : item) };
+}
+
+function syncFeeds(feeds: Feeds, game: Game): Feeds {
+  return {
+    mine: feeds.mine && updateFeed(feeds.mine, 'mine', game),
+    all: feeds.all && updateFeed(feeds.all, 'all', game),
+  };
+}
+
+function syncDetail(current: Detail | undefined, game: Game) {
+  const previous = current?.value;
+  if (!current || !previous || current.key !== gameKey(game) || older(game, previous.game)) return current;
+  const lineup = previous.game.rosterVersion === game.rosterVersion ? previous.lineup : null;
+  const management = previous.game.version === game.version && game.actions.canManage ? previous.management : null;
+  return { ...current, value: { ...previous, game, lineup, management } };
 }
 
 function overlapWarning(item?: ScheduleItem) {
@@ -53,7 +73,7 @@ export function PlayerGames({ session, profile, tab, filter, opened, open, close
   showAll: () => void;
   resetTeam: () => void;
 }) {
-  const [feeds, setFeeds] = useState<Partial<Record<Tab, Feed>>>({});
+  const [feeds, setFeeds] = useState<Feeds>({});
   const [failed, setFailed] = useState('');
   const [detail, setDetail] = useState<Detail>();
   const [revision, setRevision] = useState(0);
@@ -72,16 +92,8 @@ export function PlayerGames({ session, profile, tab, filter, opened, open, close
   }
 
   function update(game: Game) {
-    setFeeds(current => ({
-      mine: current.mine && updateFeed(current.mine, 'mine', game),
-      all: current.all && updateFeed(current.all, 'all', game),
-    }));
-    setDetail(current => {
-      const previous = current?.value;
-      if (!current || !previous || current.key !== gameKey(game) || previous.game.rosterVersion > game.rosterVersion) return current;
-      const lineup = previous.game.rosterVersion === game.rosterVersion ? previous.lineup : null;
-      return { ...current, value: { ...previous, game, lineup } };
-    });
+    setFeeds(current => syncFeeds(current, game));
+    setDetail(current => syncDetail(current, game));
   }
 
   const registration = useRegistration(session.api, accessError, update, refresh);
@@ -103,6 +115,13 @@ export function PlayerGames({ session, profile, tab, filter, opened, open, close
         }
         setFailed('');
         setFeeds(current => ({ ...current, [tab]: feed }));
+        // The list and the detail request can fail independently. Use a
+        // newer list result without discarding an equal, richer detail.
+        setDetail(current => {
+          if (!current?.value) return current;
+          const next = feed.items.find(item => gameKey(item.game) === current.key)?.game;
+          return next && older(current.value.game, next) ? syncDetail(current, next) : current;
+        });
       },
       error => {
         if (!signal.aborted && revision === latest.current && !accessError(error)) setFailed(viewKey);
@@ -121,6 +140,7 @@ export function PlayerGames({ session, profile, tab, filter, opened, open, close
         if (signal.aborted || revision !== latest.current) return;
         if (!value.game.actions.canManage || !value.management) setManaging(undefined);
         const game = observe(value.game);
+        setFeeds(current => syncFeeds(current, game));
         if (game !== value.game) {
           setDetail({ key: requestKey, value: { ...value, game, lineup: null, management: null } });
           return;

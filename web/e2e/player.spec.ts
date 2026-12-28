@@ -236,6 +236,32 @@ test('keeps the reconciled conditions in the card and list when refresh fails af
   await expect(ticket).toContainText('Новая площадка');
 });
 
+for (const fresh of ['card', 'list']) {
+  test(`syncs a fresh ${fresh} after signup retry when the other refresh fails`, async ({ page }) => {
+    await page.clock.setFixedTime(monday);
+    const { north } = await serveSchedule(page);
+    await page.goto('/');
+    await nav(page, 'Все игры').tap();
+    const ticket = card(page, 'Север');
+    await ticket.getByRole('button', { name: north.conditions.title }).tap();
+    await page.route('**' + registrationPath, route => route.abort('timedout'), { times: 1 });
+    await ticket.getByRole('button', { name: 'Записаться' }).tap();
+    await page.route('**' + registrationPath, async route => {
+      change(north, lastSeat as Schema['RegistrationChange']);
+      north.version++;
+      north.conditions.title = 'Перенос после записи';
+      await page.route(fresh === 'card' ? '**/api/v1/games?*' : '**' + northPath, r => r.fulfill({ status: 500 }));
+      return route.fulfill({ json: lastSeat });
+    });
+    await ticket.getByRole('button', { name: 'Повторить запрос' }).tap();
+    await expect(ticket).toContainText('Перенос после записи');
+    await expect(ticket).toContainText('В составе');
+    await page.getByRole('button', { name: 'К расписанию' }).tap();
+    await expect(ticket).toContainText('Перенос после записи');
+    await expect(ticket).toContainText('В составе');
+  });
+}
+
 test('keeps a card read during signup even if the following reads are stale', async ({ page }) => {
   await page.clock.setFixedTime(monday);
   const { north, detail } = await serveSchedule(page);
