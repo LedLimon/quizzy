@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -22,18 +23,22 @@ func PromotionKey(id string, number int64) string {
 }
 
 type NotificationSender struct {
+	Now        func() time.Time
 	MiniAppURL string
 	Send       func(ctx context.Context, chatID int64, html string) (int64, error)
 }
 
 func (s NotificationSender) Worker(pool *pgxpool.Pool) Worker {
 	return Worker{
-		Pool: pool, Prepare: s.prepare,
-		kinds: []string{"PROMOTED", "SEAT_REMOVED", "BOOK_NOW", "LOW_ROSTER", "SEAT_CONFLICT", "BOOKING_DECLINED"},
+		Pool: pool, Prepare: s.prepare, now: s.Now,
+		kinds: []string{"PROMOTED", "SEAT_REMOVED", "BOOK_NOW", "LOW_ROSTER", "SEAT_CONFLICT", "BOOKING_DECLINED",
+			"CHECK_BOOKING", "BOOKING_DEADLINE", "REMINDER", "GAME_CHANGED", "GAME_CANCELLED"},
 	}
 }
 
 type notification struct {
+	now       func() time.Time
+	rule      string
 	appURL    string
 	eventID   string
 	number    int64
@@ -45,12 +50,19 @@ type notification struct {
 func (s NotificationSender) prepare(_ context.Context, j Job) (Request, error) {
 	var e struct {
 		RegistrationID, TaskID string
+		RuleID                 string
 		PromotionNumber        *int64
 	}
 	if j.GameID == nil || j.ChatID >= 0 || json.Unmarshal(j.Payload, &e) != nil {
 		return Request{}, ErrPermanent
 	}
-	n := &notification{appURL: s.MiniAppURL, eventID: e.TaskID}
+	n := &notification{appURL: s.MiniAppURL, eventID: e.TaskID, now: s.Now, rule: e.RuleID}
+	if n.now == nil {
+		n.now = time.Now
+	}
+	if j.Kind == "REMINDER" || j.Kind == "GAME_CHANGED" || j.Kind == "GAME_CANCELLED" {
+		n.eventID = *j.GameID
+	}
 	if j.Kind == "SEAT_REMOVED" {
 		n.eventID = e.RegistrationID
 		if j.DedupeKey != "seat-removed:"+n.eventID {
@@ -110,6 +122,9 @@ func (n *notification) bind(ctx context.Context, tx pgx.Tx, l lease) (string, er
 // Lock the current recipient before checking the clock. A concurrent change
 // to their membership or task can hold this statement up past kickoff.
 func (n *notification) render(ctx context.Context, tx pgx.Tx, j Job) error {
+	if j.Kind == "REMINDER" || j.Kind == "GAME_CHANGED" || j.Kind == "GAME_CANCELLED" {
+		return n.renderGame(ctx, tx, j)
+	}
 	var user int64
 	var name, guest string
 	var dm bool
@@ -134,7 +149,8 @@ func (n *notification) render(ctx context.Context, tx pgx.Tx, j Job) error {
 			SELECT u.telegram_user_id, m.display_name, u.can_dm, u.version
 			FROM captain_task c
 			JOIN game g ON g.team_id=c.team_id AND g.id=c.game_id
-			JOIN team_member m ON m.team_id=c.team_id AND m.id=c.assignee_id AND current_captain(g,m)
+			JOIN team_member m ON m.team_id=c.team_id AND m.id=c.assignee_id AND (current_captain(g,m)
+				OR (c.kind IN ('CHECK_BOOKING','BOOKING_DEADLINE') AND g.captain_id IS NULL AND m.active AND m.role='ADMIN'))
 			JOIN app_user u ON u.id=m.user_id
 			WHERE c.team_id=$1 AND c.game_id=$2 AND c.id=$3 AND c.kind=$4 AND c.reason_key=$5
 			  AND c.status='OPEN' FOR SHARE OF c,m,u`,
@@ -150,21 +166,26 @@ func (n *notification) render(ctx context.Context, tx pgx.Tx, j Job) error {
 	var title, when, key, booking string
 	var count, minimum, capacity int
 	var cycle int64
+	var deadline *time.Time
+	now := n.now()
 	err = tx.QueryRow(ctx, `
 		SELECT g.title, to_char(g.starts_at AT TIME ZONE g.time_zone,'DD.MM.YYYY HH24:MI'), t.public_key,
-			g.booking_status, g.min_to_book, g.threshold_cycle,
+			g.booking_status, g.min_to_book, g.threshold_cycle, g.booking_deadline_at,
 			CASE WHEN g.booking_status='CONFIRMED' THEN least(g.capacity,g.confirmed_seats) ELSE g.capacity END,
 			(SELECT count(*) FROM registration WHERE team_id=g.team_id AND game_id=g.id AND status='MAIN')
 		FROM game g JOIN team t ON t.id=g.team_id
 		WHERE g.team_id=$1 AND g.id=$2 AND g.status='PUBLISHED' AND g.roster_frozen_at IS NULL
-		  AND g.archived_at IS NULL AND g.starts_at>clock_timestamp()`, j.TeamID, j.GameID).
-		Scan(&title, &when, &key, &booking, &minimum, &cycle, &capacity, &count)
+		  AND g.archived_at IS NULL AND g.starts_at>$3`, j.TeamID, j.GameID, now).
+		Scan(&title, &when, &key, &booking, &minimum, &cycle, &deadline, &capacity, &count)
 	if err != nil {
 		return err
 	}
 
 	var body string
 	switch {
+	case (j.Kind == "CHECK_BOOKING" || j.Kind == "BOOKING_DEADLINE") &&
+		BookingWarningDue(n.rule, booking, count, min(minimum, capacity), deadline, now):
+		body = BookingWarning(n.rule, count, min(minimum, capacity))
 	case j.Kind == "SEAT_REMOVED":
 		body = "капитан снял твою запись из-за нехватки мест."
 		if guest != "" {
@@ -197,6 +218,33 @@ func (n *notification) render(ctx context.Context, tx pgx.Tx, j Job) error {
 	n.text = fmt.Sprintf("%s, %s\n<b>%s</b> · %s\n<a href=\"%s\">Открыть расписание</a>",
 		addressee, body, visible(title), when, html.EscapeString(n.appURL+"?startapp="+key))
 	return nil
+}
+
+// BookingWarningDue is checked both when opening a task and when binding
+// its recipient. Delayed warnings must not displace a more urgent one.
+func BookingWarningDue(rule, booking string, count, minimum int, deadline *time.Time, now time.Time) bool {
+	urgent := booking == "NOT_REQUESTED" && deadline != nil && !now.Before(deadline.Add(-2*time.Hour))
+	switch rule {
+	case "dayBefore":
+		return !urgent && booking != "DECLINED" && (booking != "CONFIRMED" || count < minimum)
+	case "beforeDeadline":
+		return urgent && now.Before(*deadline)
+	case "deadline":
+		return urgent && !now.Before(*deadline)
+	default:
+		return false
+	}
+}
+
+func BookingWarning(rule string, count, minimum int) string {
+	message := "Проверь бронь и состав"
+	switch rule {
+	case "beforeDeadline":
+		message = "До срока подачи заявки осталось не больше двух часов. Заявка не подана"
+	case "deadline":
+		message = "Срок подачи заявки наступил. Бронь под вопросом"
+	}
+	return fmt.Sprintf("%s. В составе %d при минимуме %d", message, count, minimum)
 }
 
 // Arbitrary names must not introduce another mention or a second line.

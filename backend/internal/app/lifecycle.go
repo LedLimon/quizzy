@@ -25,6 +25,9 @@ func StartLifecycle(ctx context.Context, db *pgxpool.Pool, now func() time.Time)
 			if err := service.ProcessLifecycle(ctx); err != nil && ctx.Err() == nil {
 				slog.Warn("game lifecycle processing failed")
 			}
+			if err := service.ProcessBookingChecks(ctx); err != nil && ctx.Err() == nil {
+				slog.Warn("booking checks failed")
+			}
 			select {
 			case <-ctx.Done():
 				return

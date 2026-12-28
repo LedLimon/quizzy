@@ -60,6 +60,10 @@ func reconcile(ctx context.Context, tx pgx.Tx, teamID, gameID string, previousMi
 		g.Roster.MainCount += g.PromotionCount()
 	}
 	if bookingChanged {
+		if _, err := tx.Exec(ctx, `UPDATE captain_task SET status='DONE', version=version+1, updated_at=clock_timestamp()
+			WHERE team_id=$1 AND game_id=$2 AND kind IN ('CHECK_BOOKING','BOOKING_DEADLINE') AND status='OPEN'`, teamID, gameID); err != nil {
+			return err
+		}
 		return g.BookingTasks(ctx, tx, true)
 	}
 	return g.Threshold(ctx, tx, before, previousMinimum)

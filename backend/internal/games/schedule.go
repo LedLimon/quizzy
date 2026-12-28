@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/LedLimon/quizzy/backend/internal/delivery"
 	"github.com/LedLimon/quizzy/backend/internal/telegram"
 )
 
@@ -116,7 +117,7 @@ func (g scheduledGame) scheduleEntry(a actor, lineup Lineup, now time.Time) (Gam
 		game.Roster.MainCount == game.Roster.Capacity && g.WaitlistEnabled)
 	if g.Status == "PUBLISHED" {
 		game.Actions.CanCancel = game.Actions.CanManage && g.end().After(now)
-		game.Actions.CanRemind = game.Actions.CanManage && future
+		game.Actions.CanRemind = game.Actions.CanManage && future && g.BookingStatus != "DECLINED"
 		game.Actions.CanJoin = join
 	}
 	pin := telegram.PinGame{
@@ -178,34 +179,13 @@ func (g scheduledGame) pinDetails() []string {
 		}
 	}
 	if g.ShowPrice {
-		details = append(details, priceLabel(g.Price.Unit, g.Price.AmountKopecks))
+		details = append(details, delivery.PriceLabel(g.Price.Unit, g.Price.AmountKopecks))
 		if extra := g.Price.Extra; extra != nil {
-			details = append(details, extra.Description+" "+priceLabel(extra.Unit, extra.AmountKopecks))
+			details = append(details, extra.Description+" "+delivery.PriceLabel(extra.Unit, extra.AmountKopecks))
 		}
 	}
 	if g.Captain != nil {
 		details = append(details, "Капитан "+g.Captain.DisplayName)
 	}
 	return details
-}
-
-func priceLabel(unit string, amount *int64) string {
-	if unit == "FREE" {
-		return "Бесплатно"
-	}
-	if amount == nil {
-		return "Уточняется"
-	}
-	value := fmt.Sprint(*amount / 100)
-	if *amount%100 != 0 {
-		value += fmt.Sprintf(",%02d", *amount%100)
-	}
-	switch unit {
-	case "PER_TEAM":
-		return value + " ₽ за команду"
-	case "PER_PERSON":
-		return value + " ₽ с человека"
-	default:
-		return value + " ₽"
-	}
 }
