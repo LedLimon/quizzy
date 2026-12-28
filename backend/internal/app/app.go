@@ -21,6 +21,7 @@ func New(db *pgxpool.Pool, cfg config.Config, now func() time.Time) *http.ServeM
 	access := teams.Access{Pool: db, Members: telegram.Membership{Token: botToken}, Now: now}
 	sessions := identity.Sessions{Pool: db, Teams: access, BotToken: botToken, Now: now}
 	api.RegisterAuth(mux, sessions)
+	api.RegisterManagement(mux, sessions)
 	gameService := games.Service{Pool: db, Access: access, PinFormat: telegram.PinFormat(cfg.PinFormat)}
 	if cfg.TelegramBotUsername != "" {
 		gameService.MiniAppURL = "https://t.me/" + cfg.TelegramBotUsername + "/" + cfg.MiniAppShortName
