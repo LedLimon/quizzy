@@ -26,7 +26,7 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
 
   test('пять найденных игр и одна ручная, повтор публикации и решение капитана', async ({ backend, browser, page }) => {
     const { bot, idle, catalog } = backend;
-    const { a, b, a1, a2 } = await week(backend);
+    const { a, b, a1, a2 } = await week(backend, backend.startedAt);
     const previous = () => Promise.all([a.api(a1), a.api(a2)]);
     const schedule = async () => (await a.api<Schema['ManagedGames']>(a.path + '/manage/games')).items;
     const before = await previous();
