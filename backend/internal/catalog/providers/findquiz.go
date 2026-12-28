@@ -86,8 +86,8 @@ func (p *FindQuiz) Fetch(ctx context.Context, city catalog.City, from, to time.T
 }
 
 type findquizEntry struct {
-	key, path string
-	start     time.Time
+	key, path, number string
+	start             time.Time
 }
 
 func findquizCards(batch *catalog.ImportBatch, doc *goquery.Document) ([]findquizEntry, bool) {
@@ -107,7 +107,8 @@ func findquizCards(batch *catalog.ImportBatch, doc *goquery.Document) ([]findqui
 			continue
 		}
 		recognized = true
-		if event[1] != findquizSlug || !findquizNumber.MatchString(title) {
+		number := findquizNumber.FindStringSubmatch(title)
+		if event[1] != findquizSlug || number == nil {
 			continue
 		}
 		key := event[2]
@@ -117,14 +118,14 @@ func findquizCards(batch *catalog.ImportBatch, doc *goquery.Document) ([]findqui
 			path = ""
 		}
 		if i, duplicate := byKey[key]; duplicate {
-			if cards[i].path != "" && (cards[i].path != path || !cards[i].start.Equal(start)) {
+			if cards[i].path != "" && (cards[i].path != path || cards[i].number != number[1] || !cards[i].start.Equal(start)) {
 				batch.Warn("findquiz " + key + ": расходятся повторные строки афиши")
 				cards[i].path = ""
 			}
 			continue
 		}
 		byKey[key] = len(cards)
-		cards = append(cards, findquizEntry{key: key, path: path, start: start})
+		cards = append(cards, findquizEntry{key: key, path: path, number: number[1], start: start})
 	}
 	return cards, recognized
 }
@@ -165,8 +166,8 @@ func findquizAddEvent(batch *catalog.ImportBatch, entry findquizEntry, doc *goqu
 	warn := func(message string) { batch.Warn("findquiz " + entry.key + ": " + message) }
 	title := findquizText(detail.Name)
 	number := findquizNumber.FindStringSubmatch(title)
-	if number == nil {
-		warn("серия на карточке расходится с афишей")
+	if number == nil || number[1] != entry.number {
+		warn("серия или номер на карточке расходится с афишей")
 		return nil
 	}
 	start, err := time.Parse(time.RFC3339, detail.StartDate)
@@ -280,6 +281,9 @@ func findquizPrice(text, currency string, lowPrice json.RawMessage) catalog.Pric
 			price.SourceText += "\nlowPrice: " + lowText + " " + currency
 			return price
 		}
+	} else if currency != "" && currency != "RUB" {
+		price.SourceText += "\npriceCurrency: " + currency
+		return price
 	}
 	price.Unit, price.AmountKopecks = "PER_PERSON", &amount
 	return price

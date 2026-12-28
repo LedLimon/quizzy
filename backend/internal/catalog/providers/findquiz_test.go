@@ -89,6 +89,12 @@ func findquizFetchFixture(t *testing.T, p catalog.QuizProvider, from, to string)
 }
 
 func TestFindQuizProvider(t *testing.T) {
+	t.Run("foreign currency without low price", func(t *testing.T) {
+		price := findquizPrice("700 рублей с человека", "USD", nil)
+		if price.Unit != "UNKNOWN" || price.AmountKopecks != nil || !strings.Contains(price.SourceText, "USD") {
+			t.Fatalf("conflicting currency: %+v", price)
+		}
+	})
 	schedule := findquizFixture(t, "schedule.html")
 	extra := findquizFixture(t, "schedule-extra.html")
 	card := findquizFixture(t, "event-362658.html")
@@ -226,6 +232,9 @@ func TestFindQuizProvider(t *testing.T) {
 	for _, tt := range []struct{ name, listing, card, warning string }{
 		{"detail is another series", listing, strings.Replace(card, "Визуальный свояк #49", "Блиц #49", 1), "серия"},
 		{"schedule and detail disagree", listing, strings.Replace(card, "19:30", "20:30", 1), "дата и время карточки"},
+		{"detail number differs", listing, strings.Replace(card, "#49", "#50", 1), "номер"},
+		{"duplicate numbers disagree", strings.Replace(listing, "</ul>",
+			strings.Replace(extra, "#49", "#50", 1)+"</ul>", 1), card, "повторные строки"},
 		{"duplicate dates disagree", strings.Replace(listing, "</ul>",
 			strings.Replace(extra, "19:30", "20:30", 1)+"</ul>", 1), card, "повторные строки"},
 	} {
