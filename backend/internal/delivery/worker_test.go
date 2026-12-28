@@ -125,7 +125,19 @@ func (f fixture) check(t *testing.T, key, status string, attempt int) state {
 
 func testTransaction(t *testing.T, f fixture) {
 	ctx := t.Context()
-	game := "00000000-0000-4000-8000-000000000001"
+	createGame := func(teamID string) string {
+		var id string
+		err := f.pool.QueryRow(ctx, `
+			INSERT INTO game(team_id, title, starts_at, time_zone, details, min_to_book,
+				capacity, waitlist_enabled, reminders)
+			VALUES ($1, 'Тест игры', now() + interval '1 day', 'UTC', '{}', 1, 4, true, '{}')
+			RETURNING id`, teamID).Scan(&id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	game, otherGame := createGame(f.a), createGame(f.b)
 	job := Job{TeamID: f.a, GameID: &game, Kind: "REFRESH_PIN", DedupeKey: "pin:1", Payload: []byte(`{"revision":1}`)}
 	var queue Enqueuer = Queue{}
 	calls := 0
@@ -174,7 +186,7 @@ func testTransaction(t *testing.T, f fixture) {
 	if s := f.check(t, job.DedupeKey, "SENT", 1); calls != 1 || s.messageID != 42 {
 		t.Fatalf("calls=%d state=%+v", calls, s)
 	}
-	job.TeamID = f.b
+	job.TeamID, job.GameID = f.b, &otherGame
 	if err := pgx.BeginFunc(ctx, f.pool, func(tx pgx.Tx) error {
 		return queue.Enqueue(ctx, tx, job)
 	}); err == nil {
