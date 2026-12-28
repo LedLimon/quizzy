@@ -39,14 +39,21 @@ type gameTx struct {
 	snapshot     bool     // read games and lineups without blocking roster writers
 	readDefaults bool     // keep settings stable while creating a draft
 	writeIDs     []string // games to lock before taking the team revision lock
+	taskID       string   // lock the task's game before the team, then authorize the task
 }
 
 // Each attempt verifies Telegram membership outside the transaction, then
 // checks the current chat, role and session after waiting for game locks.
 func (s Service) withActor(ctx context.Context, teamID string, caller identity.Actor, action teams.Action,
 	plan gameTx, run func(pgx.Tx, actor) error) error {
+	return retryTransaction(func() error {
+		return s.actorAttempt(ctx, teamID, caller, action, plan, run)
+	})
+}
+
+func retryTransaction(attemptTx func() error) error {
 	for attempt := 1; ; attempt++ {
-		err := s.actorAttempt(ctx, teamID, caller, action, plan, run)
+		err := attemptTx()
 		var dbErr *pgconn.PgError
 		if attempt == 3 || !errors.As(err, &dbErr) || (dbErr.Code != "40P01" && dbErr.Code != "40001") {
 			return err
@@ -72,6 +79,13 @@ func (s Service) actorAttempt(ctx context.Context, teamID string, caller identit
 		if len(plan.writeIDs) > 0 {
 			if _, err := tx.Exec(ctx, `SELECT id FROM game WHERE team_id=$1 AND id=ANY($2::uuid[])
 				ORDER BY id FOR UPDATE`, a.teamID, plan.writeIDs); err != nil {
+				return err
+			}
+		}
+		if plan.taskID != "" {
+			if _, err := tx.Exec(ctx, `SELECT g.id FROM game g JOIN captain_task c
+				ON c.team_id=g.team_id AND c.game_id=g.id
+				WHERE c.team_id=$1 AND c.id=$2 FOR UPDATE OF g`, a.teamID, plan.taskID); err != nil {
 				return err
 			}
 		}

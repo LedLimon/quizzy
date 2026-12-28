@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -25,6 +26,7 @@ type Updates struct {
 
 type message struct {
 	ID          int64  `json:"message_id"`
+	Date        int64  `json:"date"`
 	Chat        chat   `json:"chat"`
 	From        user   `json:"from"`
 	SenderChat  *chat  `json:"sender_chat"`
@@ -65,14 +67,24 @@ type event struct {
 	CallbackID string `json:",omitempty"`
 	MessageID  int64  `json:",omitempty"`
 	Data       string `json:",omitempty"`
+	Answer     string `json:",omitempty"`
 }
 
 func (c Client) classify(u update) (string, event) {
 	switch {
 	case u.Callback != nil:
 		q := u.Callback
-		if q.ID != "" && !q.From.IsBot && q.From.ID > 0 && len(q.Data) <= 64 && !strings.ContainsRune(q.Data, 0) {
-			return "callback", event{ChatID: q.Message.Chat.ID, UserID: q.From.ID, CallbackID: q.ID, MessageID: q.Message.ID, Data: q.Data}
+		if q.ID != "" && !strings.ContainsRune(q.ID, 0) {
+			// Inaccessible messages have date=0, even when both IDs survive.
+			// Keep just the query ID for malformed buttons so they still get an answer.
+			m := q.Message
+			if q.From.IsBot || q.From.ID <= 0 || !m.Chat.group() || m.ID <= 0 || m.Date <= 0 ||
+				!m.From.IsBot || m.From.ID != c.BotID || c.BotID <= 0 || m.SenderChat != nil ||
+				len(q.Data) == 0 || len(q.Data) > 64 || strings.ContainsRune(q.Data, 0) {
+				return "callback", event{CallbackID: q.ID}
+			}
+			return "callback", event{ChatID: m.Chat.ID, UserID: q.From.ID, CallbackID: q.ID,
+				MessageID: m.ID, Date: m.Date, Data: q.Data}
 		}
 	case u.Message != nil && u.Message.Chat.group():
 		m := u.Message
@@ -124,6 +136,28 @@ func (s Updates) save(ctx context.Context, u update) error {
 	}
 	const insert = `INSERT INTO telegram_inbox(update_id,kind,payload)
 		VALUES ($1,$2,$3) ON CONFLICT (update_id) DO NOTHING`
+	if kind == "callback" {
+		// Redelivery of an answered query can only queue its original reply.
+		// A live lease, a changed event or another update kind is never replaced.
+		fingerprint := payload
+		if e.Date == 0 {
+			// A rejected button keeps only its query ID in the inbox. Distinguish
+			// different invalid presses without persisting the rejected content.
+			fingerprint, err = json.Marshal(u.Callback)
+			if err != nil {
+				return err
+			}
+		}
+		hash := sha256.Sum256(fingerprint)
+		_, err = s.Pool.Exec(ctx, `
+			INSERT INTO telegram_inbox AS i(update_id,kind,payload,callback_fingerprint)
+			VALUES ($1,'callback',$2,$3)
+			ON CONFLICT (update_id) DO UPDATE SET status='PENDING',run_at=now(),processed_at=NULL,
+				payload=jsonb_build_object('CallbackID',excluded.payload->>'CallbackID','Answer',i.callback_answer)
+			WHERE i.status='DONE' AND i.callback_fingerprint=excluded.callback_fingerprint
+				AND i.callback_answer IS NOT NULL`, *u.ID, payload, hash[:])
+		return err
+	}
 	if kind == "migrate" {
 		return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 			tag, err := tx.Exec(ctx, insert, *u.ID, kind, payload)
