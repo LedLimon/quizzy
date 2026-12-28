@@ -836,9 +836,11 @@ paths:
       summary: Повторить доставку закрепа без публикации
       description: >-
         CAPTAIN или ADMIN. После FAILED отправить запрос без тела. При UNKNOWN проверить
-        сообщение в чате и передать jobId и attempt из pin.review. FOUND сохраняет номер
-        найденного сообщения для редактирования, ABSENT разрешает создание после проверки
-        отсутствия. Доставляется последняя ревизия. Если решение устарело или при UNKNOWN
+        сообщение в текущем чате команды и передать jobId и attempt из pin.review. FOUND
+        сохраняет номер найденного сообщения и ставит задачу проверки и обновления закрепа,
+        даже если ревизия уже актуальна. Только после успешной доставки появляется DELIVERED.
+        ABSENT разрешает создание после проверки отсутствия. Доставляется последняя ревизия.
+        Если решение устарело, в том числе из-за переезда чата, или при UNKNOWN
         нет тела, сервер вернёт 409 INVALID_STATE. Перечитать настройки перед новой проверкой.
       parameters:
         - {$ref: '#/components/parameters/IdempotencyKey'}
@@ -1340,7 +1342,7 @@ components:
         city:
           type: string
           minLength: 1
-          description: Город площадки для маршрута, если адрес указан без города
+          description: Город площадки на момент создания игры. При отсутствии поля использовать исходный адрес без подстановки текущего города команды.
         timeZone: {type: string, minLength: 1}
         status: {$ref: '#/components/schemas/GameStatus'}
         conditions: {$ref: '#/components/schemas/Conditions'}
@@ -1731,6 +1733,7 @@ components:
         PENDING означает сохранение в БД и ожидание доставки, DELIVERED — обновление в чате, FAILED
         — нужна повторная доставка, UNKNOWN — проверить сообщение до повтора. При UNKNOWN
         review указывает нерешённую попытку, в том числе для предыдущей ревизии.
+        При смене jobId или attempt повторно проверить сообщение в текущем чате команды.
       type: object
       additionalProperties: false
       required: [status, canPin, lastSuccessAt, scheduleRevision, renderedRevision]
