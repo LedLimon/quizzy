@@ -11,8 +11,9 @@ import (
 )
 
 type Worker struct {
-	Pool *pgxpool.Pool
-	Kind string // empty accepts all jobs
+	Pool  *pgxpool.Pool
+	Kind  string   // empty accepts all jobs
+	kinds []string // notification workers only claim the events they support
 	// Prepare reads fresh state without sending anything. With PinMessageID
 	// set, verify the bot's post in this chat and prepare an in-place update.
 	Prepare func(context.Context, Job) (Request, error)
@@ -27,6 +28,7 @@ type Request struct {
 	Send    func(context.Context) (messageID int64, err error)
 	Pin     func(context.Context, int64) error
 	PinHash []byte
+	notice  *notification
 }
 
 // The adapter may report a definite rejection. All other errors after
@@ -50,6 +52,8 @@ func (w Worker) Run(ctx context.Context) error {
 	idle := 30 * time.Second
 	if w.Kind == "REFRESH_PIN" {
 		idle = 300 * time.Millisecond
+	} else if len(w.kinds) > 0 {
+		idle = time.Second
 	}
 	for {
 		if w.Kind == "REFRESH_PIN" && time.Now().After(nextCheck) {
@@ -107,6 +111,7 @@ func (w Worker) RunOnce(ctx context.Context) (bool, error) {
 	if req.Send == nil {
 		return true, w.finish(ctx, l, failure(ErrNotSent, true, l.attempt))
 	}
+	l.notice = req.notice
 	if err := w.start(ctx, l, req.Edit); errors.Is(err, errSkipped) {
 		return true, nil
 	} else if err != nil {
@@ -115,6 +120,11 @@ func (w Worker) RunOnce(ctx context.Context) (bool, error) {
 	id, err := req.Send(ctx)
 	result := outcome{status: "SENT", messageID: id, pinHash: req.PinHash}
 	if err != nil {
+		if l.notice != nil && l.notice.chatID > 0 && errors.Is(err, ErrAccessDenied) {
+			// A definite DM refusal is safe to reroute. A new claim must
+			// check the task, captain and group again, even for this fallback.
+			return true, w.finish(ctx, l, outcome{status: "PENDING", deniedDM: l.notice.chatID, dmVersion: l.notice.dmVersion})
+		}
 		if errors.Is(err, ErrPinDeleted) && l.PinMessageID > 0 && !l.manualPin {
 			// A fresh claim checks the current revision, rights and chat
 			// before crossing the non-idempotent send boundary again.
@@ -155,6 +165,8 @@ type outcome struct {
 	messageID   int64
 	rateLimited bool
 	pinHash     []byte
+	deniedDM    int64
+	dmVersion   int64
 }
 
 // A definitive rejection of an operator-supplied target requires a new

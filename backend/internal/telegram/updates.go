@@ -68,6 +68,7 @@ type event struct {
 	MessageID  int64  `json:",omitempty"`
 	Data       string `json:",omitempty"`
 	Answer     string `json:",omitempty"`
+	FirstName  string `json:",omitempty"`
 }
 
 func (c Client) classify(u update) (string, event) {
@@ -85,6 +86,13 @@ func (c Client) classify(u update) (string, event) {
 			}
 			return "callback", event{ChatID: m.Chat.ID, UserID: q.From.ID, CallbackID: q.ID,
 				MessageID: m.ID, Date: m.Date, Data: q.Data}
+		}
+	case u.Message != nil && u.Message.Chat.Type == "private":
+		m := u.Message
+		fields := strings.Fields(m.Text)
+		if m.From.ID > 0 && m.From.ID == m.Chat.ID && !m.From.IsBot && m.SenderChat == nil && len(fields) > 0 &&
+			(fields[0] == "/start" || c.Username != "" && strings.EqualFold(fields[0], "/start@"+c.Username)) {
+			return "start", event{ChatID: m.Chat.ID, FirstName: strings.TrimSpace(m.From.FirstName)}
 		}
 	case u.Message != nil && u.Message.Chat.group():
 		m := u.Message
