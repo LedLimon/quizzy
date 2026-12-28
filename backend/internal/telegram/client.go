@@ -24,12 +24,40 @@ type Client struct {
 
 func decimal(id int64) string { return strconv.FormatInt(id, 10) }
 
-// Keep only machine-readable fields from an explicit Bot API rejection.
+// Retain only the code, pause and known category of a Bot API rejection.
 type rejection struct {
 	code, retryAfter int
+	reason           rejectionKind
 }
 
 func (*rejection) Error() string { return "Telegram request rejected" }
+
+type rejectionKind int
+
+const (
+	otherRejection rejectionKind = iota
+	unchangedMessage
+	missingEditTarget
+	missingRights
+)
+
+// Only retain known Bot API diagnostics. In particular a generic 400 or a
+// message we cannot edit is not evidence that a post was deleted.
+func rejectionReason(description string) rejectionKind {
+	reason := strings.TrimPrefix(strings.ToLower(description), "bad request: ")
+	if reason == "message is not modified" || strings.HasPrefix(reason, "message is not modified: ") {
+		return unchangedMessage
+	}
+	switch reason {
+	case "message to edit not found":
+		return missingEditTarget
+	case "not enough rights to pin a message", "not enough rights to pin a message in the chat",
+		"not enough rights to send text messages to the chat", "chat_admin_required", "chat_write_forbidden",
+		"not enough rights to send messages", "not enough rights to send messages to the chat":
+		return missingRights
+	}
+	return otherRejection
+}
 
 // Never propagate transport errors, response text or redirect the token.
 func (m Membership) call(ctx context.Context, method string, form url.Values, result any, timeout time.Duration) error {
@@ -49,10 +77,11 @@ func (m Membership) call(ctx context.Context, method string, form url.Values, re
 	}
 	defer resp.Body.Close()
 	var reply struct {
-		OK         *bool           `json:"ok"`
-		Result     json.RawMessage `json:"result"`
-		Code       int             `json:"error_code"`
-		Parameters struct {
+		OK          *bool           `json:"ok"`
+		Result      json.RawMessage `json:"result"`
+		Code        int             `json:"error_code"`
+		Description string          `json:"description"`
+		Parameters  struct {
 			RetryAfter int `json:"retry_after"`
 		} `json:"parameters"`
 	}
@@ -61,7 +90,7 @@ func (m Membership) call(ctx context.Context, method string, form url.Values, re
 		return unavailable
 	}
 	if !*reply.OK && reply.Code >= 400 && reply.Code < 500 && (resp.StatusCode == reply.Code || resp.StatusCode == http.StatusOK) {
-		return &rejection{reply.Code, reply.Parameters.RetryAfter}
+		return &rejection{reply.Code, reply.Parameters.RetryAfter, rejectionReason(reply.Description)}
 	}
 	if resp.StatusCode != http.StatusOK || !*reply.OK || len(reply.Result) == 0 || string(reply.Result) == "null" {
 		return unavailable

@@ -23,6 +23,8 @@ type Job struct {
 	// Filled at claim time. A known pin must be edited in place.
 	ChatID       int64
 	PinMessageID int64
+	PinConfirmed bool // a previous attempt also completed pinChatMessage
+	PinHash      []byte
 }
 
 type Enqueuer interface {

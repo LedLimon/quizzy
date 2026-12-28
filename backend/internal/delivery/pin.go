@@ -93,3 +93,31 @@ func supersedePins(ctx context.Context, tx pgx.Tx, teamID string) error {
 		  AND j.payload->>'revision' <> t.schedule_revision::text`, teamID)
 	return err
 }
+
+// Refresh fills a gap in the outbox, e.g. after restoring a database.
+// The normal path already queued the latest revision in the writer's
+// transaction. Never undo a permanent failure or bypass a review.
+// An empty teamID checks all teams at startup and periodically.
+func (w Worker) Refresh(ctx context.Context, teamID string) error {
+	_, err := w.Pool.Exec(ctx, `
+		WITH queued AS (
+			INSERT INTO delivery_job(team_id, kind, dedupe_key, payload)
+			SELECT t.id, 'REFRESH_PIN', 'sync:'||t.id||':'||t.chat_id||':'||t.schedule_revision,
+				jsonb_build_object('revision',t.schedule_revision,'reason','sync')
+			FROM team t
+			WHERE ($1='' OR t.id=nullif($1,'')::uuid) AND t.status='ACTIVE' AND t.bot_can_deliver
+			  AND t.schedule_revision > 0 AND NOT EXISTS (
+				SELECT FROM delivery_job j LEFT JOIN delivery_attempt a ON a.job_id=j.id AND a.attempt=j.attempts
+				WHERE j.team_id=t.id AND j.kind='REFRESH_PIN' AND (
+					j.status='UNKNOWN' OR (j.payload->>'revision'=t.schedule_revision::text AND
+						(j.status IN ('PENDING','LEASED','SENDING','FAILED') OR
+						 (j.status='SENT' AND a.chat_id=t.chat_id AND j.message_id>0)))
+				)
+			  )
+			ON CONFLICT (dedupe_key) DO NOTHING RETURNING team_id, payload
+		)
+		UPDATE delivery_job j SET status='SUPERSEDED', updated_at=now()
+		FROM queued q WHERE j.team_id=q.team_id AND j.kind='REFRESH_PIN' AND j.status='PENDING'
+		  AND j.payload->>'revision' <> q.payload->>'revision'`, teamID)
+	return err
+}
