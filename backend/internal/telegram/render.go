@@ -52,6 +52,7 @@ type PinSchedule struct {
 type PinGame struct {
 	ID             string
 	StartsAt       time.Time
+	EndsAt         time.Time // An ongoing game may have started before local midnight.
 	Title          string
 	Status         string
 	Capacity       int
@@ -133,7 +134,7 @@ func Render(schedule PinSchedule, format PinFormat) (PinPayload, error) {
 		}
 		seen[id] = true
 		when := game.StartsAt.In(location)
-		if game.StartsAt.IsZero() || when.Before(start) || !when.Before(end) {
+		if game.StartsAt.IsZero() || (when.Before(start) && !game.EndsAt.After(start)) || !when.Before(end) {
 			return PinPayload{}, fmt.Errorf("игра %q за пределами периода закрепа", id)
 		}
 		title, status := pinDisplayText(game.Title), pinDisplayText(game.Status)

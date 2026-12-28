@@ -108,6 +108,92 @@ func TestGameDraftHTTP(t *testing.T) {
 	checkError(t, gameCall(signedIn, http.MethodPost, collection, key, string(body)), 401, "SESSION_EXPIRED")
 }
 
+func TestPublishWeekHTTP(t *testing.T) {
+	ctx := t.Context()
+	pool, err := storage.Open(ctx, testutil.Postgres(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if err := storage.Migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	testutil.TwoTeams(t, pool)
+	clock := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	now := func() time.Time { return clock }
+	access := teams.Access{Pool: pool, Now: now, Members: &membership{}}
+	sessions := identity.Sessions{Pool: pool, Now: now, Teams: access, BotToken: testToken}
+	mux := http.NewServeMux()
+	api.RegisterAuth(mux, sessions)
+	api.RegisterGames(mux, sessions, games.Service{Pool: pool, Access: access})
+	anon := client{Handler: mux}
+	c := anon.login(t, uuid.NewString(), signed(dima, "north", clock), clock.Add(time.Hour))
+	const team = "/api/v1/teams/" + testutil.North
+	const preview = team + "/schedule/preview"
+	const publish = team + "/schedule/publish"
+	const repair = team + "/pin/repair"
+	post := func(path, body string) *httptest.ResponseRecorder {
+		return gameCall(c, http.MethodPost, path, uuid.NewString(), body)
+	}
+	checkError(t, gameCall(anon, http.MethodPost, preview, uuid.NewString(), "{}"), 401, "SESSION_EXPIRED")
+	withoutCSRF := c
+	withoutCSRF.csrf = ""
+	for _, path := range []string{preview, publish, repair} {
+		checkError(t, gameCall(withoutCSRF, http.MethodPost, path, uuid.NewString(), ""), 403, "INVALID_CSRF")
+		checkError(t, gameCall(c, http.MethodPost, path, "", ""), 422, "VALIDATION_ERROR")
+	}
+	checkField := func(rec *httptest.ResponseRecorder, field string) {
+		t.Helper()
+		var data struct {
+			Code   string                   `json:"code"`
+			Fields []struct{ Field string } `json:"fieldErrors"`
+		}
+		if rec.Code != 422 || json.Unmarshal(rec.Body.Bytes(), &data) != nil || data.Code != "VALIDATION_ERROR" ||
+			len(data.Fields) != 1 || data.Fields[0].Field != field {
+			t.Fatalf("expected validation error for %s: %d %s", field, rec.Code, rec.Body)
+		}
+	}
+	checkField(post(preview, `{"drafts":[]}`), "drafts")
+	checkError(t, post(repair, "{}"), 422, "VALIDATION_ERROR")
+	created := post(team+"/games", `{"fields":{"title":"Онлайн","startsAt":"2026-12-24T17:00:00Z",
+		"format":"ONLINE","instructions":"Встреча в чате"},"joinCreator":false}`)
+	var detail games.Detail
+	if created.Code != 201 || json.Unmarshal(created.Body.Bytes(), &detail) != nil {
+		t.Fatalf("create draft: %d %s", created.Code, created.Body)
+	}
+	drafts := `"drafts":[{"gameId":"` + detail.Game.ID + `","expectedVersion":1}]`
+	batch := "{" + drafts + "}"
+	checkError(t, post("/api/v1/teams/"+testutil.Bridges+"/schedule/preview", batch), 403, "ROLE_REQUIRED")
+	checkField(post(publish, batch), "expectedPreviewVersion")
+	checkError(t, post(publish, "{"+drafts+`,"expectedPreviewVersion":"stale"}`), 409, "VERSION_CONFLICT")
+	resp := post(preview, batch)
+	var p games.Preview
+	if resp.Code != 200 || json.Unmarshal(resp.Body.Bytes(), &p) != nil || len(p.Games) != 1 || p.PinText == "" || p.PreviewVersion == "" {
+		t.Fatalf("preview: %d %s", resp.Code, resp.Body)
+	}
+	body := "{" + drafts + `,"expectedPreviewVersion":"` + p.PreviewVersion + `"}`
+	key := uuid.NewString()
+	published := gameCall(c, http.MethodPost, publish, key, body)
+	var pub games.Publication
+	if published.Code != 200 || json.Unmarshal(published.Body.Bytes(), &pub) != nil || len(pub.GameIDs) != 1 ||
+		pub.GameIDs[0] != detail.Game.ID || pub.Pin.Status != "PENDING" || pub.Pin.ScheduleRevision != 1 {
+		t.Fatalf("publish: %d %s", published.Code, published.Body)
+	}
+	replayed := gameCall(c, http.MethodPost, publish, key, body)
+	if replayed.Code != 200 || replayed.Body.String() != published.Body.String() {
+		t.Fatalf("repeat: %d %s", replayed.Code, replayed.Body)
+	}
+	checkError(t, post(publish, body), 409, "VERSION_CONFLICT")
+	if _, err := pool.Exec(ctx, `UPDATE delivery_job SET status='FAILED',last_error='denied' WHERE team_id=$1`, testutil.North); err != nil {
+		t.Fatal(err)
+	}
+	repaired := post(repair, "")
+	var pin games.Pin
+	if repaired.Code != 202 || json.Unmarshal(repaired.Body.Bytes(), &pin) != nil || pin.ScheduleRevision != 1 || pin.Status != "PENDING" {
+		t.Fatalf("repair: %d %s", repaired.Code, repaired.Body)
+	}
+}
+
 func gameCall(c client, method, path, key, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")

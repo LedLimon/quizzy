@@ -1,0 +1,299 @@
+import { expect, test } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import type { Schema } from '../src/api/client';
+import gameExample from '../../contracts/examples/game.json' with { type: 'json' };
+import lastSeat from '../../contracts/examples/last-seat.json' with { type: 'json' };
+import waitlist from '../../contracts/examples/waitlist.json' with { type: 'json' };
+import left from '../../contracts/examples/left.json' with { type: 'json' };
+import staleLeave from '../../contracts/examples/stale-leave.json' with { type: 'json' };
+import cancelled from '../../contracts/examples/cancelled-game.json' with { type: 'json' };
+import { csrfToken, games, me, mockTelegram } from './telegram';
+
+type Game = Schema['Game'];
+const monday = new Date('2026-12-21T09:00:00Z');
+const northPath = `/api/v1/teams/${lastSeat.teamId}/games/${lastSeat.gameId}`;
+const registrationPath = northPath + '/registrations/me';
+
+function nav(page: Page, name: string) {
+  return page.getByRole('navigation', { name: 'Разделы' }).getByRole('button', { name });
+}
+
+function card(page: Page, team: string) {
+  return page.getByRole('article').filter({ hasText: team });
+}
+
+function change(game: Game, result: Schema['RegistrationChange']) {
+  game.myRegistration = result.registration.status === 'LEFT' ? null : result.registration;
+  game.roster = result.roster;
+  game.rosterVersion = result.rosterVersion;
+  game.bookingStatus = result.bookingStatus;
+  game.actions.canJoin = !game.myRegistration;
+  game.actions.canLeave = !!game.myRegistration;
+  game.actions.warnBeforeLeave = game.myRegistration?.status === 'MAIN' && game.bookingStatus === 'CONFIRMED';
+}
+
+async function serveSchedule(page: Page, options: { northJoined?: boolean; otherJoined?: boolean } = {}) {
+  await mockTelegram(page);
+  const detail = structuredClone(gameExample) as Schema['GameDetail'];
+  const north = detail.game;
+  const other = structuredClone(games.items[1]) as Game;
+  if (!options.northJoined) {
+    north.myRegistration = null;
+    north.roster = { mainCount: 5, capacity: 6, waitingCount: 0 };
+    north.rosterVersion = 17;
+    north.actions = { ...north.actions, canJoin: true, canLeave: false, warnBeforeLeave: false };
+    detail.lineup!.main.shift();
+    detail.lineup!.waitlist = [];
+  }
+  if (!options.otherJoined) {
+    other.myRegistration = null;
+    other.actions = { ...other.actions, canJoin: true, canLeave: false };
+  }
+  const items = [other, north];
+
+  await page.route(/\/api\/v1\/games(?:\?|$)/, route => {
+    const team = new URL(route.request().url()).searchParams.get('teamId');
+    return route.fulfill({ json: { items: items.filter(game => !team || game.teamId === team), nextCursor: null } });
+  });
+  await page.route('**/api/v1/me/games', route => {
+    const registered = items.filter(game => game.myRegistration);
+    return route.fulfill({ json: {
+      items: registered.map(game => ({
+        game,
+        overlaps: registered.filter(other => other !== game && other.conditions.startsAt === game.conditions.startsAt).map(other => ({
+          teamId: other.teamId, gameId: other.gameId, status: other.myRegistration?.status,
+        })),
+      })),
+      nextCursor: null,
+    } });
+  });
+  await page.route('**' + northPath, route => route.fulfill({ json: detail }));
+  return { north, other, items, detail };
+}
+
+test('takes the last seat once, confirms a booked exit and refreshes the open card and both tabs', async ({ page }) => {
+  await page.clock.setFixedTime(monday);
+  const { north, detail } = await serveSchedule(page);
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const methods: string[] = [];
+  await page.route('**' + registrationPath + '*', async route => {
+    const request = route.request();
+    methods.push(request.method());
+    expect(request.headers()['x-csrf-token']).toBe(csrfToken);
+    if (request.method() === 'PUT') {
+      await held;
+      const result = lastSeat as Schema['RegistrationChange'];
+      change(north, result);
+      detail.lineup!.main.push({ ...result.registration, memberId: me.teams[0].memberId, displayName: 'Дима' });
+      await route.fulfill({ json: lastSeat });
+    } else {
+      expect(new URL(request.url()).searchParams.get('registrationId')).toBe(lastSeat.registration.registrationId);
+      const result = { ...left, registration: { ...left.registration, registrationId: lastSeat.registration.registrationId } } as Schema['RegistrationChange'];
+      change(north, result);
+      detail.lineup!.main = detail.lineup!.main.filter(person => person.memberId !== me.teams[0].memberId);
+      await route.fulfill({ json: result });
+    }
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Посмотреть все игры' }).tap();
+  await card(page, 'Север').getByRole('button', { name: 'Записаться' }).tap();
+  const pending = card(page, 'Север').getByRole('button', { name: 'Отправляем…' });
+  await expect(pending).toBeDisabled();
+  await pending.evaluate((element: HTMLButtonElement) => element.click());
+  release();
+  await expect(card(page, 'Север').getByText('В составе', { exact: true })).toBeVisible();
+  await expect(page.getByRole('status')).toContainText('место 6 из 6');
+
+  await nav(page, 'Мои игры').tap();
+  await expect(card(page, 'Север').getByText('В составе', { exact: true })).toBeVisible();
+  await card(page, 'Север').getByRole('button', { name: '60 секунд' }).tap();
+  await expect(page.getByRole('heading', { name: 'Состав · 6/6' })).toBeVisible();
+  await expect(page.getByRole('listitem').filter({ hasText: 'Дима' })).toBeVisible();
+  await page.getByRole('button', { name: 'Выписаться' }).tap();
+  await expect(page.getByText('подтверждённое место может перейти', { exact: false })).toBeVisible();
+  await page.getByRole('button', { name: 'Остаться в составе' }).tap();
+  expect(methods).toEqual(['PUT']);
+  await page.getByRole('button', { name: 'Выписаться' }).tap();
+  await page.getByRole('button', { name: 'Подтвердить выход' }).tap();
+  await expect(page.getByRole('status')).toContainText('Место перешло первому из резерва');
+  await expect(card(page, 'Север').getByText('В составе', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('listitem').filter({ hasText: 'Дима' })).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'К расписанию' }).tap();
+  await expect(page.getByText('У вас пока нет записей')).toBeVisible();
+  await nav(page, 'Все игры').tap();
+  await expect(card(page, 'Север').getByRole('button', { name: 'Встать в резерв' })).toBeVisible();
+  expect(methods).toEqual(['PUT', 'DELETE']);
+});
+
+test('uses the server reserve position and refreshes it and promotion after returning from the background', async ({ page }) => {
+  await page.clock.install({ time: monday });
+  await page.clock.pauseAt(new Date(monday.getTime() + 1000));
+  const { north, other } = await serveSchedule(page, { otherJoined: true });
+  await page.route('**' + registrationPath, route => {
+    const result = {
+      ...waitlist, registration: { ...waitlist.registration, position: 2 },
+      roster: { ...waitlist.roster, waitingCount: 2 },
+    } as Schema['RegistrationChange'];
+    change(north, result);
+    return route.fulfill({ json: { ...result, message: 'Места закончились. Ты в резерве №2' } });
+  });
+  await page.goto('/');
+  await nav(page, 'Все игры').tap();
+  await card(page, 'Север').getByRole('button', { name: 'Записаться' }).tap();
+  await expect(card(page, 'Север').getByText('№2')).toBeVisible();
+  await nav(page, 'Мои игры').tap();
+  await expect(page.getByText('Возможное пересечение по времени')).toHaveCount(2);
+  await card(page, 'Север').getByRole('button', { name: '60 секунд' }).tap();
+  await expect(page.getByRole('button', { name: 'Выйти из резерва' })).toBeVisible();
+
+  const visibility = (hidden: boolean) => page.evaluate(hidden => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
+  await visibility(true);
+  change(north, waitlist as Schema['RegistrationChange']);
+  await page.clock.runFor(45000);
+  await expect(card(page, 'Север').getByText('№2')).toBeVisible();
+  await visibility(false);
+  await expect(card(page, 'Север').getByText('№1')).toBeVisible();
+  await page.clock.runFor(15000);
+  change(north, {
+    ...lastSeat, rosterVersion: 21, registration: { ...lastSeat.registration, registrationId: waitlist.registration.registrationId },
+  } as Schema['RegistrationChange']);
+  await page.clock.runFor(15000);
+  await expect(card(page, 'Север').getByText('В составе', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Показать обе игры' }).tap();
+  await expect(page.getByRole('article')).toHaveCount(2);
+  await expect(card(page, other.teamName).getByText('В составе', { exact: true })).toBeVisible();
+});
+
+for (const committed of [false, true]) {
+  test(`reconciles an interrupted registration ${committed ? 'already applied' : 'before a retry'}`, async ({ page }) => {
+    const { north } = await serveSchedule(page);
+    const events: string[] = [];
+    const keys: string[] = [];
+    page.on('request', request => {
+      const path = new URL(request.url()).pathname;
+      if (path === northPath) events.push('detail');
+      if (path === registrationPath) {
+        events.push('command');
+        keys.push(request.headers()['idempotency-key']);
+      }
+    });
+    await page.route('**' + registrationPath, route => {
+      if (keys.length === 1) {
+        if (committed) change(north, lastSeat as Schema['RegistrationChange']);
+        return route.abort('timedout');
+      }
+      change(north, lastSeat as Schema['RegistrationChange']);
+      return route.fulfill({ json: lastSeat });
+    });
+    await page.goto('/');
+    await nav(page, 'Все игры').tap();
+    await card(page, 'Север').getByRole('button', { name: 'Записаться' }).tap();
+    if (committed) {
+      await expect(card(page, 'Север').getByText('В составе', { exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Повторить запрос' })).toHaveCount(0);
+      expect(events).toEqual(['command', 'detail']);
+    } else {
+      await expect(page.getByRole('alert')).toContainText('Не удалось подтвердить результат');
+      await page.getByRole('button', { name: 'Повторить запрос' }).tap();
+      await expect(card(page, 'Север').getByText('В составе', { exact: true })).toBeVisible();
+      expect(events).toEqual(['command', 'detail', 'detail', 'command']);
+      expect(keys[1]).toBe(keys[0]);
+    }
+  });
+}
+
+test('does not automatically remove a replacement registration after a stale leave', async ({ page }) => {
+  const { north } = await serveSchedule(page, { northJoined: true });
+  const sent: string[] = [];
+  await page.route('**' + registrationPath + '?*', route => {
+    sent.push(new URL(route.request().url()).searchParams.get('registrationId')!);
+    change(north, lastSeat as Schema['RegistrationChange']);
+    return route.fulfill({ status: 409, json: staleLeave });
+  });
+  await page.goto('/');
+  await card(page, 'Север').getByRole('button', { name: 'Выписаться' }).tap();
+  await page.getByRole('button', { name: 'Подтвердить выход' }).tap();
+  await expect(page.getByRole('alert')).toContainText('Запись изменилась');
+  await expect(card(page, 'Север').getByText('В составе', { exact: true })).toBeVisible();
+  expect(sent).toEqual([left.registration.registrationId]);
+});
+
+test('refreshes only the cancelled game when two games of one team are on the same day', async ({ page }) => {
+  await page.clock.install({ time: monday });
+  await page.clock.pauseAt(new Date(monday.getTime() + 1000));
+  const { north, items, detail } = await serveSchedule(page, { northJoined: true });
+  const neighbor = structuredClone(north);
+  neighbor.gameId = '00000000-0000-4000-8000-000000000013';
+  neighbor.conditions.title = 'Вечерняя игра';
+  neighbor.conditions.startsAt = '2026-12-22T18:00:00Z';
+  items.unshift(neighbor);
+  await page.goto('/');
+  await nav(page, 'Все игры').tap();
+  await expect(page.getByRole('article')).toHaveCount(2);
+  await page.getByRole('button', { name: '60 секунд' }).tap();
+  await expect(page.getByRole('heading', { name: 'Состав · 6/6' })).toBeVisible();
+
+  Object.assign(north, {
+    status: cancelled.game.status,
+    cancellationReason: cancelled.game.cancellationReason,
+    actions: cancelled.game.actions,
+  });
+  detail.lineup = null;
+  detail.snapshot = cancelled.snapshot;
+  detail.management = null;
+  items.splice(items.indexOf(north), 1);
+  await page.clock.runFor(15000);
+  await expect(page.getByText('Игра отменена')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Выписаться' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'К расписанию' }).tap();
+  await expect(page.getByRole('article')).toHaveCount(1);
+  await expect(page.getByRole('article')).toContainText('Вечерняя игра');
+});
+
+test('groups by the team calendar, resets filters and opens management for a captain outside the lineup', async ({ page }) => {
+  await page.clock.setFixedTime(monday);
+  const { north, other, items } = await serveSchedule(page, { otherJoined: true });
+  const next = structuredClone(north);
+  next.gameId = '00000000-0000-4000-8000-000000000013';
+  next.conditions.title = 'Игра на границе недели';
+  next.conditions.startsAt = '2026-12-27T21:15:00Z';
+  items.unshift(next);
+  await page.route('**/api/v1/me', route => route.fulfill({ json: {
+    ...me, teams: me.teams.map(team => ({ ...team, role: 'PLAYER', canManageTeam: false })),
+  } }));
+  await page.goto('/');
+  await nav(page, 'Все игры').tap();
+  await expect(page.getByRole('heading', { name: 'Завтра · 22 декабря' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'понедельник, 28 декабря' })).toBeVisible();
+  await page.getByRole('button', { name: 'Следующая неделя' }).tap();
+  await expect(page.getByRole('article')).toHaveCount(1);
+  await expect(page.getByRole('article')).toContainText(next.conditions.title);
+  await page.getByRole('combobox', { name: 'Команда' }).selectOption(other.teamId);
+  await page.getByRole('button', { name: 'Есть места', exact: true }).tap();
+  await page.getByRole('button', { name: 'Я не записан' }).tap();
+  await page.getByRole('button', { name: 'Сбросить фильтры' }).tap();
+  await expect(page.getByRole('combobox', { name: 'Команда' })).toHaveValue('');
+  await expect(page.getByRole('article')).toHaveCount(3);
+  await page.getByRole('button', { name: 'Эта неделя' }).tap();
+  await page.getByRole('button', { name: 'Я не записан' }).tap();
+  await expect(page.getByRole('article')).toHaveCount(1);
+  await card(page, 'Север').getByRole('button', { name: '60 секунд' }).tap();
+  await expect(page.getByText('Капитан · Дима')).toBeVisible();
+  await expect(page.getByText('Бронь подтверждена', { exact: true })).toBeVisible();
+  await expect(page.getByText('2 100 ₽ с команды', { exact: false })).toBeVisible();
+  const map = page.getByRole('link', { name: 'Маршрут' });
+  const mapUrl = new URL((await map.getAttribute('href'))!);
+  expect(mapUrl.searchParams.get('rtext')).toBe('~' + north.conditions.address);
+  await expect(page.getByRole('link', { name: 'Страница организатора' })).toHaveAttribute('href', north.conditions.organizerUrl!);
+  const manage = page.getByRole('button', { name: 'Управлять игрой' });
+  await expect(manage).toBeVisible();
+  expect((await manage.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  await manage.tap();
+  await expect(page.getByRole('heading', { name: 'Управление игрой' })).toBeVisible();
+});
