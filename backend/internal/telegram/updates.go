@@ -136,10 +136,19 @@ func (s Updates) save(ctx context.Context, u update) error {
 	}
 	const insert = `INSERT INTO telegram_inbox(update_id,kind,payload)
 		VALUES ($1,$2,$3) ON CONFLICT (update_id) DO NOTHING`
-	if kind == "callback" && e.Date > 0 {
+	if kind == "callback" {
 		// Redelivery of an answered query can only queue its original reply.
 		// A live lease, a changed event or another update kind is never replaced.
-		hash := sha256.Sum256(payload)
+		fingerprint := payload
+		if e.Date == 0 {
+			// A rejected button keeps only its query ID in the inbox. Distinguish
+			// different invalid presses without persisting the rejected content.
+			fingerprint, err = json.Marshal(u.Callback)
+			if err != nil {
+				return err
+			}
+		}
+		hash := sha256.Sum256(fingerprint)
 		_, err = s.Pool.Exec(ctx, `
 			INSERT INTO telegram_inbox AS i(update_id,kind,payload,callback_fingerprint)
 			VALUES ($1,'callback',$2,$3)

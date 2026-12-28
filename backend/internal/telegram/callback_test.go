@@ -1,11 +1,14 @@
 package telegram
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/LedLimon/quizzy/backend/internal/testutil"
 )
@@ -28,7 +31,7 @@ func TestCallback(t *testing.T) {
 	}
 	var answers []string
 	var onCheck func()
-	var failAnswer bool
+	var failAnswer, limited bool
 	var batch string
 	status := "member"
 	client := Client{BotID: 8, Membership: Membership{Token: "test", Transport: transport(func(r *http.Request) (*http.Response, error) {
@@ -46,6 +49,10 @@ func TestCallback(t *testing.T) {
 				t.Fatal("expected a private callback answer")
 			}
 			answers = append(answers, r.PostFormValue("text"))
+			if limited {
+				return &http.Response{StatusCode: 429, Body: io.NopCloser(strings.NewReader(
+					`{"ok":false,"error_code":429,"parameters":{"retry_after":60}}`))}, nil
+			}
 			if failAnswer {
 				return nil, unavailable
 			}
@@ -181,6 +188,70 @@ func TestCallback(t *testing.T) {
 			t.Fatalf("stale leave: %v %v %v", ok, err, answers[len(answers)-1])
 		}
 		check(`SELECT count(*)=1 FROM registration WHERE status='WAITLIST'`)
+	})
+	t.Run("inaccessible message replay answers only the original callback", func(t *testing.T) {
+		body := strings.Replace(button(35, 99, "j:"+id), `"date":123`, `"date":0`, 1)
+		press(body, "закреп")
+		send(strings.Replace(body, "j:"+id, "l:"+id, 1))
+		check(`SELECT status='DONE' FROM telegram_inbox WHERE update_id=35`)
+		press(body, "закреп")
+		check(`SELECT count(*)=1 FROM registration WHERE status='WAITLIST'`)
+	})
+	t.Run("rate limited answer respects retry_after", func(t *testing.T) {
+		limited = true
+		send(button(36, 99, "j:"+id))
+		if worked, err := s.ProcessOne(ctx); !worked || err == nil {
+			t.Fatalf("expected rate limit, worked=%v err=%v", worked, err)
+		}
+		limited = false
+		check(`SELECT status='PENDING' AND run_at >= now()+interval '55 seconds'
+			AND payload ? 'Answer' AND NOT payload ? 'Data' FROM telegram_inbox WHERE update_id=36`)
+		exec(`UPDATE telegram_inbox SET run_at=now() WHERE update_id=36`)
+		if worked, err := s.ProcessOne(ctx); !worked || err != nil {
+			t.Fatalf("retry: worked=%v err=%v", worked, err)
+		}
+	})
+	t.Run("HTTP writer on another game can finish during callback", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		writer, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer writer.Rollback(t.Context())
+		// The HTTP roster transaction holds this lock until it increments
+		// the team revision. A callback must yield the team to that writer.
+		if _, err := writer.Exec(ctx, `SELECT id FROM team_member WHERE team_id=$1 AND user_id=$2 FOR SHARE`,
+			testutil.North, testutil.Dima); err != nil {
+			t.Fatal(err)
+		}
+		send(button(37, 5000000003, "j:"+id))
+		done := make(chan error, 1)
+		go func() {
+			_, err := s.ProcessOne(ctx)
+			done <- err
+		}()
+		for {
+			var waiting bool
+			if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))`,
+				writer.Conn().PgConn().PID()).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+			if waiting {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if _, err := writer.Exec(ctx, `UPDATE team SET schedule_revision=schedule_revision+1 WHERE id=$1`, testutil.North); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		check(`SELECT status='DONE' FROM telegram_inbox WHERE update_id=37`)
 	})
 	t.Run("operator invalidated old pin", func(t *testing.T) {
 		exec(`UPDATE delivery_attempt SET checked_at=clock_timestamp(), checked_chat_id=chat_id`)

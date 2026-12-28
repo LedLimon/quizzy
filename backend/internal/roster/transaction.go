@@ -56,21 +56,26 @@ func (s Service) lock(ctx context.Context, tx pgx.Tx, cmd Command, m teams.Membe
 	}
 	g.Roster.Capacity = g.effectiveCapacity()
 
-	// Recheck after waiting for the game. Do not take a shared team lock:
-	// writers for different games must later increment the same revision.
-	var manager bool
+	// Protect the team key before locking the membership. KEY SHARE is
+	// compatible with ordinary revision updates on unrelated games.
+	// Callbacks also wait for the membership before taking the revision.
 	var chatID int64
-	err = tx.QueryRow(ctx, `
-		SELECT t.chat_id, m.role IN ('CAPTAIN','ADMIN'), coalesce(current_captain(g, m), false)
-		FROM team_member m JOIN team t ON t.id=m.team_id
-		JOIN game g ON g.team_id=m.team_id AND g.id=$4
-		WHERE m.team_id=$1 AND m.id=$2 AND m.user_id=$3 AND m.active AND t.status='ACTIVE'
-		FOR SHARE OF m`, g.TeamID, g.memberID, cmd.Caller.userID, g.GameID).Scan(&chatID, &manager, &assigned)
+	err = tx.QueryRow(ctx, `SELECT chat_id FROM team WHERE id=$1 AND status='ACTIVE'
+		FOR KEY SHARE`, g.TeamID).Scan(&chatID)
 	if err != nil {
 		return nil, lookup(err)
 	}
 	if !m.VerifiedForChat(chatID) {
 		return nil, teams.ErrNotFound
+	}
+	var manager bool
+	err = tx.QueryRow(ctx, `
+		SELECT m.role IN ('CAPTAIN','ADMIN'), coalesce(current_captain(g, m), false)
+		FROM team_member m JOIN game g ON g.team_id=m.team_id AND g.id=$4
+		WHERE m.team_id=$1 AND m.id=$2 AND m.user_id=$3 AND m.active
+		FOR SHARE OF m`, g.TeamID, g.memberID, cmd.Caller.userID, g.GameID).Scan(&manager, &assigned)
+	if err != nil {
+		return nil, lookup(err)
 	}
 	if a := cmd.Caller.session; a != nil {
 		if err := a.RequireActive(ctx, tx, s.Access.Now); err != nil {

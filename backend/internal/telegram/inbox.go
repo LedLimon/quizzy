@@ -138,10 +138,15 @@ func (s Updates) ProcessOne(ctx context.Context) (bool, error) {
 		})
 	}
 	if err != nil {
+		delay := 1 << min(attempt-1, 8)
+		var rejected *rejection
+		if errors.As(err, &rejected) && rejected.code == 429 {
+			delay = max(delay, rejected.retryAfter)
+		}
 		// A canceled worker can also leave the lease for the next process.
 		_, retryErr := s.Pool.Exec(ctx, `UPDATE telegram_inbox SET status='PENDING',
 			lease_until=NULL,run_at=now()+make_interval(secs=>$3)
-			WHERE update_id=$1 AND attempts=$2 AND status='PROCESSING'`, id, attempt, 1<<min(attempt-1, 8))
+			WHERE update_id=$1 AND attempts=$2 AND status='PROCESSING'`, id, attempt, delay)
 		return true, errors.Join(err, retryErr)
 	}
 	if kind == "setup" {

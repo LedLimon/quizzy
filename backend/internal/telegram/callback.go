@@ -36,11 +36,23 @@ func (s Updates) processCallback(ctx context.Context, id int64, attempt int, e e
 			// A failed write must roll back the registration and all effects
 			// before we can record an error answer for this press.
 			var answer string
-			err = pgx.BeginFunc(ctx, tx, func(sub pgx.Tx) error {
-				var applyErr error
-				answer, applyErr = plan.apply(ctx, sub, e, received)
-				return applyErr
-			})
+			for {
+				err = pgx.BeginFunc(ctx, tx, func(sub pgx.Tx) error {
+					var applyErr error
+					answer, applyErr = plan.apply(ctx, sub, e, received)
+					return applyErr
+				})
+				var busy *pgconn.PgError
+				if !errors.As(err, &busy) || busy.Code != "55P03" {
+					break
+				}
+				// Release the game and membership before retrying a busy team.
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(25 * time.Millisecond):
+				}
+			}
 			if err != nil {
 				var dbErr *pgconn.PgError
 				if ctx.Err() != nil || (attempt < 3 && errors.As(err, &dbErr) && (dbErr.Code == "40P01" || dbErr.Code == "40001")) {
@@ -123,7 +135,23 @@ func (p callbackPlan) apply(ctx context.Context, tx pgx.Tx, e event, received ti
 		WHERE g.id=$1 AND t.chat_id=$2 AND t.status='ACTIVE' AND t.bot_can_deliver
 			AND g.status<>'DRAFT'
 			AND (g.starts_at AT TIME ZONE t.time_zone)::date < (clock_timestamp() AT TIME ZONE t.time_zone)::date + 14
-		FOR UPDATE OF g FOR NO KEY UPDATE OF t`, p.gameID, e.ChatID).Scan(&team, &status, &booking, &date)
+		FOR UPDATE OF g`, p.gameID, e.ChatID).Scan(&team, &status, &booking, &date)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return stalePin, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	// A roster writer on another game may hold this membership until
+	// it increments the team revision. Wait for it without blocking that
+	// increment, then recheck the team. Never wait on a manager that
+	// already owns the team and needs this membership.
+	if _, err := tx.Exec(ctx, `SELECT m.id FROM team_member m JOIN app_user u ON u.id=m.user_id
+		WHERE m.team_id=$1 AND u.telegram_user_id=$2 FOR NO KEY UPDATE OF m`, team, e.UserID); err != nil {
+		return "", err
+	}
+	err = tx.QueryRow(ctx, `SELECT id FROM team WHERE id=$1 AND chat_id=$2 AND status='ACTIVE'
+		AND bot_can_deliver FOR NO KEY UPDATE NOWAIT`, team, e.ChatID).Scan(&team)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return stalePin, nil
 	}
