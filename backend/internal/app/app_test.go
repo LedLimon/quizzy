@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/LedLimon/quizzy/backend/internal/app"
+	"github.com/LedLimon/quizzy/backend/internal/config"
 	"github.com/LedLimon/quizzy/backend/internal/storage"
 	"github.com/LedLimon/quizzy/backend/internal/testutil"
 )
@@ -50,7 +51,7 @@ func TestApplication(t *testing.T) {
 	}
 
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	srv := httptest.NewServer(app.New(pool, "", func() time.Time { return now }))
+	srv := httptest.NewServer(app.New(pool, config.Config{}, func() time.Time { return now }))
 	t.Cleanup(srv.Close)
 	check := func(want int, body string) {
 		t.Helper()

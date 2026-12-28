@@ -1,0 +1,190 @@
+package games
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/LedLimon/quizzy/backend/internal/telegram"
+)
+
+// Registration writers lock game first. Read all active names after locking
+// the games, from the same transaction used to validate the final pin.
+func scheduleLineups(ctx context.Context, tx pgx.Tx, teamID string, games []scheduledGame) (map[string]Lineup, error) {
+	var available bool
+	if err := tx.QueryRow(ctx, `SELECT to_regclass('registration') IS NOT NULL`).Scan(&available); err != nil {
+		return nil, err
+	}
+	if !available {
+		// During rollout the registration migration can follow publication.
+		// Never silently render empty lists for games with recorded changes.
+		for _, g := range games {
+			if g.RosterVersion != 0 {
+				return nil, fmt.Errorf("registration unavailable for nonempty roster history")
+			}
+		}
+		return nil, nil
+	}
+	ids := make([]string, len(games))
+	for i, g := range games {
+		ids[i] = g.ID
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT r.game_id, r.status, r.id, r.member_id, coalesce(m.display_name, r.guest_name)
+		FROM registration r LEFT JOIN team_member m ON m.team_id = r.team_id AND m.id = r.member_id
+		WHERE r.team_id = $1 AND r.game_id = ANY($2::uuid[]) AND r.status IN ('MAIN', 'WAITLIST')
+		ORDER BY r.game_id, r.queue_seq`, teamID, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	byGame := make(map[string]Lineup)
+	for rows.Next() {
+		var id, status string
+		var p Participant
+		if err := rows.Scan(&id, &status, &p.RegistrationID, &p.MemberID, &p.DisplayName); err != nil {
+			return nil, err
+		}
+		lineup := byGame[id]
+		if status == "MAIN" {
+			lineup.Main = append(lineup.Main, p)
+		} else {
+			lineup.Waitlist = append(lineup.Waitlist, p)
+		}
+		byGame[id] = lineup
+	}
+	return byGame, rows.Err()
+}
+
+func renderSchedule(a actor, games []scheduledGame, lineups map[string]Lineup, schedule telegram.PinSchedule,
+	now time.Time, format telegram.PinFormat, version string) (Preview, error) {
+	p := Preview{TeamID: a.teamID, TeamName: a.teamName, PreviewVersion: version, Warnings: overlaps(games)}
+	for _, g := range games {
+		lineup := lineups[g.ID]
+		if g.Status == "DRAFT" && g.JoinCreatorID != nil {
+			// Until the roster service processes this intent, don't promise a
+			// seat or count a member who has no registration.
+			p.Warnings = append(p.Warnings, fmt.Sprintf("«%s» — создатель выбрал участие. Проверь его запись после публикации", g.Title))
+		}
+		game, pin := g.scheduleEntry(a, lineup, now)
+		p.Games = append(p.Games, game)
+		schedule.Games = append(schedule.Games, pin)
+	}
+	payload, err := telegram.Render(schedule, format)
+	if err != nil {
+		return Preview{}, err
+	}
+	p.PinText, p.Compact = payload.PreviewText, payload.Compact
+	return p, nil
+}
+
+func (g scheduledGame) scheduleEntry(a actor, lineup Lineup, now time.Time) (Game, telegram.PinGame) {
+	game := g.detail(a).Game
+	game.ConfirmedSeats = g.confirmedSeats
+	if g.BookingStatus == "CONFIRMED" && g.confirmedSeats != nil {
+		game.Roster.Capacity = min(g.Capacity, *g.confirmedSeats)
+	}
+	game.Roster.MainCount = len(lineup.Main)
+	game.Roster.WaitingCount = len(lineup.Waitlist)
+	game.Estimate = EstimatePrice(g.Price, game.Roster.MainCount)
+	game.BookingAtRisk = g.BookingStatus == "NOT_REQUESTED" && g.BookingDeadlineAt != nil && !g.BookingDeadlineAt.After(now)
+	future := g.StartsAt.After(now)
+	join := future && g.BookingStatus != "DECLINED" && (game.Roster.MainCount < game.Roster.Capacity ||
+		game.Roster.MainCount == game.Roster.Capacity && g.WaitlistEnabled)
+	if g.Status == "PUBLISHED" {
+		game.Actions.CanCancel = true
+		game.Actions.CanRemind = future
+		game.Actions.CanJoin = join
+	}
+	pin := telegram.PinGame{
+		ID: g.ID, Title: g.Title, StartsAt: g.StartsAt, EndsAt: g.end(), Capacity: game.Roster.Capacity, ReserveEnabled: g.WaitlistEnabled,
+		CanJoin: join, CanLeave: future, Status: pinStatus(game, future), Details: g.pinDetails(),
+	}
+	names := func(players []Participant, status string) []string {
+		names := make([]string, len(players))
+		for i, p := range players {
+			names[i] = p.DisplayName
+			if p.MemberID != nil && *p.MemberID == a.memberID {
+				var position *int
+				if status == "WAITLIST" {
+					position = new(i + 1)
+				}
+				game.MyRegistration, _ = json.Marshal(map[string]any{"registrationId": p.RegistrationID, "status": status, "position": position})
+				game.Actions.CanJoin = false
+				game.Actions.CanLeave = future && g.Status == "PUBLISHED"
+				game.Actions.WarnBeforeLeave = game.Actions.CanLeave && status == "MAIN" && g.BookingStatus == "CONFIRMED"
+			}
+		}
+		return names
+	}
+	pin.Main = names(lineup.Main, "MAIN")
+	pin.Reserve = names(lineup.Waitlist, "WAITLIST")
+	return game, pin
+}
+
+func pinStatus(g Game, future bool) string {
+	switch {
+	case !future:
+		return "Игра идёт"
+	case g.BookingStatus == "DECLINED":
+		return "В брони отказано, запись приостановлена"
+	case g.BookingStatus == "CONFIRMED":
+		return "Бронь подтверждена"
+	case g.BookingStatus == "REQUESTED":
+		return "Ждём ответ"
+	case g.BookingAtRisk:
+		return "Бронь под вопросом"
+	case g.Roster.MainCount >= g.MinToBook:
+		return "Пора бронировать"
+	default:
+		return fmt.Sprintf("До брони ещё %d", g.MinToBook-g.Roster.MainCount)
+	}
+}
+
+func (g scheduledGame) pinDetails() []string {
+	var details []string
+	if g.Format == "ONLINE" {
+		details = append(details, "Онлайн")
+	} else {
+		if g.Venue != nil {
+			details = append(details, *g.Venue)
+		}
+		if g.ShowAddress && g.Address != nil {
+			details = append(details, *g.Address)
+		}
+	}
+	if g.ShowPrice {
+		details = append(details, priceLabel(g.Price.Unit, g.Price.AmountKopecks))
+		if extra := g.Price.Extra; extra != nil {
+			details = append(details, extra.Description+" "+priceLabel(extra.Unit, extra.AmountKopecks))
+		}
+	}
+	if g.Captain != nil {
+		details = append(details, "Капитан "+g.Captain.DisplayName)
+	}
+	return details
+}
+
+func priceLabel(unit string, amount *int64) string {
+	if unit == "FREE" {
+		return "Бесплатно"
+	}
+	if amount == nil {
+		return "Уточняется"
+	}
+	value := fmt.Sprint(*amount / 100)
+	if *amount%100 != 0 {
+		value += fmt.Sprintf(",%02d", *amount%100)
+	}
+	switch unit {
+	case "PER_TEAM":
+		return value + " ₽ за команду"
+	case "PER_PERSON":
+		return value + " ₽ с человека"
+	default:
+		return value + " ₽"
+	}
+}

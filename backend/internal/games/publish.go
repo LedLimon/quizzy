@@ -1,0 +1,306 @@
+package games
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/LedLimon/quizzy/backend/internal/identity"
+	"github.com/LedLimon/quizzy/backend/internal/teams"
+	"github.com/LedLimon/quizzy/backend/internal/telegram"
+)
+
+type Preview struct {
+	TeamID         string   `json:"teamId"`
+	TeamName       string   `json:"teamName"`
+	PreviewVersion string   `json:"previewVersion"`
+	Games          []Game   `json:"games"`
+	PinText        string   `json:"pinText"`
+	Compact        bool     `json:"compact"`
+	Warnings       []string `json:"warnings"`
+}
+
+type Publication struct {
+	TeamID  string   `json:"teamId"`
+	GameIDs []string `json:"gameIds"`
+	Pin     Pin      `json:"pin"`
+}
+
+// Each attempt rechecks access before opening a transaction, including replays.
+func scheduleCommand[T any](ctx context.Context, s Service, teamID string, caller identity.Actor, operation string, cmd Command,
+	apply func(pgx.Tx, actor, []byte) (T, error)) (T, error) {
+	var result T
+	for attempt := 1; ; attempt++ {
+		err := s.withActorLock(ctx, teamID, caller, teams.ManageTeam, operation != "previewSchedule", func(tx pgx.Tx, a actor) error {
+			var err error
+			result, err = runCommand(ctx, tx, a, operation, cmd, func(body []byte) (T, error) { return apply(tx, a, body) })
+			return err
+		})
+		var dbErr *pgconn.PgError
+		if attempt >= 3 || !errors.As(err, &dbErr) || (dbErr.Code != "40P01" && dbErr.Code != "40001") {
+			return result, err
+		}
+	}
+}
+
+func (s Service) Preview(ctx context.Context, teamID string, caller identity.Actor, cmd Command) (Preview, error) {
+	return scheduleCommand(ctx, s, teamID, caller, "previewSchedule", cmd, func(tx pgx.Tx, a actor, body []byte) (Preview, error) {
+		batch, err := parseBatch(body, false)
+		if err != nil {
+			return Preview{}, err
+		}
+		return s.prepareSchedule(ctx, tx, a, batch)
+	})
+}
+
+func (s Service) Publish(ctx context.Context, teamID string, caller identity.Actor, cmd Command) (Publication, error) {
+	return scheduleCommand(ctx, s, teamID, caller, "publishSchedule", cmd, func(tx pgx.Tx, a actor, body []byte) (Publication, error) {
+		batch, err := parseBatch(body, true)
+		if err != nil {
+			return Publication{}, err
+		}
+		if _, err = s.prepareSchedule(ctx, tx, a, batch); err != nil {
+			return Publication{}, err
+		}
+		// All effective settings already live on game. Keep those exact values
+		// instead of resolving defaults from a potentially changed template.
+		tag, err := tx.Exec(ctx, `
+			WITH published AS (
+				UPDATE game SET status = 'PUBLISHED', version = version + 1, updated_at = now()
+				WHERE team_id = $1 AND id = ANY($2::uuid[]) AND status = 'DRAFT'
+				RETURNING team_id, id, version
+			)
+			INSERT INTO audit_log(team_id, actor_id, action, entity_type, entity_id, changes)
+			SELECT team_id, $3, 'GAME_PUBLISHED', 'GAME', id, jsonb_build_object('version', version)
+			FROM published`, a.teamID, batch.ids, a.userID)
+		if err != nil {
+			return Publication{}, err
+		}
+		if tag.RowsAffected() != int64(len(batch.ids)) {
+			return Publication{}, ErrVersion
+		}
+		pin, err := enqueuePin(ctx, tx, a, "publish", cmd.Key)
+		if err != nil {
+			return Publication{}, err
+		}
+		return Publication{TeamID: a.teamID, GameIDs: batch.ids, Pin: pin}, nil
+	})
+}
+
+type draftBatch struct {
+	ids      []string
+	versions map[string]int64
+	expected string
+}
+
+func parseBatch(body []byte, publish bool) (draftBatch, error) {
+	var input struct {
+		Drafts   []json.RawMessage `json:"drafts"`
+		Expected string            `json:"expectedPreviewVersion"`
+	}
+	fields, err := decodeObject(body, &input, "drafts")
+	if err != nil {
+		return draftBatch{}, err
+	}
+	if publish && (!exactFields(fields, "drafts", "expectedPreviewVersion") || strings.TrimSpace(input.Expected) == "") {
+		return draftBatch{}, invalidField("expectedPreviewVersion", "Передай версию предпросмотра")
+	}
+	if (!publish && !exactFields(fields, "drafts")) || len(input.Drafts) == 0 {
+		return draftBatch{}, invalidField("drafts", "Выбери черновики для публикации")
+	}
+	batch := draftBatch{versions: make(map[string]int64), expected: input.Expected}
+	for _, raw := range input.Drafts {
+		var item struct {
+			ID      string `json:"gameId"`
+			Version int64  `json:"expectedVersion"`
+		}
+		fields, err := decodeObject(raw, &item, "gameId", "expectedVersion")
+		if err != nil || !exactFields(fields, "gameId", "expectedVersion") || !validID(item.ID) || item.Version < 1 || item.Version > maxExactInteger {
+			return draftBatch{}, invalidField("drafts", "Проверь идентификаторы и версии черновиков")
+		}
+		id := strings.ToLower(item.ID)
+		if _, exists := batch.versions[id]; exists {
+			return draftBatch{}, invalidField("drafts", "Укажи каждую игру один раз")
+		}
+		batch.ids = append(batch.ids, id)
+		batch.versions[id] = item.Version
+	}
+	return batch, nil
+}
+
+type scheduledGame struct {
+	draft
+	confirmedSeats *int
+}
+
+func lockSchedule(ctx context.Context, tx pgx.Tx, teamID string, batch draftBatch, now, end time.Time) ([]scheduledGame, error) {
+	lock := " FOR SHARE OF g"
+	if batch.expected != "" {
+		lock = " FOR UPDATE OF g"
+	}
+	rows, err := tx.Query(ctx, `SELECT `+draftColumns+`, g.confirmed_seats, g.show_price,
+			g.show_address, g.join_creator_id, captain.display_name
+		FROM game g LEFT JOIN LATERAL (
+			SELECT display_name FROM team_member
+			WHERE team_id = g.team_id AND id = g.captain_id AND active FOR SHARE
+		) captain ON true
+		WHERE g.team_id = $1 AND (
+			g.id = ANY($2::uuid[]) OR (g.status = 'PUBLISHED' AND g.starts_at < $3
+			AND coalesce(g.ends_at, g.starts_at + interval '3 hours') > $4))
+		ORDER BY g.id`+lock, teamID, batch.ids, end, now)
+	if err != nil {
+		return nil, err
+	}
+	games, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (scheduledGame, error) {
+		var g scheduledGame
+		var name *string
+		g.TeamID = teamID
+		err := row.Scan(append(g.scanFields(), &g.confirmedSeats, &g.ShowPrice, &g.ShowAddress, &g.JoinCreatorID, &name)...)
+		if name != nil && g.CaptainID != nil {
+			g.Captain = &Person{MemberID: *g.CaptainID, DisplayName: *name}
+		}
+		g.normalizeInstants()
+		return g, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	found := 0
+	for _, g := range games {
+		if version, ok := batch.versions[g.ID]; ok {
+			found++
+			if g.Status != "DRAFT" || g.Version != version {
+				return nil, ErrVersion
+			}
+		}
+	}
+	if found != len(batch.ids) {
+		return nil, teams.ErrNotFound
+	}
+	return games, nil
+}
+
+func (s Service) prepareSchedule(ctx context.Context, tx pgx.Tx, a actor, batch draftBatch) (Preview, error) {
+	loc, err := time.LoadLocation(a.timeZone)
+	if err != nil || a.timeZone == "" || a.timeZone == "Local" {
+		return Preview{}, invalidField("timeZone", "Проверь часовой пояс команды")
+	}
+	now := s.Access.Now().In(loc)
+	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
+	end := start.AddDate(0, 0, 14)
+	games, err := lockSchedule(ctx, tx, a.teamID, batch, now, end)
+	if err != nil {
+		return Preview{}, err
+	}
+	format := cmp.Or(s.PinFormat, telegram.PinRich)
+	version, err := scheduleVersion(a, start, format, games)
+	if err != nil {
+		return Preview{}, err
+	}
+	if batch.expected != "" {
+		if batch.expected != version {
+			return Preview{}, ErrVersion
+		}
+		// A digest alone does not prove that this captain saw a preview.
+		var seen bool
+		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM command_result
+			WHERE team_id = $1 AND user_id = $2 AND operation = 'previewSchedule'
+			AND response->>'previewVersion' = $3)`, a.teamID, a.userID, version).Scan(&seen)
+		if err != nil {
+			return Preview{}, err
+		}
+		if !seen {
+			return Preview{}, ErrVersion
+		}
+	}
+	// Read the clock again after waiting for game/member locks.
+	now = s.Access.Now().In(loc)
+	if !now.Before(start.AddDate(0, 0, 1)) {
+		return Preview{}, ErrVersion
+	}
+	for _, g := range games {
+		if g.Status != "DRAFT" {
+			if !g.end().After(now) {
+				return Preview{}, ErrVersion
+			}
+			continue
+		}
+		if g.BookingStatus == "DECLINED" {
+			return Preview{}, invalidField("drafts", "Проверь статус брони перед публикацией")
+		}
+		if err := g.validate(g.TimeZone); err != nil {
+			return Preview{}, err
+		}
+		if err := ValidateForPublication(g.Conditions, g.TimeZone, now); err != nil {
+			return Preview{}, err
+		}
+		if !g.StartsAt.Before(end) {
+			return Preview{}, invalidField("fields.startsAt", "Выбери дату в ближайшие 14 дней, включая сегодня")
+		}
+		if g.Captain == nil {
+			return Preview{}, invalidField("fields.captainId", "Укажи капитана игры")
+		}
+	}
+	slices.SortFunc(games, func(x, y scheduledGame) int {
+		return cmp.Or(x.StartsAt.Compare(y.StartsAt), strings.Compare(x.ID, y.ID))
+	})
+	lineups, err := scheduleLineups(ctx, tx, a.teamID, games)
+	if err != nil {
+		return Preview{}, err
+	}
+	// The local preview also works with Telegram disabled. Only visible text
+	// is returned, and the URL is never put into the delivery job.
+	link := cmp.Or(s.MiniAppURL, "https://t.me/quizzy_bot/quiz") + "?startapp=" + a.publicKey
+	schedule := telegram.PinSchedule{PeriodStart: start, MyGamesURL: link}
+	return renderSchedule(a, games, lineups, schedule, now, format, version)
+}
+
+// The rows are locked in UUID order. Only conditions go into this version.
+// Roster and delivery changes must survive confirmation without another preview.
+func scheduleVersion(a actor, start time.Time, format telegram.PinFormat, games []scheduledGame) (string, error) {
+	digest := sha256.New()
+	encode := json.NewEncoder(digest)
+	if err := encode.Encode([]any{a.teamID, a.teamVersion, a.teamName, a.timeZone, a.chatID, a.publicKey, start, format}); err != nil {
+		return "", err
+	}
+	for _, g := range games {
+		if err := encode.Encode([]any{g.ID, g.Status, g.Version, g.TimeZone, g.draftFields, g.ShowPrice, g.ShowAddress,
+			g.BookingStatus, g.confirmedSeats, g.JoinCreatorID, g.Captain != nil}); err != nil {
+			return "", err
+		}
+	}
+	return hex.EncodeToString(digest.Sum(nil)), nil
+}
+
+func (g scheduledGame) end() time.Time {
+	if g.EndsAt != nil {
+		return *g.EndsAt
+	}
+	return g.StartsAt.Add(3 * time.Hour)
+}
+
+func overlaps(games []scheduledGame) []string {
+	warnings := []string{}
+	var latestEnd time.Time
+	var title string
+	for _, g := range games {
+		if g.StartsAt.Before(latestEnd) {
+			warnings = append(warnings, fmt.Sprintf("Игры «%s» и «%s» пересекаются по времени", title, g.Title))
+		}
+		end := g.end()
+		if end.After(latestEnd) {
+			latestEnd, title = end, g.Title
+		}
+	}
+	return warnings
+}

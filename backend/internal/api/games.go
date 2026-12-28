@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"io"
 	"mime"
@@ -11,11 +12,31 @@ import (
 
 	"github.com/LedLimon/quizzy/backend/internal/games"
 	"github.com/LedLimon/quizzy/backend/internal/identity"
+	"github.com/LedLimon/quizzy/backend/internal/telegram"
 )
 
 func RegisterGames(mux *http.ServeMux, sessions identity.Sessions, service games.Service) {
-	const collection = "/api/v1/teams/{teamId}/games"
+	const team = "/api/v1/teams/{teamId}"
+	const collection = team + "/games"
 	const item = collection + "/{gameId}"
+
+	mux.HandleFunc("POST "+team+"/schedule/preview", scheduleHandler(sessions, service.Preview))
+	mux.HandleFunc("POST "+team+"/schedule/publish", scheduleHandler(sessions, service.Publish))
+	mux.HandleFunc("POST "+team+"/pin/repair", WithSession(sessions, func(w http.ResponseWriter, r *http.Request, actor identity.Actor) {
+		key, ok := operationKey(r)
+		body, err := io.ReadAll(io.LimitReader(r.Body, 1))
+		if !ok || err != nil || len(body) != 0 {
+			WriteError(w, invalid)
+			return
+		}
+		cmd := games.Command{Key: key, Target: r.URL.RequestURI()}
+		pin, err := service.RepairPin(r.Context(), r.PathValue("teamId"), actor, cmd)
+		if err != nil {
+			writeGameError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, pin)
+	}))
 
 	mux.HandleFunc("POST "+collection, WithSession(sessions, func(w http.ResponseWriter, r *http.Request, actor identity.Actor) {
 		cmd, err := gameCommand(w, r)
@@ -71,6 +92,22 @@ func RegisterGames(mux *http.ServeMux, sessions identity.Sessions, service games
 	}))
 }
 
+func scheduleHandler[T any](sessions identity.Sessions, run func(context.Context, string, identity.Actor, games.Command) (T, error)) http.HandlerFunc {
+	return WithSession(sessions, func(w http.ResponseWriter, r *http.Request, actor identity.Actor) {
+		cmd, err := gameCommand(w, r)
+		if err != nil {
+			WriteError(w, err)
+			return
+		}
+		result, err := run(r.Context(), r.PathValue("teamId"), actor, cmd)
+		if err != nil {
+			writeGameError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+	})
+}
+
 func timeFilter(r *http.Request, field string) (*time.Time, error) {
 	values := r.URL.Query()[field]
 	if len(values) == 0 {
@@ -108,7 +145,11 @@ func writeGameError(w http.ResponseWriter, err error) {
 			fieldErrors = append(fieldErrors, map[string]string{"field": validation.Field, "message": validation.Message})
 		}
 	case errors.Is(err, games.ErrVersion):
-		status, code, message = 409, "VERSION_CONFLICT", "Перечитай игру перед изменением"
+		status, code, message = 409, "VERSION_CONFLICT", "Условия изменились. Обнови данные и проверь их ещё раз"
+	case errors.Is(err, telegram.ErrPinOverflow):
+		status, code, message = 409, "PIN_TOO_LARGE", "Даже компактный закреп не помещается. Выбери меньше игр"
+	case errors.Is(err, games.ErrPinUnknown):
+		status, code, message = 409, "INVALID_STATE", "Проверь наличие сообщения в чате перед повторной доставкой"
 	case errors.Is(err, games.ErrState):
 		status, code, message = 409, "INVALID_STATE", "Игра больше не черновик"
 	default:
