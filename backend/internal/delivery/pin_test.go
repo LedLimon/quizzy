@@ -3,7 +3,9 @@ package delivery
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -13,6 +15,167 @@ func (f fixture) exec(t *testing.T, sql string, args ...any) {
 	if _, err := f.pool.Exec(t.Context(), sql, args...); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func (f fixture) revision(t *testing.T, revision int) {
+	t.Helper()
+	f.exec(t, "UPDATE team SET schedule_revision=$2 WHERE id=$1", f.a, revision)
+	f.enqueue(t, Job{TeamID: f.a, Kind: "REFRESH_PIN", DedupeKey: fmt.Sprintf("pin:%d", revision),
+		Payload: []byte(fmt.Sprintf(`{"revision":%d}`, revision))})
+}
+
+func (f fixture) pin(t *testing.T) Pin {
+	t.Helper()
+	var pin Pin
+	err := pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
+		var err error
+		pin, _, err = ReadPin(t.Context(), tx, f.a)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pin
+}
+
+func testPinChatChange(t *testing.T, f fixture) {
+	f.revision(t, 1)
+	step(t, f.worker(false, func(_ context.Context, job Job) (int64, error) {
+		// The response is still for the chat selected before the migration.
+		f.exec(t, "UPDATE team SET chat_id=-300 WHERE id=$1", f.a)
+		return 53, nil
+	}), true)
+	if p := f.pin(t); p.Status == "DELIVERED" || p.RenderedRevision != nil || p.LastSuccessAt != nil {
+		t.Errorf("credited a different chat: %+v", p)
+	}
+	f.revision(t, 2)
+	step(t, Worker{Pool: f.pool, Prepare: func(_ context.Context, job Job) (Request, error) {
+		t.Fatalf("unverified destination passed to adapter: %+v", job)
+		return Request{}, nil
+	}}, true)
+	f.check(t, "pin:2", "UNKNOWN", 1)
+	f.revision(t, 3)
+	step(t, Worker{Pool: f.pool}, false)
+	p := f.pin(t)
+	if p.Review == nil {
+		t.Fatal("no way to check the destination chat")
+	}
+	ctx := t.Context()
+	if err := pgx.BeginFunc(ctx, f.pool, func(tx pgx.Tx) error {
+		return (Review{TeamID: f.a, JobID: p.Review.JobID, Attempt: p.Review.Attempt}).Retry(ctx, tx)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	step(t, f.worker(false, func(_ context.Context, job Job) (int64, error) {
+		if job.ChatID != -300 || job.PinMessageID != 0 || job.DedupeKey != "pin:3" {
+			t.Fatalf("wrong replacement: %+v", job)
+		}
+		return 67, nil
+	}), true)
+	step(t, Worker{Pool: f.pool}, false)
+}
+
+func testPinReviewChat(t *testing.T, f fixture) {
+	ctx := t.Context()
+	f.revision(t, 1)
+	step(t, f.worker(false, func(context.Context, Job) (int64, error) {
+		return 0, context.DeadlineExceeded
+	}), true)
+	before := f.pin(t).Review
+	f.exec(t, "UPDATE team SET chat_id=-301 WHERE id=$1", f.a)
+	after := f.pin(t).Review
+	if before == nil || after == nil || *before == *after {
+		t.Fatalf("old form still valid after move: %v -> %v", before, after)
+	}
+	resolve := func(p *PinAttempt, found bool) error {
+		return pgx.BeginFunc(ctx, f.pool, func(tx pgx.Tx) error {
+			r := Review{TeamID: f.a, JobID: p.JobID, Attempt: p.Attempt}
+			if found {
+				return r.Confirm(ctx, tx, 71)
+			}
+			return r.Retry(ctx, tx)
+		})
+	}
+	for _, found := range []bool{false, true} {
+		if err := resolve(before, found); !errors.Is(err, ErrStaleReview) {
+			t.Fatalf("old decision accepted: %v", err)
+		}
+	}
+	f.check(t, "pin:1", "UNKNOWN", 1)
+	if err := resolve(after, true); err != nil {
+		t.Fatal(err)
+	}
+	// A temporary failure and a new revision must not erase the found pair.
+	step(t, f.worker(true, func(context.Context, Job) (int64, error) {
+		return 0, context.DeadlineExceeded
+	}), true)
+	f.revision(t, 2)
+	step(t, f.worker(true, func(_ context.Context, job Job) (int64, error) {
+		if job.ChatID != -301 || job.PinMessageID != 71 {
+			t.Fatalf("lost confirmed pair: %+v", job)
+		}
+		return 0, nil
+	}), true)
+	f.check(t, "pin:2", "SENT", 1)
+	step(t, Worker{Pool: f.pool}, false)
+	f.revision(t, 3)
+	step(t, f.worker(true, func(context.Context, Job) (int64, error) {
+		return 72, nil // a faulty adapter confirmed a different post
+	}), true)
+	if p := f.pin(t); p.Status == "DELIVERED" || p.RenderedRevision == nil || *p.RenderedRevision != 2 {
+		t.Fatalf("wrong post counted as pinned: %+v", p)
+	}
+}
+
+func testPinRateLimit(t *testing.T, f fixture) {
+	f.revision(t, 1)
+	step(t, f.worker(false, func(context.Context, Job) (int64, error) {
+		f.revision(t, 2) // concurrent publication while Telegram is answering
+		return 0, &RateLimit{RetryAfter: time.Minute}
+	}), true)
+	f.revision(t, 3)
+	f.enqueue(t, Job{TeamID: f.b, Kind: "REFRESH_PIN", DedupeKey: "other"})
+	step(t, f.worker(false, func(_ context.Context, job Job) (int64, error) {
+		if job.TeamID != f.b {
+			t.Fatalf("bypassed retry_after: %+v", job)
+		}
+		return 42, nil
+	}), true)
+	step(t, Worker{Pool: f.pool}, false)
+	f.check(t, "pin:3", "PENDING", 0)
+	f.exec(t, "UPDATE delivery_attempt SET retry_at=now() WHERE retry_at IS NOT NULL")
+	step(t, f.worker(false, func(_ context.Context, job Job) (int64, error) {
+		if job.DedupeKey != "pin:3" {
+			t.Fatalf("retried stale revision: %+v", job)
+		}
+		return 73, nil
+	}), true)
+	step(t, Worker{Pool: f.pool}, false)
+
+	// A late 429 cannot change the job after its lease expires. It can
+	// still stop a replacement that has only finished preparation.
+	ctx := t.Context()
+	f.revision(t, 4)
+	w := Worker{Pool: f.pool}
+	l, err := w.claim(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.start(ctx, l, true); err != nil {
+		t.Fatal(err)
+	}
+	f.exec(t, "UPDATE delivery_job SET lease_until=now() WHERE id=$1", l.id)
+	step(t, Worker{Pool: f.pool, Prepare: func(_ context.Context, job Job) (Request, error) {
+		if err := w.finish(ctx, l, failure(&RateLimit{RetryAfter: time.Minute}, true, l.attempt)); !errors.Is(err, errLeaseLost) {
+			t.Fatalf("expired worker changed current attempt: %v", err)
+		}
+		return Request{Edit: true, Send: func(context.Context) (int64, error) {
+			t.Fatal("ignored late rate limit")
+			return 0, nil
+		}}, nil
+	}}, true)
+	f.check(t, "pin:4", "PENDING", 2)
+	step(t, Worker{Pool: f.pool}, false)
 }
 
 func testSendBoundary(t *testing.T, f fixture) {
@@ -30,7 +193,7 @@ func testSendBoundary(t *testing.T, f fixture) {
 		{"new chat for edit", "ACTIVE", true, true, -100, "PENDING"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f.exec(t, "TRUNCATE delivery_job")
+			f.exec(t, "TRUNCATE delivery_job, delivery_attempt")
 			f.exec(t, "UPDATE team SET status='ACTIVE', bot_can_deliver=true, chat_id=-1 WHERE id=$1", f.a)
 			f.enqueue(t, Job{TeamID: f.a, Kind: "REFRESH_PIN", DedupeKey: "prepare"})
 			w := Worker{Pool: f.pool, Prepare: func(_ context.Context, job Job) (Request, error) {

@@ -51,7 +51,7 @@ func TestJobWorker(t *testing.T) {
 
 	run := func(name string, test func(*testing.T, fixture)) {
 		t.Run(name, func(t *testing.T) {
-			if _, err := pool.Exec(t.Context(), "TRUNCATE delivery_job"); err != nil {
+			if _, err := pool.Exec(t.Context(), "TRUNCATE delivery_job, delivery_attempt"); err != nil {
 				t.Fatal(err)
 			}
 			test(t, fixture{pool, a, b})
@@ -66,6 +66,62 @@ func TestJobWorker(t *testing.T) {
 	run("interruption before and after send", testInterruption)
 	run("recheck team after prepare", testSendBoundary)
 	run("unknown pin only blocks pin creation", testPinRecovery)
+	run("chat changed during send", testPinChatChange)
+	run("review after migration", testPinReviewChat)
+	run("rate limit across revisions", testPinRateLimit)
+}
+
+func TestUpgradeUnboundPin(t *testing.T) {
+	ctx := t.Context()
+	pool, err := storage.Open(ctx, testutil.Postgres(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	db := stdlib.OpenDBFromPool(pool)
+	defer db.Close()
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.UpTo(ctx, 17); err != nil {
+		t.Fatal(err)
+	}
+	testutil.TwoTeams(t, pool)
+	f := fixture{pool, testutil.North, testutil.Bridges}
+	f.exec(t, `UPDATE team SET migrated_from_chat_id=-42 WHERE public_key='north';
+		INSERT INTO delivery_job(team_id, kind, dedupe_key, status, message_id, last_error, attempts)
+		SELECT id, 'REFRESH_PIN', 'legacy', 'SENT', 85, NULL, 1 FROM team WHERE public_key='north';
+		INSERT INTO delivery_job(team_id, kind, dedupe_key, status, last_error, attempts)
+		SELECT id, 'REFRESH_PIN', 'unknown', 'UNKNOWN', 'timeout', 1 FROM team WHERE public_key='bridges'`)
+	if err := storage.Migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	f.revision(t, 1)
+	step(t, Worker{Pool: pool, Prepare: func(_ context.Context, job Job) (Request, error) {
+		t.Fatalf("editing or creating before checking an unbound legacy pin: %+v", job)
+		return Request{}, nil
+	}}, true)
+	f.check(t, "pin:1", "UNKNOWN", 1)
+	f.a = testutil.Bridges
+	s := f.check(t, "unknown", "UNKNOWN", 1)
+	p := f.pin(t)
+	if p.Review == nil || p.Review.JobID == s.id {
+		t.Fatalf("unbound legacy form reusable: %+v", p)
+	}
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		return (Review{TeamID: f.a, JobID: p.Review.JobID, Attempt: 1}).Confirm(ctx, tx, 28)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.revision(t, 2)
+	step(t, f.worker(true, func(_ context.Context, j Job) (int64, error) {
+		if j.PinMessageID != 28 || j.DedupeKey != "pin:2" {
+			t.Fatalf("wrong destination after review: %+v", j)
+		}
+		return 28, nil
+	}), true)
+	step(t, Worker{Pool: pool}, false)
 }
 
 type fixture struct {
@@ -374,6 +430,8 @@ func testRetries(t *testing.T, f fixture) {
 		t.Fatalf("ignored retry_after: %+v", s)
 	}
 	f.makeDue(t, "limited")
+	step(t, reject(ErrNotSent), false)
+	f.exec(t, "UPDATE delivery_attempt SET retry_at=now() WHERE retry_at IS NOT NULL")
 	step(t, reject(ErrNotSent), true)
 	f.check(t, "limited", "PENDING", 2)
 	f.makeDue(t, "limited")

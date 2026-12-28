@@ -265,8 +265,13 @@ func TestTeamSettingsVersions(t *testing.T) {
 		f.admin.call(t, "PATCH", path, `{"expectedVersion":1,`+part+`}`, 422, "VALIDATION_ERROR")
 	}
 	f.exec(t, "UPDATE team SET schedule_revision=2 WHERE id=$1", testutil.North)
-	f.exec(t, `INSERT INTO delivery_job(team_id,kind,dedupe_key,payload,status,last_error) VALUES
-  ($1,'REFRESH_PIN','old','{"revision":1}','SENT',NULL),($1,'REFRESH_PIN','new','{"revision":2}','FAILED','private')`, testutil.North)
+	f.exec(t, `WITH jobs AS (
+		INSERT INTO delivery_job(team_id,kind,dedupe_key,payload,status,last_error,attempts,message_id) VALUES
+		($1,'REFRESH_PIN','old','{"revision":1}','SENT',NULL,1,53),
+		($1,'REFRESH_PIN','new','{"revision":2}','FAILED','private',1,NULL)
+		RETURNING id, team_id)
+		INSERT INTO delivery_attempt(job_id, attempt, chat_id)
+		SELECT j.id, 1, t.chat_id FROM jobs j JOIN team t ON t.id=j.team_id`, testutil.North)
 	body := `{"expectedVersion":1,"city":"Екатеринбург","timeZone":"Asia/Yekaterinburg","providers":["club60","findquiz"],
   "favoriteOrganizers":["Клуб"],"favoriteLeagues":["Б"],"defaults":` + customDefaults + `}`
 	key := uuid.NewString()

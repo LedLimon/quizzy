@@ -69,6 +69,7 @@ func (Queue) Enqueue(ctx context.Context, tx pgx.Tx, job Job) error {
 }
 
 // Review identifies the exact UNKNOWN attempt inspected by an operator.
+// For pins, JobID is the opaque value returned by ReadPin in this chat.
 // A stale decision must not affect a subsequent attempt.
 type Review struct {
 	TeamID  string
@@ -80,28 +81,64 @@ var ErrStaleReview = errors.New("unknown delivery no longer matches review")
 
 // Retry authorizes another send only after checking the chat for duplicates.
 func (r Review) Retry(ctx context.Context, tx pgx.Tx) error {
-	return r.resolve(ctx, tx, "PENDING", nil)
+	return r.resolve(ctx, tx, nil)
 }
 
-// Confirm records the message found in Telegram without sending it again.
+// Confirm records the message found in Telegram. A pin still needs a
+// successful in-place update and confirmation before it counts as delivered.
 func (r Review) Confirm(ctx context.Context, tx pgx.Tx, messageID int64) error {
 	if messageID <= 0 {
 		return errors.New("expected a positive message ID")
 	}
-	return r.resolve(ctx, tx, "SENT", &messageID)
+	return r.resolve(ctx, tx, &messageID)
 }
 
-func (r Review) resolve(ctx context.Context, tx pgx.Tx, status string, messageID *int64) error {
-	var kind string
-	err := tx.QueryRow(ctx, `
-		UPDATE delivery_job SET status = $4, message_id = $5, last_error = NULL, updated_at = now(),
-			pin_absent_at = CASE WHEN kind = 'REFRESH_PIN' AND $4 = 'PENDING' THEN now() END,
-			run_at = CASE WHEN $4 = 'PENDING' THEN now() ELSE run_at END
-		WHERE team_id = $1 AND id = $2 AND attempts = $3 AND status = 'UNKNOWN'
-		RETURNING kind`, r.TeamID, r.JobID, r.Attempt, status, messageID).Scan(&kind)
+func (r Review) resolve(ctx context.Context, tx pgx.Tx, messageID *int64) error {
+	// Serialize the check and decision with migration and revision changes.
+	var chatID int64
+	err := tx.QueryRow(ctx, "SELECT chat_id FROM team WHERE id=$1 FOR NO KEY UPDATE", r.TeamID).Scan(&chatID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrStaleReview
 	}
+	if err != nil {
+		return err
+	}
+	var id, kind string
+	var attempted *int64
+	err = tx.QueryRow(ctx, `
+		SELECT j.id, j.kind, a.chat_id
+		FROM delivery_job j LEFT JOIN delivery_attempt a ON a.job_id=j.id AND a.attempt=j.attempts
+		WHERE j.team_id=$1 AND j.attempts=$3 AND j.status='UNKNOWN'
+		  AND (j.id=$2 OR (j.kind='REFRESH_PIN' AND a.chat_id IS DISTINCT FROM $4))
+		ORDER BY (j.id=$2) DESC, j.created_at, j.id LIMIT 1 FOR UPDATE OF j`,
+		r.TeamID, r.JobID, r.Attempt, chatID).Scan(&id, &kind, &attempted)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrStaleReview
+	}
+	if err != nil {
+		return err
+	}
+	if reviewID(id, attempted, chatID) != r.JobID {
+		return ErrStaleReview
+	}
+	// Keep evidence on the inspected attempt, independent of subsequent
+	// retries, failed edits or supersession of the original job.
+	_, err = tx.Exec(ctx, `
+		INSERT INTO delivery_attempt(job_id, attempt, checked_at, checked_chat_id, checked_message_id)
+		VALUES ($1, $2, clock_timestamp(), $3, $4)
+		ON CONFLICT (job_id, attempt) DO UPDATE SET checked_at=excluded.checked_at,
+			checked_chat_id=excluded.checked_chat_id, checked_message_id=excluded.checked_message_id`,
+		id, r.Attempt, chatID, messageID)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `
+		UPDATE delivery_job SET
+			status = CASE WHEN kind <> 'REFRESH_PIN' AND $2::bigint IS NOT NULL THEN 'SENT'
+				WHEN kind = 'REFRESH_PIN' AND payload->>'revision' IS NULL THEN 'SUPERSEDED'
+				ELSE 'PENDING' END,
+			message_id = $2, last_error = NULL, updated_at = clock_timestamp(), run_at = now()
+		WHERE id = $1`, id, messageID)
 	if err == nil && kind == "REFRESH_PIN" {
 		return supersedePins(ctx, tx, r.TeamID)
 	}

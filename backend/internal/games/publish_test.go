@@ -87,9 +87,12 @@ func TestPublishWeek(t *testing.T) {
 	if !slices.Equal(one.GameIDs, []string{first.ID}) || one.Pin.Status != "PENDING" || !one.Pin.CanPin || one.Pin.ScheduleRevision != 1 {
 		t.Fatalf("publication: %+v", one)
 	}
-	execGameSQL(t, s, `UPDATE delivery_job SET status='SENT', updated_at=$2
+	execGameSQL(t, s, `WITH sent AS (
+		UPDATE delivery_job SET status='SENT', attempts=1, message_id=53, updated_at=$2
 		WHERE team_id=$1 AND game_id IS NULL AND kind='REFRESH_PIN'
-		AND payload='{"revision":1,"reason":"publish"}'::jsonb`, testutil.North, now)
+		AND payload='{"revision":1,"reason":"publish"}'::jsonb RETURNING id, team_id)
+		INSERT INTO delivery_attempt(job_id, attempt, chat_id)
+		SELECT s.id, 1, t.chat_id FROM sent s JOIN team t ON t.id=s.team_id`, testutil.North, now)
 	ids := []string{}
 	for i := range 3 {
 		body := strings.Replace(draftBody, "Кино", fmt.Sprintf("Лига %d", i), 1)

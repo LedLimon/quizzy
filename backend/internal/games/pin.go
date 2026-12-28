@@ -83,7 +83,8 @@ func (s Service) RepairPin(ctx context.Context, teamID string, caller identity.A
 				return Pin{}, err
 			}
 			pin, active, err := delivery.ReadPin(ctx, tx, a.teamID)
-			if err != nil || active || pin.Status == "DELIVERED" || pin.Review != nil {
+			// A historical success cannot confirm the newly checked post.
+			if err != nil || active || pin.Review != nil {
 				return pin, err
 			}
 		}

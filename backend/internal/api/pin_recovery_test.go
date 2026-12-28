@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/LedLimon/quizzy/backend/internal/api"
 	"github.com/LedLimon/quizzy/backend/internal/delivery"
@@ -21,6 +22,11 @@ import (
 )
 
 func TestPinRecoveryHTTP(t *testing.T) {
+	t.Run("found current revision still needs confirmation", func(t *testing.T) { testPinRecoveryHTTP(t, true) })
+	t.Run("newer publication during review", func(t *testing.T) { testPinRecoveryHTTP(t, false) })
+}
+
+func testPinRecoveryHTTP(t *testing.T, currentRevision bool) {
 	ctx := t.Context()
 	pool, err := storage.Open(ctx, testutil.Postgres(t))
 	if err != nil {
@@ -105,6 +111,46 @@ func TestPinRecoveryHTTP(t *testing.T) {
 	}
 	publish()
 	step(1, 0)
+	if currentRevision {
+		p := read()
+		if p.Review == nil {
+			t.Fatalf("no review: %+v", p)
+		}
+		body := fmt.Sprintf(`{"decision":"FOUND","jobId":%q,"attempt":1,"messageId":53}`, p.Review.JobID)
+		key := uuid.NewString()
+		for range 2 {
+			r := gameCall(c, "POST", repair, key, body)
+			var pending games.Pin
+			if r.Code != 202 || json.Unmarshal(r.Body.Bytes(), &pending) != nil || pending.Status != "PENDING" ||
+				pending.Review != nil || pending.LastSuccessAt != nil || pending.RenderedRevision != nil || !reflect.DeepEqual(pending, read()) {
+				t.Fatalf("before confirmation: %d %s", r.Code, r.Body)
+			}
+		}
+		check(body, 409, "INVALID_STATE")
+		step(1, 53)
+		step(0, 0)
+		if p := read(); p.Status != "DELIVERED" || p.RenderedRevision == nil || *p.RenderedRevision != 1 {
+			t.Fatalf("after confirmation: %+v", p)
+		}
+		// An unrelated historical success must not short-circuit a new
+		// decision about an unresolved, unversioned legacy creation.
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO delivery_job(team_id, kind, dedupe_key, status, last_error)
+			VALUES ($1, 'REFRESH_PIN', 'legacy', 'UNKNOWN', 'timeout')`, testutil.North); err != nil {
+			t.Fatal(err)
+		}
+		legacy := read()
+		if legacy.Review == nil {
+			t.Fatal("lost unversioned pin")
+		}
+		check(fmt.Sprintf(`{"decision":"FOUND","jobId":%q,"attempt":0,"messageId":54}`, legacy.Review.JobID), 202, "")
+		if p := read(); p.Status != "PENDING" {
+			t.Fatalf("earlier success skipped the check: %+v", p)
+		}
+		step(1, 54)
+		step(0, 0)
+		return
+	}
 	// A historical success does not imply the old post is still present.
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO delivery_job(team_id, kind, dedupe_key, payload, status, message_id, updated_at)
@@ -114,6 +160,9 @@ func TestPinRecoveryHTTP(t *testing.T) {
 	}
 	first := publish()
 	latest := publish()
+	if first.LastSuccessAt != nil || first.RenderedRevision != nil {
+		t.Errorf("unbound success attributed to current chat: %+v", first)
+	}
 	if first.Status != "UNKNOWN" || first.Review == nil || latest.Status != "UNKNOWN" ||
 		!reflect.DeepEqual(first.Review, latest.Review) || latest.ScheduleRevision != 3 {
 		t.Fatalf("lost review: %+v %+v", first, latest)
@@ -146,6 +195,18 @@ func TestPinRecoveryHTTP(t *testing.T) {
 	step(3, 0)
 	check(retry, 409, "INVALID_STATE")
 	check(fmt.Sprintf(`{"decision":"FOUND","jobId":%q,"attempt":1,"messageId":87}`, id), 409, "INVALID_STATE")
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		return teams.MigrateChat(ctx, tx, -1000000000001, -1000000000911)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check(fmt.Sprintf(`{"decision":"FOUND","jobId":%q,"attempt":2,"messageId":87}`, id), 409, "INVALID_STATE")
+	check(fmt.Sprintf(`{"decision":"ABSENT","jobId":%q,"attempt":2}`, id), 409, "INVALID_STATE")
+	moved := read()
+	if moved.Review == nil || moved.Review.JobID == id || moved.Review.Attempt != 2 {
+		t.Fatalf("missing new chat check: %+v", moved)
+	}
+	id = moved.Review.JobID
 	publish()
 	step(0, 0)
 	check(fmt.Sprintf(`{"decision":"FOUND","jobId":%q,"attempt":2,"messageId":87}`, id), 202, "")
