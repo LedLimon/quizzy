@@ -44,6 +44,11 @@ jobs:
         run: go test -race -count=1 -v ./...
       - name: Build quizbot
         run: go build ./cmd/quizbot
+      - name: Verify encrypted backups and isolated PostgreSQL recovery
+        run: |
+          CGO_ENABLED=0 go build -o ../infra/.local-drill/quizbot ./cmd/quizbot
+          cd ..
+          bash infra/drill.sh
       - name: Run migrations and check healthz
         working-directory: .
         env:

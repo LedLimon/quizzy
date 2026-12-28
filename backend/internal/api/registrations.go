@@ -5,8 +5,6 @@ import (
 	"net/http"
 	"net/url"
 
-	"github.com/google/uuid"
-
 	"github.com/LedLimon/quizzy/backend/internal/identity"
 	"github.com/LedLimon/quizzy/backend/internal/roster"
 )
@@ -66,6 +64,6 @@ func writeRegistrationError(w http.ResponseWriter, err error) {
 		return
 	}
 	writeJSON(w, http.StatusConflict, map[string]any{
-		"code": err.Error(), "message": message, "fieldErrors": []any{}, "requestId": uuid.NewString(),
+		"code": err.Error(), "message": message, "fieldErrors": []any{}, "requestId": requestID(w),
 	})
 }

@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/LedLimon/quizzy/backend/internal/config"
 	"github.com/LedLimon/quizzy/backend/internal/delivery"
+	"github.com/LedLimon/quizzy/backend/internal/diagnostics"
 	"github.com/LedLimon/quizzy/backend/internal/games"
 	"github.com/LedLimon/quizzy/backend/internal/teams"
 	"github.com/LedLimon/quizzy/backend/internal/telegram"
@@ -25,7 +25,7 @@ func StartTelegram(ctx context.Context, mux *http.ServeMux, db *pgxpool.Pool, cf
 	if !cfg.ExternalDeliveryEnabled {
 		return func() {}, nil
 	}
-	members := telegram.Membership{Token: cfg.TelegramBotToken, TestChatIDs: cfg.TestChatIDs}
+	members := telegram.Membership{Token: cfg.TelegramBotToken, TestChatIDs: cfg.TestChatIDs, OnLookupFailure: diagnostics.LookupFailure(db)}
 	client := telegram.Client{Membership: members, Username: cfg.TelegramBotUsername}
 	var webhookURL string
 	if cfg.TelegramUpdateMode == "webhook" {
@@ -68,7 +68,7 @@ func StartTelegram(ctx context.Context, mux *http.ServeMux, db *pgxpool.Pool, cf
 func runDelivery(ctx context.Context, worker delivery.Worker) {
 	for ctx.Err() == nil {
 		if err := worker.Run(ctx); err != nil && ctx.Err() == nil {
-			slog.Warn("telegram delivery processing failed")
+			diagnostics.Failure("", "delivery", err)
 		}
 		select {
 		case <-ctx.Done():

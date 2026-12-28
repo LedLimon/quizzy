@@ -9,9 +9,10 @@ import (
 )
 
 type Membership struct {
-	Token       string
-	Transport   http.RoundTripper
-	TestChatIDs map[int64]bool
+	Token           string
+	Transport       http.RoundTripper
+	TestChatIDs     map[int64]bool
+	OnLookupFailure func(context.Context, int64)
 }
 
 var unavailable = errors.New("chat membership unavailable")
@@ -70,13 +71,15 @@ func (m member) canDeliver() bool {
 func (m Membership) lookup(ctx context.Context, chatID, userID int64) (member, error) {
 	var result member
 	form := url.Values{"chat_id": {decimal(chatID)}, "user_id": {decimal(userID)}}
-	if m.call(ctx, "getChatMember", form, &result, 4*time.Second) != nil || result.User.ID != userID {
-		return member{}, unavailable
+	if m.call(ctx, "getChatMember", form, &result, 4*time.Second) == nil && result.User.ID == userID {
+		if _, err := result.present(); err == nil {
+			return result, nil
+		}
 	}
-	if _, err := result.present(); err != nil {
-		return member{}, err
+	if m.OnLookupFailure != nil {
+		m.OnLookupFailure(ctx, chatID)
 	}
-	return result, nil
+	return member{}, unavailable
 }
 
 func (m Membership) IsMember(ctx context.Context, chatID, userID int64) (bool, error) {

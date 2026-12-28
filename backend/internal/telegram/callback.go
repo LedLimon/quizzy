@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/url"
 	"strings"
 	"time"
@@ -13,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/LedLimon/quizzy/backend/internal/diagnostics"
 	"github.com/LedLimon/quizzy/backend/internal/roster"
 	"github.com/LedLimon/quizzy/backend/internal/teams"
 )
@@ -58,7 +58,7 @@ func (s Updates) processCallback(ctx context.Context, id int64, attempt int, e e
 				if ctx.Err() != nil || (attempt < 3 && errors.As(err, &dbErr) && (dbErr.Code == "40P01" || dbErr.Code == "40001")) {
 					return err
 				}
-				slog.Error("callback transaction failed", "update_id", id)
+				diagnostics.Failure("", "callback", err)
 				answer = "Не удалось изменить запись. Попробуй ещё раз"
 			}
 			e = event{CallbackID: e.CallbackID, Answer: answer}

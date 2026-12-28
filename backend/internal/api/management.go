@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/LedLimon/quizzy/backend/internal/games"
@@ -140,5 +139,5 @@ func writeManagementError(w http.ResponseWriter, err error) {
 		WriteError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusConflict, map[string]any{"code": code, "message": message, "fieldErrors": []any{}, "requestId": uuid.NewString()})
+	writeJSON(w, http.StatusConflict, map[string]any{"code": code, "message": message, "fieldErrors": []any{}, "requestId": requestID(w)})
 }

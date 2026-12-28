@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/LedLimon/quizzy/backend/internal/games"
 	"github.com/LedLimon/quizzy/backend/internal/identity"
 	"github.com/LedLimon/quizzy/backend/internal/roster"
@@ -188,6 +186,6 @@ func writeGameError(w http.ResponseWriter, err error) {
 		return
 	}
 	writeJSON(w, status, map[string]any{
-		"code": code, "message": message, "fieldErrors": fieldErrors, "requestId": uuid.NewString(),
+		"code": code, "message": message, "fieldErrors": fieldErrors, "requestId": requestID(w),
 	})
 }

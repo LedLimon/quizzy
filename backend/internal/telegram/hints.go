@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/LedLimon/quizzy/backend/internal/teams"
@@ -120,7 +121,7 @@ func (s Updates) sendSetupHint(ctx context.Context) (bool, error) {
 			status, delay = "PENDING", rejected.retryAfter
 		}
 	default:
-		slog.Warn("Telegram setup hint delivery unconfirmed", "update_id", id)
+		slog.Warn("alert", "operation", "setup", "code", "HINT_UNKNOWN", "requestId", uuid.NewString())
 		return true, nil
 	}
 	_, err = s.Pool.Exec(ctx, `

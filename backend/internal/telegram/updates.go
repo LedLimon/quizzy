@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -15,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/LedLimon/quizzy/backend/internal/diagnostics"
 	"github.com/LedLimon/quizzy/backend/internal/teams"
 )
 
@@ -225,7 +225,7 @@ func (s Updates) Poll(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			slog.Warn("telegram poll failed")
+			diagnostics.Failure("", "poll", err)
 			select {
 			case <-ctx.Done():
 				return
