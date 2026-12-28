@@ -6,8 +6,10 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/LedLimon/quizzy/backend/internal/diagnostics"
 	"github.com/LedLimon/quizzy/backend/internal/teams"
 )
 
@@ -67,7 +69,7 @@ func (s Updates) prepare(ctx context.Context, id int64, kind string, e event) (o
 			err := teams.MigrateChat(ctx, tx, e.ChatID, e.NewChatID)
 			switch {
 			case errors.Is(err, teams.ErrChatConflict):
-				slog.Warn("Telegram migration requires manual resolution", "update_id", id)
+				slog.Warn("alert", "operation", "migration", "code", "CHAT_CONFLICT", "requestId", uuid.NewString(), "update_id", id)
 				return teams.BlockChatConflict(ctx, tx, e.ChatID, e.NewChatID)
 			case errors.Is(err, teams.ErrNotFound):
 				return nil // malformed pair, retrying cannot change the IDs
@@ -172,7 +174,7 @@ func (s Updates) Run(ctx context.Context) {
 		}
 		wait := 200 * time.Millisecond
 		if err != nil && ctx.Err() == nil {
-			slog.Warn("telegram inbox processing failed")
+			diagnostics.Failure("", "inbox", err)
 			wait = time.Second
 		}
 		select {

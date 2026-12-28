@@ -4,14 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
 	"mime"
 	"net/http"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/LedLimon/quizzy/backend/internal/diagnostics"
 	"github.com/LedLimon/quizzy/backend/internal/identity"
 	"github.com/LedLimon/quizzy/backend/internal/teams"
 )
@@ -134,10 +133,17 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 	json.NewEncoder(w).Encode(body)
 }
 
+func requestID(w http.ResponseWriter) string {
+	if id := w.Header().Get("X-Request-ID"); id != "" {
+		return id
+	}
+	return uuid.NewString()
+}
+
 // WriteError uses a closed list. Database and Telegram errors may contain
 // secrets or identifying details and must not be echoed or logged verbatim.
 func WriteError(w http.ResponseWriter, err error) {
-	requestID := uuid.NewString()
+	id := requestID(w)
 	var status int
 	var code, message string
 	switch {
@@ -159,16 +165,7 @@ func WriteError(w http.ResponseWriter, err error) {
 		status, code, message = 404, "NOT_FOUND", "Ресурс не найден"
 	default:
 		status, code, message = http.StatusInternalServerError, "INTERNAL_ERROR", "Ошибка сервера. Повтори запрос позже"
-		cause := "internal"
-		var dbErr *pgconn.PgError
-		if errors.As(err, &dbErr) {
-			cause = "postgres"
-			switch dbErr.Code {
-			case "40P01", "40001", "23505", "23503", "23514":
-				cause += "/" + dbErr.Code
-			}
-		}
-		slog.Error("API request failed", "requestId", requestID, "cause", cause)
+		diagnostics.Failure(id, "api", err)
 	}
-	writeJSON(w, status, map[string]any{"code": code, "message": message, "fieldErrors": []any{}, "requestId": requestID})
+	writeJSON(w, status, map[string]any{"code": code, "message": message, "fieldErrors": []any{}, "requestId": id})
 }

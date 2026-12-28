@@ -9,6 +9,7 @@ import (
 
 	"github.com/LedLimon/quizzy/backend/internal/api"
 	"github.com/LedLimon/quizzy/backend/internal/config"
+	"github.com/LedLimon/quizzy/backend/internal/diagnostics"
 	"github.com/LedLimon/quizzy/backend/internal/games"
 	"github.com/LedLimon/quizzy/backend/internal/identity"
 	"github.com/LedLimon/quizzy/backend/internal/teams"
@@ -18,7 +19,7 @@ import (
 func New(db *pgxpool.Pool, cfg config.Config, now func() time.Time) *http.ServeMux {
 	mux := http.NewServeMux()
 	botToken := cfg.TelegramBotToken
-	members := telegram.Membership{Token: botToken, TestChatIDs: cfg.TestChatIDs}
+	members := telegram.Membership{Token: botToken, TestChatIDs: cfg.TestChatIDs, OnLookupFailure: diagnostics.LookupFailure(db)}
 	access := teams.Access{Pool: db, Members: members, Now: now}
 	sessions := identity.Sessions{Pool: db, Teams: access, BotToken: botToken, Now: now}
 	api.RegisterAuth(mux, sessions)

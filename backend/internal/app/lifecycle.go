@@ -2,11 +2,11 @@ package app
 
 import (
 	"context"
-	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/LedLimon/quizzy/backend/internal/diagnostics"
 	"github.com/LedLimon/quizzy/backend/internal/games"
 	"github.com/LedLimon/quizzy/backend/internal/teams"
 )
@@ -23,10 +23,10 @@ func StartLifecycle(ctx context.Context, db *pgxpool.Pool, now func() time.Time)
 		defer ticker.Stop()
 		for {
 			if err := service.ProcessLifecycle(ctx); err != nil && ctx.Err() == nil {
-				slog.Warn("game lifecycle processing failed")
+				diagnostics.Failure("", "lifecycle", err)
 			}
 			if err := service.ProcessBookingChecks(ctx); err != nil && ctx.Err() == nil {
-				slog.Warn("booking checks failed")
+				diagnostics.Failure("", "booking", err)
 			}
 			select {
 			case <-ctx.Done():

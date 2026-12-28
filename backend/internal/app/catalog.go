@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"log/slog"
 	"sync"
 	"time"
 
@@ -10,6 +9,7 @@ import (
 
 	"github.com/LedLimon/quizzy/backend/internal/catalog"
 	"github.com/LedLimon/quizzy/backend/internal/config"
+	"github.com/LedLimon/quizzy/backend/internal/diagnostics"
 )
 
 // StartCatalog polls the durable schedule on startup and after restarts.
@@ -24,7 +24,7 @@ func StartCatalog(ctx context.Context, pool *pgxpool.Pool, cfg config.Config, no
 			defer ticker.Stop()
 			for {
 				if err := syncer.RunDue(ctx, feed); err != nil && ctx.Err() == nil {
-					slog.Warn("catalog import failed", "provider", feed.Provider.Code())
+					diagnostics.Failure("", "catalog", err)
 				}
 				select {
 				case <-ctx.Done():

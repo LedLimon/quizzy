@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -13,15 +12,17 @@ import (
 	"github.com/LedLimon/quizzy/backend/internal/app"
 	"github.com/LedLimon/quizzy/backend/internal/catalog"
 	"github.com/LedLimon/quizzy/backend/internal/config"
+	"github.com/LedLimon/quizzy/backend/internal/diagnostics"
 	"github.com/LedLimon/quizzy/backend/internal/storage"
 )
 
 func main() {
+	diagnostics.Configure(os.Stderr)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err := run(ctx, os.Args[1:])
 	stop()
 	if err != nil {
-		slog.Error("quizbot failed", "error", err)
+		diagnostics.Failure("", "quizbot", err)
 		os.Exit(1)
 	}
 }
@@ -48,6 +49,8 @@ func runWithCatalog(ctx context.Context, args []string, now func() time.Time, fe
 	if args[0] == "migrate" {
 		return storage.Migrate(ctx, pool)
 	}
+	stopMonitor := diagnostics.Start(ctx, pool, cfg.ImportInterval, feeds...)
+	defer stopMonitor()
 	stopLifecycle := app.StartLifecycle(ctx, pool, time.Now)
 	defer stopLifecycle()
 	stopCatalog := app.StartCatalog(ctx, pool, cfg, now, feeds...)
@@ -58,7 +61,7 @@ func runWithCatalog(ctx context.Context, args []string, now func() time.Time, fe
 		return err
 	}
 	defer stop()
-	return serve(ctx, cfg.HTTPAddr, mux)
+	return serve(ctx, cfg.HTTPAddr, diagnostics.HTTP(mux))
 }
 
 func serve(ctx context.Context, addr string, handler http.Handler) error {
