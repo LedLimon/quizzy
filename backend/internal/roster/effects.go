@@ -119,22 +119,22 @@ func (g *game) enqueuePromotions(ctx context.Context, tx pgx.Tx) error {
 // filled from the waitlist cannot close and reopen the same booking task.
 func (g *game) threshold(ctx context.Context, tx pgx.Tx, before, previousMinimum int) error {
 	after := g.Roster.MainCount
-	if g.BookingStatus != "NOT_REQUESTED" || (before == after && previousMinimum == g.minimum) {
+	if before == after && previousMinimum == g.minimum {
 		return nil
+	}
+	if g.BookingStatus != "NOT_REQUESTED" {
+		return g.bookingTasks(ctx, tx, g.minimum-after > previousMinimum-before)
 	}
 	switch {
 	case before < previousMinimum && after >= g.minimum:
-		_, err := tx.Exec(ctx, `
-			WITH cycle AS (
-				UPDATE game SET threshold_cycle=threshold_cycle+1 WHERE team_id=$1 AND id=$2
-				RETURNING *
-			)
-			INSERT INTO captain_task(team_id, game_id, assignee_id, kind, reason_key, data)
-			SELECT g.team_id, g.id, m.id, 'BOOK_NOW', 'book:' || g.id || ':' || g.threshold_cycle,
-				jsonb_build_object('mainCount', $3::int) FROM cycle g
-			LEFT JOIN team_member m ON m.team_id = g.team_id AND m.id = g.captain_id AND current_captain(g, m)`,
-			g.TeamID, g.GameID, after)
-		return err
+		var cycle int64
+		err := tx.QueryRow(ctx, `UPDATE game SET threshold_cycle=threshold_cycle+1
+			WHERE team_id=$1 AND id=$2 RETURNING threshold_cycle`, g.TeamID, g.GameID).Scan(&cycle)
+		if err != nil {
+			return err
+		}
+		return g.openTask(ctx, tx, "BOOK_NOW", fmt.Sprintf("book:%s:%d", g.GameID, cycle),
+			map[string]any{"mainCount": after, "thresholdCycle": cycle})
 	case before >= previousMinimum:
 		_, err := tx.Exec(ctx, `
 			UPDATE captain_task SET data=data || jsonb_build_object('mainCount', $3::int),
