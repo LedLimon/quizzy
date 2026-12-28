@@ -22,7 +22,8 @@ func (s Updates) prepare(ctx context.Context, id int64, kind string, e event) (o
 			// Start can precede the first Mini App visit. It never grants membership.
 			_, err := tx.Exec(ctx, `INSERT INTO app_user(telegram_user_id,name,can_dm)
 				VALUES ($1,coalesce(nullif($2,''),'Игрок'),true)
-				ON CONFLICT (telegram_user_id) DO UPDATE SET can_dm=true,updated_at=clock_timestamp()`, e.ChatID, e.FirstName)
+				ON CONFLICT (telegram_user_id) DO UPDATE SET can_dm=true,
+					version=app_user.version+1,updated_at=clock_timestamp()`, e.ChatID, e.FirstName)
 			return err
 		}, nil
 	case "setup":

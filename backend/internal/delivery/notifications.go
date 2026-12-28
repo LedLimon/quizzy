@@ -34,11 +34,12 @@ func (s NotificationSender) Worker(pool *pgxpool.Pool) Worker {
 }
 
 type notification struct {
-	appURL  string
-	eventID string
-	number  int64
-	chatID  int64
-	text    string
+	appURL    string
+	eventID   string
+	number    int64
+	chatID    int64
+	text      string
+	dmVersion int64
 }
 
 func (s NotificationSender) prepare(_ context.Context, j Job) (Request, error) {
@@ -75,8 +76,19 @@ func (n *notification) bind(ctx context.Context, tx pgx.Tx, l lease) (string, er
 		_, err = tx.Exec(ctx, `UPDATE delivery_job SET status='SUPERSEDED',lease_until=NULL WHERE id=$1`, l.id)
 		return "SUPERSEDED", err
 	}
-	if err != nil || n.chatID == l.ChatID {
-		return "SENDING", err
+	if err != nil {
+		return "", err
+	}
+	if n.chatID == l.ChatID {
+		// The captain or their Start status can change between claim and bind.
+		tag, err := tx.Exec(ctx, `
+			UPDATE delivery_job j SET status='PENDING', lease_until=NULL
+			FROM team t WHERE j.id=$1 AND t.id=j.team_id
+			  AND (NOT t.bot_can_send OR `+chatPaused+`)`, l.id)
+		if err != nil || tag.RowsAffected() != 0 {
+			return "PENDING", err
+		}
+		return "SENDING", nil
 	}
 	// A private chat has its own retry_after, shared across the user's teams.
 	tag, err := tx.Exec(ctx, `
@@ -110,14 +122,14 @@ func (n *notification) render(ctx context.Context, tx pgx.Tx, j Job) error {
 			FOR SHARE OF m`, j.TeamID, j.GameID, n.eventID, n.number).Scan(&user, &name, &guest)
 	} else {
 		err = tx.QueryRow(ctx, `
-			SELECT u.telegram_user_id, m.display_name, u.can_dm
+			SELECT u.telegram_user_id, m.display_name, u.can_dm, u.version
 			FROM captain_task c
 			JOIN game g ON g.team_id=c.team_id AND g.id=c.game_id
 			JOIN team_member m ON m.team_id=c.team_id AND m.id=c.assignee_id AND current_captain(g,m)
 			JOIN app_user u ON u.id=m.user_id
 			WHERE c.team_id=$1 AND c.game_id=$2 AND c.id=$3 AND c.kind=$4 AND c.reason_key=$5
 			  AND c.status='OPEN' FOR SHARE OF c,m,u`,
-			j.TeamID, j.GameID, n.eventID, j.Kind, j.DedupeKey).Scan(&user, &name, &dm)
+			j.TeamID, j.GameID, n.eventID, j.Kind, j.DedupeKey).Scan(&user, &name, &dm, &n.dmVersion)
 	}
 	if err != nil {
 		return err

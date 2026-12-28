@@ -150,13 +150,15 @@ func TestNotificationSender(t *testing.T) {
 			sent, sendErr = nil, nil
 			worker = sender.Worker(pool)
 			exec(t, `
-				TRUNCATE delivery_job,delivery_attempt,registration,captain_task;
+				TRUNCATE delivery_job,delivery_attempt,registration,captain_task,game;
 				UPDATE app_user SET can_dm=false;
-				UPDATE team_member SET active=true;
-				UPDATE game SET status='PUBLISHED',archived_at=NULL,roster_frozen_at=NULL,roster_snapshot=NULL,
-					capacity=1,min_to_book=1,booking_status='NOT_REQUESTED',confirmed_seats=NULL,threshold_cycle=0,
-					starts_at='2099-01-02 22:30+00',title='Игра <A> & Б',version=1`)
-			exec(t, "UPDATE game SET captain_id=$1", captain)
+				UPDATE team SET bot_can_send=true,bot_can_deliver=true;
+				UPDATE team_member SET active=true;`)
+			// A frozen or archived game cannot be reset between cases.
+			exec(t, `INSERT INTO game(id,team_id,title,starts_at,time_zone,details,min_to_book,
+				capacity,waitlist_enabled,reminders,status,captain_id)
+				VALUES ($1,$2,'Игра <A> & Б','2099-01-02 22:30+00','Europe/Moscow','{}',1,1,true,'{}','PUBLISHED',$3)`,
+				game, testutil.North, captain)
 			test(t)
 			step(t, false) // no duplicates, and no pin work taken
 		})
@@ -275,6 +277,49 @@ func TestNotificationSender(t *testing.T) {
 		}
 		check(t, "SELECT retry_at>now() FROM delivery_attempt WHERE chat_id=$1", testutil.DimaTelegram)
 	})
+	run("group rate limit does not pause a private booking notice", func(t *testing.T) {
+		join(t, nil)
+		exec(t, "UPDATE app_user SET can_dm=true")
+		exec(t, `INSERT INTO delivery_attempt(job_id,attempt,chat_id,retry_at)
+			SELECT id,1,$1,now()+interval '1 minute' FROM delivery_job WHERE kind='REFRESH_PIN'`, groupID)
+		step(t, true)
+		if len(sent) != 1 || sent[0].chat != testutil.DimaTelegram {
+			t.Fatal(sent)
+		}
+	})
+	run("group refusal pauses further group sends until access returns", func(t *testing.T) {
+		join(t, nil)
+		join(t, &roster.Addition{MemberID: member(t, "Юля")})
+		expand(t, 2)
+		sendErr = delivery.ErrAccessDenied
+		step(t, true)
+		sendErr = nil
+		step(t, false)
+		check(t, "SELECT NOT bot_can_send AND NOT bot_can_deliver FROM team WHERE id=$1", testutil.North)
+		check(t, "SELECT count(*)=1 FROM captain_task WHERE kind='PIN_REPAIR' AND status='OPEN'")
+		exec(t, "UPDATE team SET bot_can_send=true,bot_can_deliver=true WHERE id=$1", testutil.North)
+		step(t, true)
+		if len(sent) != 2 || sent[0].chat != groupID || sent[1].chat != groupID {
+			t.Fatal(sent)
+		}
+	})
+	run("new Start takes precedence over delayed private rejection", func(t *testing.T) {
+		join(t, nil)
+		exec(t, "UPDATE app_user SET can_dm=true")
+		first := sender
+		first.Send = func(_ context.Context, id int64, _ string) (int64, error) {
+			exec(t, "UPDATE app_user SET can_dm=true, version=version+1 WHERE telegram_user_id=$1", id)
+			return 0, delivery.ErrAccessDenied
+		}
+		worker = first.Worker(pool)
+		step(t, true)
+		check(t, "SELECT can_dm FROM app_user WHERE telegram_user_id=$1", testutil.DimaTelegram)
+		worker = sender.Worker(pool)
+		step(t, true)
+		if len(sent) != 1 || sent[0].chat != testutil.DimaTelegram {
+			t.Fatal(sent)
+		}
+	})
 	run("second threshold cycle replaces old task", func(t *testing.T) {
 		id := join(t, nil)
 		if _, err := svc.Leave(ctx, roster.LeaveCommand{Command: cmd(), RegistrationID: id}); err != nil {
@@ -320,6 +365,7 @@ func TestNotificationSender(t *testing.T) {
 			prepare := worker.Prepare
 			worker.Prepare = func(ctx context.Context, j delivery.Job) (delivery.Request, error) {
 				r, err := prepare(ctx, j)
+				worker.Prepare = prepare
 				exec(t, change)
 				return r, err
 			}

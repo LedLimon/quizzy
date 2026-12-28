@@ -123,7 +123,7 @@ func (w Worker) RunOnce(ctx context.Context) (bool, error) {
 		if l.notice != nil && l.notice.chatID > 0 && errors.Is(err, ErrAccessDenied) {
 			// A definite DM refusal is safe to reroute. A new claim must
 			// check the task, captain and group again, even for this fallback.
-			return true, w.finish(ctx, l, outcome{status: "PENDING", deniedDM: l.notice.chatID})
+			return true, w.finish(ctx, l, outcome{status: "PENDING", deniedDM: l.notice.chatID, dmVersion: l.notice.dmVersion})
 		}
 		if errors.Is(err, ErrPinDeleted) && l.PinMessageID > 0 && !l.manualPin {
 			// A fresh claim checks the current revision, rights and chat
@@ -166,6 +166,7 @@ type outcome struct {
 	rateLimited bool
 	pinHash     []byte
 	deniedDM    int64
+	dmVersion   int64
 }
 
 // A definitive rejection of an operator-supplied target requires a new
