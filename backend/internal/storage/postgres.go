@@ -35,7 +35,9 @@ func Open(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 	db := stdlib.OpenDBFromPool(pool)
 	defer db.Close()
-	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations.Files)
+	// Games were added after delivery and sessions had already shipped.
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations.Files,
+		goose.WithAllowOutofOrder(true))
 	if err != nil {
 		return err
 	}
