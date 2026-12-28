@@ -5,8 +5,20 @@
   "city": "Санкт-Петербург",
   "zone": "Europe/Moscow",
   "fromInclusive": "2026-12-21",
-  "toExclusive": "2026-12-24",
+  "toExclusive": "2027-01-06",
   "sources": {
+    "schedule.html": {
+      "url": "https://spb.findquiz.ru/quiz/jack-quiz-spb",
+      "checkedAt": "2026-12-28T10:56:56Z",
+      "recheckedAt": "2026-12-28T10:59:44Z",
+      "capture": "http_html_fragment"
+    },
+    "event-362658.html": {
+      "url": "https://spb.findquiz.ru/event/jack-quiz-spb/362658-vizualnyy-svoyak-49",
+      "checkedAt": "2026-12-28T10:57:05Z",
+      "recheckedAt": "2026-12-28T10:59:53Z",
+      "capture": "http_html_fragment"
+    },
     "schedule.json": {
       "city": {
         "url": "https://spb.findquiz.ru/quiz/search",
@@ -32,10 +44,11 @@
   },
   "listing": {
     "excluded": {
+      "364247": "other_series",
       "362657": "other_series",
       "358890": "other_organizer"
     },
-    "organizerEmpty": true,
+    "indexedOrganizerEmpty": true,
     "candidateWithoutLink": "Визуальный свояк #49"
   },
   "events": [
@@ -47,7 +60,7 @@
       "series": "Визуальный Свояк",
       "number": 49,
       "startsAt": "2026-12-21T19:30:00+03:00",
-      "endsAt": null,
+      "endsAt": "2026-12-21T22:00:00+03:00",
       "durationMinutes": 150,
       "registrationClosesAt": null,
       "format": "OFFLINE",
