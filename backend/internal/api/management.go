@@ -13,6 +13,7 @@ import (
 )
 
 func RegisterManagement(mux *http.ServeMux, sessions identity.Sessions) {
+	registerBooking(mux, sessions)
 	const team = "/api/v1/teams/{teamId}"
 	handle := func(pattern string, run func(*http.Request, teams.Manager, teams.Command) (any, error)) {
 		mux.HandleFunc(pattern, WithSession(sessions, func(w http.ResponseWriter, r *http.Request, actor identity.Actor) {
