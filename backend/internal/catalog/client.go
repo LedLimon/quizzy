@@ -152,6 +152,10 @@ func (c *Client) Get(ctx context.Context, path string) (Page, error) {
 		return Page{}, &HTTPError{StatusCode: resp.StatusCode}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, c.maxBytes+1))
+	// A canceled response can end in EOF. Never parse or cache that body.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return Page{}, ctxErr
+	}
 	if err != nil {
 		return Page{}, err
 	}
