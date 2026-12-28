@@ -87,6 +87,7 @@ type draftFields struct {
 type draft struct {
 	draftFields
 	ID, TeamID, TimeZone, Status, BookingStatus string
+	City                                        *string
 	JoinCreatorID                               *string
 	Frozen                                      bool
 	ConfirmedSeats                              *int
