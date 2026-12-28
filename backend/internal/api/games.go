@@ -53,8 +53,10 @@ func RegisterGames(mux *http.ServeMux, sessions identity.Sessions, service games
 		}
 		writeJSON(w, http.StatusCreated, detail)
 	}))
+	mux.HandleFunc("GET /api/v1/games", playerGames(sessions, service, false))
+	mux.HandleFunc("GET /api/v1/me/games", playerGames(sessions, service, true))
 	mux.HandleFunc("GET "+item, WithSession(sessions, func(w http.ResponseWriter, r *http.Request, actor identity.Actor) {
-		detail, err := service.GetManagedGame(r.Context(), r.PathValue("teamId"), r.PathValue("gameId"), actor)
+		detail, err := service.GetGame(r.Context(), r.PathValue("teamId"), r.PathValue("gameId"), actor)
 		if err != nil {
 			writeGameError(w, err)
 			return
