@@ -1,8 +1,10 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -289,5 +291,37 @@ func TestPlayerGames(t *testing.T) {
 		adapter.offline = false
 		adapter.onCheck = func(int64) { clock = clock.Add(time.Hour) }
 		checkError(t, gameCall(c, "GET", all, "", ""), 401, "SESSION_EXPIRED")
+	})
+	t.Run("logout commits while the schedule waits for its session", func(t *testing.T) {
+		adapter.onCheck = nil
+		reader := anon.login(t, uuid.NewString(), signed(dima, "north", clock), clock.Add(time.Hour))
+		wait, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		logout, err := pool.Begin(wait)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer logout.Rollback(ctx)
+		if _, err := logout.Exec(wait, `UPDATE app_session SET logout_key=$1, logout_hash=decode(repeat('00',32),'hex')
+			WHERE user_id=$2`, uuid.NewString(), testutil.Dima); err != nil {
+			t.Fatal(err)
+		}
+		result := make(chan *httptest.ResponseRecorder, 1)
+		go func() { result <- gameCall(reader, "GET", mine, "", "") }()
+		for {
+			var blocked bool
+			if err := pool.QueryRow(wait, `SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))`,
+				logout.Conn().PgConn().PID()).Scan(&blocked); err != nil {
+				t.Fatal(err)
+			}
+			if blocked {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if err := logout.Commit(wait); err != nil {
+			t.Fatal(err)
+		}
+		checkError(t, <-result, 401, "SESSION_EXPIRED")
 	})
 }

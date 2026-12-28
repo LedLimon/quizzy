@@ -45,8 +45,14 @@ type gameTx struct {
 // checks the current chat, role and session after waiting for game locks.
 func (s Service) withActor(ctx context.Context, teamID string, caller identity.Actor, action teams.Action,
 	plan gameTx, run func(pgx.Tx, actor) error) error {
+	return retryTransaction(func() error {
+		return s.actorAttempt(ctx, teamID, caller, action, plan, run)
+	})
+}
+
+func retryTransaction(attemptTx func() error) error {
 	for attempt := 1; ; attempt++ {
-		err := s.actorAttempt(ctx, teamID, caller, action, plan, run)
+		err := attemptTx()
 		var dbErr *pgconn.PgError
 		if attempt == 3 || !errors.As(err, &dbErr) || (dbErr.Code != "40P01" && dbErr.Code != "40001") {
 			return err

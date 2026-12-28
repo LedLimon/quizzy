@@ -71,6 +71,16 @@ func closeRegistration(g *Game) {
 // PlayerGames reads one extra row to distinguish a full last page. Personal
 // conflicts can come from teams and dates outside the requested page.
 func (s Service) PlayerGames(ctx context.Context, caller identity.Actor, f ScheduleFilter) ([]PersonalGame, error) {
+	var result []PersonalGame
+	err := retryTransaction(func() error {
+		var err error
+		result, err = s.playerGamesAttempt(ctx, caller, f)
+		return err
+	})
+	return result, err
+}
+
+func (s Service) playerGamesAttempt(ctx context.Context, caller identity.Actor, f ScheduleFilter) ([]PersonalGame, error) {
 	var verified []teams.Membership
 	if f.TeamID != "" && !f.Mine {
 		m, err := s.Access.RequireAccess(ctx, f.TeamID, caller.UserID, teams.Participate)
