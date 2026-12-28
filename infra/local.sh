@@ -10,7 +10,7 @@ port=${2:?loopback HTTPS port}
 mkdir "$dir"
 for pair in web:IP:127.0.0.1 db:DNS:db stub:DNS:api.telegram.org; do
   name=${pair%%:*}
-  openssl req -x509 -newkey rsa:2048 -nodes -days 3 -subj "/CN=$name" \
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3 -subj "/CN=$name" \
     -addext "subjectAltName=${pair#*:}" -keyout "$dir/$name.key" -out "$dir/$name.crt"
 done
 chmod 644 "$dir"/*.crt

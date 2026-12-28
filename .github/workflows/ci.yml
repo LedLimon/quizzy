@@ -141,3 +141,8 @@ jobs:
           name: playwright-report
           path: web/playwright-report/
           retention-days: 7
+      - name: Build and verify the isolated HTTPS stack
+        working-directory: .
+        run: |
+          bash infra/build.sh
+          bash infra/smoke.sh 46443
