@@ -41,7 +41,7 @@ func ReadPin(ctx context.Context, tx pgx.Tx, teamID string) (Pin, bool, error) {
 	var review PinAttempt
 	var current int64
 	var attempted *int64
-	var active bool
+	var active, repairRequested bool
 	err := tx.QueryRow(ctx, `
 		WITH jobs AS (
 			SELECT j.id, j.attempts, j.status, j.created_at, j.updated_at, a.chat_id, j.message_id,
@@ -50,7 +50,7 @@ func ReadPin(ctx context.Context, tx pgx.Tx, teamID string) (Pin, bool, error) {
 			FROM delivery_job j LEFT JOIN delivery_attempt a ON a.job_id=j.id AND a.attempt=j.attempts
 			WHERE j.team_id = $1 AND j.kind = 'REFRESH_PIN'
 		)
-		SELECT t.schedule_revision, t.bot_can_deliver AND t.status = 'ACTIVE',
+		SELECT t.schedule_revision, t.bot_can_deliver AND t.status = 'ACTIVE', t.pin_repair_id IS NOT NULL,
 			(SELECT max(updated_at) FROM jobs WHERE status='SENT' AND chat_id=t.chat_id AND message_id > 0),
 			(SELECT max(revision) FROM jobs WHERE status='SENT' AND chat_id=t.chat_id AND message_id > 0),
 			EXISTS (SELECT FROM jobs WHERE status IN ('PENDING','LEASED','SENDING')
@@ -62,7 +62,7 @@ func ReadPin(ctx context.Context, tx pgx.Tx, teamID string) (Pin, bool, error) {
 		FROM team t LEFT JOIN (
 			SELECT id, attempts, chat_id FROM jobs WHERE status = 'UNKNOWN'
 			ORDER BY created_at, id LIMIT 1
-		) u ON true WHERE t.id = $1`, teamID).Scan(&pin.ScheduleRevision, &pin.CanPin,
+		) u ON true WHERE t.id = $1`, teamID).Scan(&pin.ScheduleRevision, &pin.CanPin, &repairRequested,
 		&pin.LastSuccessAt, &pin.RenderedRevision, &active, &pin.Status, &review.JobID, &review.Attempt,
 		&attempted, &current)
 	if pin.LastSuccessAt != nil {
@@ -75,6 +75,10 @@ func ReadPin(ctx context.Context, tx pgx.Tx, teamID string) (Pin, bool, error) {
 		pin.Status, pin.Review = "UNKNOWN", &review
 	case active:
 		pin.Status = "PENDING"
+	case repairRequested:
+		// A historical success cannot prove the post survived loss of
+		// access. Offer explicit repair once permissions are restored.
+		pin.Status = "FAILED"
 	case pin.Status == "SENT":
 		pin.Status = "DELIVERED"
 	case pin.Status != "FAILED":
@@ -91,5 +95,33 @@ func supersedePins(ctx context.Context, tx pgx.Tx, teamID string) error {
 		FROM team t WHERE t.id = $1 AND j.team_id = t.id
 		  AND j.kind = 'REFRESH_PIN' AND j.status = 'PENDING'
 		  AND j.payload->>'revision' <> t.schedule_revision::text`, teamID)
+	return err
+}
+
+// Refresh fills a gap in the outbox, e.g. after restoring a database.
+// The normal path already queued the latest revision in the writer's
+// transaction. Never undo a permanent failure or bypass a review.
+// An empty teamID checks all teams at startup and periodically.
+func (w Worker) Refresh(ctx context.Context, teamID string) error {
+	_, err := w.Pool.Exec(ctx, `
+		WITH queued AS (
+			INSERT INTO delivery_job(team_id, kind, dedupe_key, payload)
+			SELECT t.id, 'REFRESH_PIN', 'sync:'||t.id||':'||t.chat_id||':'||t.schedule_revision,
+				jsonb_build_object('revision',t.schedule_revision,'reason','sync')
+			FROM team t
+			WHERE ($1='' OR t.id=nullif($1,'')::uuid) AND t.status='ACTIVE' AND t.bot_can_deliver
+			  AND t.schedule_revision > 0 AND NOT EXISTS (
+				SELECT FROM delivery_job j LEFT JOIN delivery_attempt a ON a.job_id=j.id AND a.attempt=j.attempts
+				WHERE j.team_id=t.id AND j.kind='REFRESH_PIN' AND (
+					j.status='UNKNOWN' OR (j.payload->>'revision'=t.schedule_revision::text AND
+						(j.status IN ('PENDING','LEASED','SENDING','FAILED') OR
+						 (j.status='SENT' AND a.chat_id=t.chat_id AND j.message_id>0)))
+				)
+			  )
+			ON CONFLICT (dedupe_key) DO NOTHING RETURNING team_id, payload
+		)
+		UPDATE delivery_job j SET status='SUPERSEDED', updated_at=now()
+		FROM queued q WHERE j.team_id=q.team_id AND j.kind='REFRESH_PIN' AND j.status='PENDING'
+		  AND j.payload->>'revision' <> q.payload->>'revision'`, teamID)
 	return err
 }

@@ -1,21 +1,62 @@
 package games
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/LedLimon/quizzy/backend/internal/delivery"
 	"github.com/LedLimon/quizzy/backend/internal/identity"
+	"github.com/LedLimon/quizzy/backend/internal/telegram"
 )
 
 type Pin = delivery.Pin
 
 var ErrPinUnknown = errors.New("check the previous Telegram message before retrying")
+
+// RenderPin reads the published games and both lists from one snapshot.
+// As in preview, the period follows the team but a game's time zone and
+// display options are those saved at publication.
+func (s Service) RenderPin(ctx context.Context, teamID string) (telegram.PinPayload, error) {
+	var schedule telegram.PinSchedule
+	err := pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
+		a := actor{teamID: teamID}
+		if err := tx.QueryRow(ctx, "SELECT time_zone, public_key FROM team WHERE id=$1", teamID).
+			Scan(&a.timeZone, &a.publicKey); err != nil {
+			return err
+		}
+		zone, err := time.LoadLocation(a.timeZone)
+		if err != nil {
+			return err
+		}
+		now := s.Access.Now().In(zone)
+		start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, zone)
+		games, err := readSchedule(ctx, tx, teamID, draftBatch{}, now, start.AddDate(0, 0, 14))
+		if err != nil {
+			return err
+		}
+		lineups, err := scheduleLineups(ctx, tx, teamID, games)
+		if err != nil {
+			return err
+		}
+		schedule = telegram.PinSchedule{PeriodStart: start, MyGamesURL: s.MiniAppURL + "?startapp=" + a.publicKey}
+		for _, g := range games {
+			_, pin := g.scheduleEntry(a, lineups[g.ID], now)
+			schedule.Games = append(schedule.Games, pin)
+		}
+		return nil
+	})
+	if err != nil {
+		return telegram.PinPayload{}, err
+	}
+	return telegram.Render(schedule, cmp.Or(s.PinFormat, telegram.PinRich))
+}
 
 type pinDecision struct {
 	delivery.PinAttempt
@@ -108,8 +149,17 @@ func enqueuePin(ctx context.Context, tx pgx.Tx, a actor, reason, key string) (Pi
 		if pin.Review != nil {
 			return Pin{}, ErrPinUnknown
 		}
+		// An edit already in flight may have skipped pinChatMessage. Only
+		// coalesce with a job we can still lock before a worker claims it.
+		if _, err := tx.Exec(ctx, "UPDATE team SET pin_repair_id=gen_random_uuid() WHERE id=$1", a.teamID); err != nil {
+			return Pin{}, err
+		}
 		if active {
-			return pin, nil
+			pending, err := tx.Exec(ctx, `SELECT id FROM delivery_job WHERE team_id=$1 AND kind='REFRESH_PIN'
+				AND status='PENDING' AND payload->>'revision'=$2::bigint::text FOR UPDATE`, a.teamID, pin.ScheduleRevision)
+			if err != nil || pending.RowsAffected() > 0 {
+				return pin, err
+			}
 		}
 		pin.Status = "PENDING"
 	}

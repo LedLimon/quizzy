@@ -12,6 +12,7 @@ import (
 
 type Worker struct {
 	Pool *pgxpool.Pool
+	Kind string // empty accepts all jobs
 	// Prepare reads fresh state without sending anything. With PinMessageID
 	// set, verify the bot's post in this chat and prepare an in-place update.
 	Prepare func(context.Context, Job) (Request, error)
@@ -20,9 +21,12 @@ type Worker struct {
 type Request struct {
 	// Set Edit only for an idempotent edit of a known message. Send must
 	// honor the context and must never fall back to creating another post.
-	// A successful REFRESH_PIN must also confirm the post is pinned.
-	Edit bool
-	Send func(context.Context) (messageID int64, err error)
+	// Pin runs after the new message ID is durable. Omit it for edits
+	// of a confirmed pin or adapters that already guarantee pinning.
+	Edit    bool
+	Send    func(context.Context) (messageID int64, err error)
+	Pin     func(context.Context, int64) error
+	PinHash []byte
 }
 
 // The adapter may report a definite rejection. All other errors after
@@ -31,6 +35,7 @@ var (
 	ErrAccessDenied = errors.New("delivery access denied")
 	ErrPermanent    = errors.New("permanent delivery failure")
 	ErrNotSent      = errors.New("temporary failure before delivery")
+	ErrPinDeleted   = errors.New("pin message no longer exists")
 )
 
 // RateLimit represents a confirmed Telegram 429 with its retry_after.
@@ -41,7 +46,18 @@ func (*RateLimit) Error() string { return "delivery rate limited" }
 // Run drains ready work at startup and polls when idle. Run one copy per
 // desired concurrency slot; a busy team is skipped by the other workers.
 func (w Worker) Run(ctx context.Context) error {
+	var nextCheck time.Time
+	idle := 30 * time.Second
+	if w.Kind == "REFRESH_PIN" {
+		idle = 300 * time.Millisecond
+	}
 	for {
+		if w.Kind == "REFRESH_PIN" && time.Now().After(nextCheck) {
+			if err := w.Refresh(ctx, ""); err != nil {
+				return err
+			}
+			nextCheck = time.Now().Add(30 * time.Second)
+		}
 		worked, err := w.RunOnce(ctx)
 		if errors.Is(err, errLeaseLost) {
 			continue // the next poll recovers the job or observes its new owner
@@ -53,7 +69,7 @@ func (w Worker) Run(ctx context.Context) error {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case <-time.After(30 * time.Second):
+			case <-time.After(idle):
 			}
 		}
 	}
@@ -97,8 +113,13 @@ func (w Worker) RunOnce(ctx context.Context) (bool, error) {
 		return true, err
 	}
 	id, err := req.Send(ctx)
-	result := outcome{status: "SENT", messageID: id}
+	result := outcome{status: "SENT", messageID: id, pinHash: req.PinHash}
 	if err != nil {
+		if errors.Is(err, ErrPinDeleted) && l.PinMessageID > 0 && !l.manualPin {
+			// A fresh claim checks the current revision, rights and chat
+			// before crossing the non-idempotent send boundary again.
+			return true, w.observePin(ctx, l, 0)
+		}
 		result = l.failure(err, req.Edit)
 	} else if l.PinMessageID > 0 && id != 0 && id != l.PinMessageID {
 		result = outcome{status: "FAILED", reason: "unexpected pin message ID"}
@@ -106,6 +127,23 @@ func (w Worker) RunOnce(ctx context.Context) (bool, error) {
 		result.messageID = l.PinMessageID
 	} else if id <= 0 && (!req.Edit || l.Kind == "REFRESH_PIN") {
 		result = outcome{status: "UNKNOWN", reason: "missing message ID"}
+	}
+	if result.status == "SENT" && req.Pin != nil {
+		if !req.Edit {
+			if err := w.observePin(ctx, l, id); err != nil {
+				return true, err
+			}
+		}
+		// The first HTTP call may have raced a migration or a newer
+		// schedule. Revalidate before issuing a second external request.
+		if err := w.start(ctx, l, true); errors.Is(err, errSkipped) {
+			return true, nil
+		} else if err != nil {
+			return true, err
+		}
+		if err := req.Pin(ctx, result.messageID); err != nil {
+			result = l.failure(err, true)
+		}
 	}
 	return true, w.finish(ctx, l, result)
 }
@@ -116,11 +154,15 @@ type outcome struct {
 	delay       time.Duration
 	messageID   int64
 	rateLimited bool
+	pinHash     []byte
 }
 
 // A definitive rejection of an operator-supplied target requires a new
 // decision. Do not retry the same number or create a replacement unaided.
 func (l lease) failure(err error, safeToRepeat bool) outcome {
+	if errors.Is(err, ErrPinDeleted) {
+		err = ErrPermanent
+	}
 	if l.manualPin && l.PinMessageID > 0 && errors.Is(err, ErrPermanent) {
 		return outcome{status: "UNKNOWN", reason: "check rejected pin number"}
 	}

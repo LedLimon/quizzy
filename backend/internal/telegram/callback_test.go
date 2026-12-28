@@ -253,9 +253,28 @@ func TestCallback(t *testing.T) {
 		}
 		check(`SELECT status='DONE' FROM telegram_inbox WHERE update_id=37`)
 	})
+	t.Run("deletion and replacement invalidate a delayed press", func(t *testing.T) {
+		onCheck = func() {
+			exec(`WITH replacement AS (
+				INSERT INTO delivery_job(team_id,kind,dedupe_key,attempts)
+				VALUES ($1,'REFRESH_PIN','replacement',1) RETURNING id
+			)
+			INSERT INTO delivery_attempt(job_id,attempt,chat_id,pin_observed_at)
+			SELECT id,1,-1000000000001,clock_timestamp() FROM replacement`, testutil.North)
+		}
+		press(button(38, 5000000003, "l:"+id), "закреп")
+		onCheck = nil
+		exec(`UPDATE delivery_attempt SET pin_message_id=43, pin_observed_at=clock_timestamp()
+			WHERE job_id=(SELECT id FROM delivery_job WHERE dedupe_key='replacement')`)
+		press(button(39, 5000000003, "l:"+id), "закреп")
+		check(`SELECT count(*)=1 FROM registration WHERE status='MAIN' AND queue_seq=2`)
+		exec(`UPDATE delivery_job SET status='SENT', message_id=43, updated_at=clock_timestamp()
+			WHERE dedupe_key='replacement'`)
+		press(strings.Replace(button(41, 5000000003, "j:"+id), `"message_id":42`, `"message_id":43`, 1), "уже в составе")
+	})
 	t.Run("operator invalidated old pin", func(t *testing.T) {
 		exec(`UPDATE delivery_attempt SET checked_at=clock_timestamp(), checked_chat_id=chat_id`)
-		press(button(40, 5000000003, "l:"+id), "закреп")
+		press(strings.Replace(button(40, 5000000003, "l:"+id), `"message_id":42`, `"message_id":43`, 1), "закреп")
 		check(`SELECT count(*)=1 FROM registration WHERE status='MAIN' AND queue_seq=2`)
 	})
 	check(`SELECT count(*)=0 FROM telegram_inbox WHERE status<>'DONE' OR payload IS NOT NULL`)
