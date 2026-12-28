@@ -52,7 +52,9 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
   const [week, setWeek] = useState(0);
   const [selected, setSelected] = useState<string[]>([]);
   const [reason, setReason] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [resolving, setResolving] = useState(false);
+  const busy = running || resolving;
   const [failure, setFailure] = useState('');
   const [fieldErrors, setFieldErrors] = useState<Errors>({});
   const [notice, setNotice] = useState('');
@@ -228,7 +230,7 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
     const request = new AbortController();
     controller.current = request;
     const { signal } = request;
-    setBusy(true);
+    setRunning(true);
     clearError();
     setNotice('');
     try {
@@ -300,7 +302,7 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
     } finally {
       if (controller.current === request) {
         controller.current = null;
-        setBusy(false);
+        setRunning(false);
       }
     }
   }
@@ -515,7 +517,7 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
           <h1>Управление</h1>
           {settings && <>
             <small>{shortDate(weeks[0][0])} — {shortDate(weeks.at(-1)!.at(-1)!)} · {timeZone}</small>
-            <Tasks api={api} team={team} games={games} accessError={accessError}
+            <Tasks api={api} team={team} games={games} accessError={accessError} onPendingChange={setResolving}
               open={id => run(signal => manage(id, signal))} refreshGames={refresh => run(signal => afterChange(signal, refresh))} />
             <button className="action" onClick={() => show({ kind: 'catalog' })}>Найти игры</button>
             <button className="cap-primary" onClick={() => edit()}>＋ Создать вручную</button>

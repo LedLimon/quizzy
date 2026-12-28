@@ -298,6 +298,36 @@ test('после ошибки 422 капитан видит свежие усл�
   expect(writes.map(w => w.body)).toEqual([{ expectedVersion: sourceTask.version, decision: 'REJECT_SOURCE' }]);
 });
 
+test('ручное обновление недоступно до сохранения решения и загрузки нового расписания', async ({ page }) => {
+  const { games, sourceTask } = await setup(page);
+  await expect(dialog(page)).toContainText('Тестовая улица, 2');
+  let finish!: () => void;
+  const decision = new Promise<void>(resolve => { finish = resolve; });
+  await page.route('**/tasks/' + sourceTask.taskId + '/resolve', async route => {
+    await decision;
+    return route.fallback();
+  });
+  let release!: () => void;
+  const reading = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**' + root + '/settings', async route => {
+    await reading;
+    return route.fallback();
+  });
+  const refresh = button(page, 'Обновить расписание');
+  await button(page, 'Принять изменение').tap();
+  await expect(refresh).toBeDisabled();
+  await expect(button(page, 'Найти игры')).toBeDisabled();
+  await expect(button(page, '‹ Все игры')).toBeDisabled();
+  finish();
+  await expect(dialog(page)).toContainText('Изменение принято');
+  await expect(refresh).toBeDisabled();
+  release();
+  await expect(refresh).toBeEnabled();
+  const game = dialog(page).getByRole('article').filter({ hasText: games[0].conditions.title });
+  await expect(game).toContainText('Тестовая улица, 2');
+  await expect(dialog(page)).toContainText('Сохранено, обновляем закреп');
+});
+
 for (const decision of ['ACCEPT_SOURCE', 'REJECT_SOURCE'] as const) {
   test('сравнение условий и сохранение ручного лимита при ' + decision, async ({ page }) => {
     const { writes, games, sourceTask } = await setup(page);

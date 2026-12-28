@@ -10,10 +10,11 @@ type Props = {
   games: Schema['Game'][];
   open: (gameId: string) => void;
   refreshGames: (refresh: 'games' | 'schedule') => void;
+  onPendingChange?: (pending: boolean) => void;
   accessError: (error: unknown) => boolean;
 };
 
-export function Tasks({ api, team, games, open, refreshGames, accessError }: Props) {
+export function Tasks({ api, team, games, open, refreshGames, onPendingChange, accessError }: Props) {
   const [tasks, setTasks] = useState<Schema['Task'][]>();
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -51,6 +52,7 @@ export function Tasks({ api, team, games, open, refreshGames, accessError }: Pro
       const { signal } = controller;
       request.current = controller;
       setPending(true);
+      onPendingChange?.(true);
       setNotice('');
       setProblem('');
       setRetry(undefined);
@@ -76,7 +78,10 @@ export function Tasks({ api, team, games, open, refreshGames, accessError }: Pro
         }
       } finally {
         request.current = null;
-        if (!signal.aborted) setPending(false);
+        if (!signal.aborted) {
+          setPending(false);
+          onPendingChange?.(false);
+        }
       }
     }
     void submit();
