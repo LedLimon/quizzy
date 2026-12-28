@@ -48,7 +48,7 @@ func (s PinSync) Prepare(ctx context.Context, job delivery.Job) (delivery.Reques
 				"chat_id": {decimal(job.ChatID)}, "message_id": {decimal(id)}, "disable_notification": {"true"},
 			}, &ok, 8*time.Second)
 			if err != nil {
-				return pinError(err)
+				return deliveryError(err)
 			}
 			if !ok {
 				return unavailable
@@ -75,7 +75,7 @@ func (s PinSync) Prepare(ctx context.Context, job delivery.Job) (delivery.Reques
 					return 0, delivery.ErrPinDeleted
 				}
 			}
-			return 0, pinError(err)
+			return 0, deliveryError(err)
 		}
 		if sent.ID <= 0 || sent.Chat.ID != job.ChatID || sent.From.ID != s.Client.BotID || !sent.From.IsBot ||
 			(req.Edit && sent.ID != job.PinMessageID) {
@@ -100,7 +100,7 @@ func pinForm(chatID int64, payload PinPayload) (string, url.Values, error) {
 	return "sendMessage", form, err
 }
 
-func pinError(err error) error {
+func deliveryError(err error) error {
 	var rejected *rejection
 	if !errors.As(err, &rejected) {
 		return err

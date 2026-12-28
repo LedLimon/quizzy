@@ -14,6 +14,7 @@ import (
 type promotion struct {
 	ID        string  `json:"registrationId"`
 	Recipient *string `json:"memberId"` // member or guest's inviter, never the guest name
+	Number    int64   `json:"promotionNumber"`
 }
 
 // The game is already locked. Never skip a locked waiter or use a client's time.
@@ -27,11 +28,12 @@ func (g *game) promote(ctx context.Context, tx pgx.Tx) error {
 			SELECT id FROM registration WHERE team_id=$1 AND game_id=$2 AND status='WAITLIST'
 			ORDER BY queue_seq LIMIT $3
 		), promoted AS (
-			UPDATE registration r SET status='MAIN', promoted_at=clock_timestamp()
+			UPDATE registration r SET status='MAIN', promoted_at=clock_timestamp(),
+				promotion_number=r.promotion_number+1
 			FROM waiting w WHERE r.id=w.id
-			RETURNING r.id, coalesce(r.member_id, r.invited_by) AS recipient, r.queue_seq
+			RETURNING r.id, coalesce(r.member_id, r.invited_by) AS recipient, r.promotion_number, r.queue_seq
 		)
-		SELECT id, recipient FROM promoted ORDER BY queue_seq`, g.TeamID, g.GameID, free)
+		SELECT id, recipient, promotion_number FROM promoted ORDER BY queue_seq`, g.TeamID, g.GameID, free)
 	if err != nil {
 		return err
 	}
@@ -108,7 +110,7 @@ func (g *game) enqueue(ctx context.Context, tx pgx.Tx, kind, key string, payload
 
 func (g *game) enqueuePromotions(ctx context.Context, tx pgx.Tx) error {
 	for _, p := range g.promoted {
-		if err := g.enqueue(ctx, tx, "PROMOTED", "promoted:"+p.ID, p); err != nil {
+		if err := g.enqueue(ctx, tx, "PROMOTED", delivery.PromotionKey(p.ID, p.Number), p); err != nil {
 			return err
 		}
 	}

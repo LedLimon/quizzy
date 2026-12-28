@@ -39,6 +39,7 @@ const (
 	unchangedMessage
 	missingEditTarget
 	missingRights
+	missingChat
 )
 
 // Only retain known Bot API diagnostics. In particular a generic 400 or a
@@ -49,6 +50,8 @@ func rejectionReason(description string) rejectionKind {
 		return unchangedMessage
 	}
 	switch reason {
+	case "chat not found":
+		return missingChat
 	case "message to edit not found":
 		return missingEditTarget
 	case "not enough rights to pin a message", "not enough rights to pin a message in the chat",

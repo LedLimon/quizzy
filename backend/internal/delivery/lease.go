@@ -20,6 +20,7 @@ type lease struct {
 	hashJob   *string
 	repairID  *string
 	claimedAt time.Time
+	notice    *notification
 }
 
 // Keep a 429 effective even after its job is superseded. Only pre-upgrade
@@ -51,7 +52,7 @@ func (w Worker) claim(ctx context.Context) (lease, error) {
 		WITH candidate AS (
 			SELECT j.id, t.chat_id FROM delivery_job j JOIN team t ON t.id = j.team_id
 			WHERE j.status = 'PENDING' AND j.run_at <= now()
-			  AND ($1 = '' OR j.kind = $1)
+			  AND ($1::text[] IS NULL OR j.kind = ANY($1))
 			  AND t.status = 'ACTIVE' AND t.bot_can_deliver
 			  AND NOT ` + chatPaused + `
 			  AND (j.kind <> 'REFRESH_PIN' OR NOT EXISTS (
@@ -74,9 +75,13 @@ func (w Worker) claim(ctx context.Context) (lease, error) {
 			SELECT id, attempts, chat_id FROM claimed
 		)
 		SELECT * FROM claimed`
+	kinds := w.kinds
+	if w.Kind != "" {
+		kinds = []string{w.Kind}
+	}
 	for {
 		var l lease
-		err := w.Pool.QueryRow(ctx, query, w.Kind).Scan(&l.id, &l.attempt, &l.TeamID, &l.GameID,
+		err := w.Pool.QueryRow(ctx, query, kinds).Scan(&l.id, &l.attempt, &l.TeamID, &l.GameID,
 			&l.Kind, &l.DedupeKey, &l.Payload, &l.RunAt, &l.ChatID, &l.claimedAt)
 		// Two snapshots may choose different rows for one team. The partial
 		// unique index arbitrates; the next snapshot skips that busy team.
@@ -138,6 +143,13 @@ func (w Worker) start(ctx context.Context, l lease, edit bool) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", l.ChatID); err != nil {
 			return err
 		}
+		if l.notice != nil {
+			// Same order as a roster write. Read the resulting lineup in
+			// a fresh snapshot after any concurrent change has committed.
+			if _, err := tx.Exec(ctx, "SELECT id FROM game WHERE team_id=$1 AND id=$2 FOR SHARE", l.TeamID, l.GameID); err != nil {
+				return err
+			}
+		}
 		err := tx.QueryRow(ctx, `
 		WITH target AS (
 			SELECT id, status, bot_can_deliver, chat_id, schedule_revision
@@ -162,6 +174,9 @@ func (w Worker) start(ctx context.Context, l lease, edit bool) error {
 		FROM decision d WHERE j.id = $1 AND j.attempts = $2 AND j.status = 'LEASED'
 		  AND j.lease_until > clock_timestamp()
 		RETURNING j.status`, l.id, l.attempt, l.TeamID, l.ChatID, edit).Scan(&status)
+		if err == nil && status == "SENDING" && l.notice != nil {
+			status, err = l.notice.bind(ctx, tx, l)
+		}
 		// If an edit reaches Telegram but its reply is lost, the previous
 		// hash is no longer proof of what is visible (including A -> B -> A).
 		if err == nil && status == "LEASED" && l.hashJob != nil {
@@ -212,6 +227,9 @@ func (w Worker) finish(ctx context.Context, l lease, result outcome) error {
 			WHERE id = $1 AND attempts = $2 AND status IN ('LEASED', 'SENDING')
 			  AND lease_until > clock_timestamp()
 			RETURNING team_id, kind
+		), refused_dm AS (
+			UPDATE app_user SET can_dm=false, updated_at=clock_timestamp()
+			WHERE telegram_user_id=$13 AND $13>0 AND EXISTS (SELECT FROM finished)
 		), denied AS (
 			UPDATE team t SET bot_can_deliver=false, bot_checked_at=$10, updated_at=now()
 			FROM finished f WHERE f.team_id=t.id AND f.kind='REFRESH_PIN' AND $9
@@ -227,7 +245,7 @@ func (w Worker) finish(ctx context.Context, l lease, result outcome) error {
 		)
 		SELECT EXISTS(SELECT FROM finished)`,
 		l.id, l.attempt, result.status, result.reason, result.delay.Seconds(), result.messageID, result.rateLimited,
-		result.pinHash, result.reason == ErrAccessDenied.Error(), l.claimedAt, l.ChatID, l.repairID).Scan(&finished)
+		result.pinHash, result.reason == ErrAccessDenied.Error(), l.claimedAt, l.ChatID, l.repairID, result.deniedDM).Scan(&finished)
 	if err == nil && !finished {
 		return errLeaseLost
 	}
