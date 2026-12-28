@@ -35,6 +35,7 @@ for (const path of Object.values(api.paths)) {
     const { operationId, parameters = [], requestBody, responses } = operation;
     assert(operationId && !operations.has(operationId), operationId);
     operations.add(operationId);
+    assert(responses[500], operationId);
     if (verb !== "get") {
       assert(parameters.some(p => p.in === "header" && p.name === "Idempotency-Key" && p.required), operationId);
       assert(responses[409], operationId);

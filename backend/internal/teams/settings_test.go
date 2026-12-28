@@ -522,7 +522,7 @@ func TestTeamSettingsPublishedRoster(t *testing.T) {
 	c.call(t, "PATCH", path, confirm+`{"waitlistEnabled":false}}`, 409, "WAITLIST_NOT_EMPTY")
 	const increase = confirm + `{"capacity":3,"showPrice":false}}`
 	f.exec(t, "ALTER TABLE delivery_job ADD CONSTRAINT stop_pin CHECK (kind <> 'REFRESH_PIN')")
-	c.call(t, "PATCH", path, increase, 503, "MEMBERSHIP_UNAVAILABLE")
+	c.call(t, "PATCH", path, increase, 500, "INTERNAL_ERROR")
 	f.exec(t, "ALTER TABLE delivery_job DROP CONSTRAINT stop_pin")
 	if f.scalar(t, "SELECT count(*)::text FROM delivery_job") != "0" ||
 		f.scalar(t, "SELECT count(*)::text FROM registration WHERE game_id=$1 AND status='WAITLIST'", id) != "2" {
@@ -553,7 +553,7 @@ func TestTeamSettingsTransactions(t *testing.T) {
 	// An audit failure must also roll back changes to team and the first
 	// team_settings insert. The same key remains available for a retry.
 	f.exec(t, "ALTER TABLE audit_log ADD CONSTRAINT fail_settings CHECK (action <> 'TEAM_SETTINGS_CHANGED')")
-	checkResponse(t, f.dima.request("PATCH", path, key, update), 503, "MEMBERSHIP_UNAVAILABLE")
+	checkResponse(t, f.dima.request("PATCH", path, key, update), 500, "INTERNAL_ERROR")
 	if s := decode[teams.Settings](t, f.admin.call(t, "GET", path, "", 200, "")); s.City != "Санкт-Петербург" || s.Version != 1 {
 		t.Fatal("partially committed without audit")
 	}

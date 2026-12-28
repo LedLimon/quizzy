@@ -61,7 +61,7 @@ export function GameCard({ game, featured, overlap, onOpen, onShowOverlap, detai
   return (
     <article className={featured ? 'ticket ticket-featured' : 'ticket'}>
       <div className="ticket-main">
-        <time dateTime={conditions.startsAt}>{date} · {time}</time>
+        <time dateTime={conditions.startsAt}>{date} · {time} · {timeZone}</time>
         <div className="ticket-heading">
           <div>
             <h3>{onOpen ? <button className="game-title" type="button" onClick={onOpen}>{conditions.title}</button> : conditions.title}</h3>

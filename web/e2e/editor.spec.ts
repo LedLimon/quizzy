@@ -158,16 +158,18 @@ test('текущая неделя сохранена, двойное нажат�
   await expect(dialog(page)).toContainText('60 секунд №5');
 });
 
-test('пересечения, переполнение и защита уже опубликованной игры', async ({ page }) => {
+test('длинный rich, переполнение на сервере и защита действующей публикации', async ({ page }) => {
   await page.emulateMedia({ colorScheme: 'dark' });
   const { existing, draft, preview, writes } = await setup(page);
   draft.conditions.startsAt = existing.conditions.startsAt;
-  preview.pinText = 'Д'.repeat(4097);
+  preview.pinText = 'Д'.repeat(4300);
+  preview.pinSize = { format: 'rich', used: 4300, limit: 32768 };
   await open(page);
   await expect(dialog(page).getByText('Пересечение по времени')).toHaveCount(2);
   await dialog(page).getByRole('checkbox').check();
   await button(page, /Предпросмотр/).tap();
-  await expect(button(page, /Опубликовать/)).toBeDisabled();
+  await expect(button(page, /Опубликовать/)).toBeEnabled();
+  await expect(dialog(page)).toContainText('4300 из 32768');
   await fits(page);
   await button(page, /Расписание/).tap();
   await page.route('**/schedule/preview', r => r.fulfill({ status: 409, json: { ...conflict, code: 'PIN_TOO_LARGE' } }), { times: 1 });
@@ -179,6 +181,63 @@ test('пересечения, переполнение и защита уже о
   await expect(button(page, /Опубликовать/)).toHaveCount(0);
   expect(writes.every(w => w.path === '/schedule/preview')).toBe(true);
 });
+
+for (const explicit of [true, false]) {
+  test('завершённая сегодня игра не блокирует предпросмотр, явное окончание ' + explicit, async ({ page }) => {
+    const { existing, draft, preview } = await setup(page);
+    existing.conditions.startsAt = explicit ? '2026-12-22T05:00:00Z' : '2026-12-22T03:00:00Z';
+    const game = explicit ? { ...existing, conditions: { ...existing.conditions, endsAt: '2026-12-22T06:00:00Z' } } : existing;
+    await page.route('**/manage/games*', r => r.fulfill({ json: { items: [game, draft] } }));
+    await page.route('**/schedule/preview', r => r.fulfill({ json: { ...preview, games: [draft] } }));
+    await open(page);
+    await selectDraft(page);
+    await button(page, /Предпросмотр/).tap();
+    await expect(button(page, /Опубликовать/)).toBeEnabled();
+  });
+}
+
+test('игра у границы окна остаётся на своей календарной дате после смены зоны команды', async ({ page }) => {
+  const { existing } = await setup(page);
+  existing.timeZone = 'Europe/Kaliningrad';
+  existing.conditions.startsAt = '2026-12-21T21:30:00Z';
+  await open(page);
+  const day = dialog(page).locator('section').filter({ has: page.locator('time[datetime="2026-12-21"]') });
+  await expect(day.getByRole('article')).toContainText('23:30 · Europe/Kaliningrad');
+  await day.getByRole('button', { name: 'Отменить игру' }).tap();
+  await expect(dialog(page)).toContainText('23:30 · Europe/Kaliningrad');
+});
+
+test('граница окончания определяется временем сервера, переполнение повторно проверяется при публикации', async ({ page }) => {
+  const { existing, draft, preview } = await setup(page);
+  existing.conditions.startsAt = '2026-12-22T03:00:10Z';
+  await page.route('**/schedule/preview', r => r.fulfill({ json: {
+    ...preview, games: [draft], asOf: '2026-12-22T06:00:10Z',
+  } }));
+  await page.route('**/schedule/publish', r => r.fulfill({ status: 409, json: { ...conflict, code: 'PIN_TOO_LARGE' } }));
+  await open(page);
+  await selectDraft(page);
+  await button(page, /Предпросмотр/).tap();
+  await button(page, /Опубликовать/).tap();
+  await expect(dialog(page).getByRole('alert')).toContainText('Выберите меньше игр');
+  await expect(dialog(page).getByRole('checkbox')).toBeChecked();
+});
+
+for (const [code, message] of [
+  ['CAPACITY_BELOW_ROSTER', 'меньше текущего состава'],
+  ['WAITLIST_NOT_EMPTY', 'резерв'],
+]) {
+  test('конфликт состава сохраняет правку и показывает причину ' + code, async ({ page }) => {
+    const { existing } = await setup(page);
+    await open(page);
+    await button(page, 'Изменить').first().tap();
+    await field(page, 'Лимит').fill('7');
+    await button(page, 'Проверить изменения').tap();
+    await page.route('**/games/' + existing.gameId, r => r.fulfill({ status: 409, json: { ...conflict, code } }));
+    await button(page, 'Подтвердить изменения').tap();
+    await expect(dialog(page).getByRole('alert')).toContainText(message);
+    await expect(field(page, 'Лимит')).toHaveValue('7');
+  });
+}
 
 test('конфликт двух редакторов требует нового предпросмотра с актуальной версией', async ({ page }) => {
   const { preview, draft, writes } = await setup(page);
@@ -287,6 +346,25 @@ test('ошибка поля от API и повтор с тем же ключом
   await expect(dialog(page)).toContainText('Изменения сохранены');
   expect(firstKey).toBeTruthy();
   expect(writes[0].key).toBe(firstKey);
+});
+
+test('внутренняя ошибка сохраняет введённые условия и ключ повтора', async ({ page }) => {
+  const { existing, writes } = await setup(page);
+  await open(page);
+  await button(page, 'Изменить').tap();
+  await field(page, 'Адрес').fill('Новый адрес, 10');
+  await button(page, 'Проверить изменения').tap();
+  let key = '';
+  await page.route('**/games/' + existing.gameId, r => {
+    key = r.request().headers()['idempotency-key'];
+    return r.fulfill({ status: 500, json: { ...conflict, code: 'INTERNAL_ERROR' } });
+  }, { times: 1 });
+  await button(page, 'Подтвердить изменения').tap();
+  await expect(dialog(page).getByRole('alert')).toContainText(conflict.requestId);
+  await expect(dialog(page)).toContainText('Новый адрес, 10');
+  await button(page, 'Повторить запрос').tap();
+  await expect(dialog(page)).toContainText('Изменения сохранены');
+  expect(writes[0].key).toBe(key);
 });
 
 test('при потере ответа публикация сверяется с сервером', async ({ page }) => {

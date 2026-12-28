@@ -21,13 +21,15 @@ import (
 )
 
 type Preview struct {
-	TeamID         string   `json:"teamId"`
-	TeamName       string   `json:"teamName"`
-	PreviewVersion string   `json:"previewVersion"`
-	Games          []Game   `json:"games"`
-	PinText        string   `json:"pinText"`
-	Compact        bool     `json:"compact"`
-	Warnings       []string `json:"warnings"`
+	TeamID         string            `json:"teamId"`
+	TeamName       string            `json:"teamName"`
+	PreviewVersion string            `json:"previewVersion"`
+	Games          []Game            `json:"games"`
+	PinText        string            `json:"pinText"`
+	PinSize        *telegram.PinSize `json:"pinSize,omitempty"`
+	AsOf           *time.Time        `json:"asOf,omitempty"`
+	Compact        bool              `json:"compact"`
+	Warnings       []string          `json:"warnings"`
 }
 
 type Publication struct {

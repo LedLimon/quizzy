@@ -77,6 +77,8 @@ func renderSchedule(a actor, games []scheduledGame, lineups map[string]Lineup, s
 	if err != nil {
 		return Preview{}, err
 	}
+	asOf := now.UTC()
+	p.AsOf, p.PinSize = &asOf, &payload.Size
 	p.PinText, p.Compact = payload.PreviewText, payload.Compact
 	return p, nil
 }
@@ -100,7 +102,8 @@ func (g scheduledGame) scheduleEntry(a actor, lineup Lineup, now time.Time) (Gam
 		game.Actions.CanJoin = join
 	}
 	pin := telegram.PinGame{
-		ID: g.ID, Title: g.Title, StartsAt: g.StartsAt, EndsAt: g.end(), Capacity: game.Roster.Capacity, ReserveEnabled: g.WaitlistEnabled,
+		TimeZone: g.TimeZone,
+		ID:       g.ID, Title: g.Title, StartsAt: g.StartsAt, EndsAt: g.end(), Capacity: game.Roster.Capacity, ReserveEnabled: g.WaitlistEnabled,
 		CanJoin: join, CanLeave: future, Status: pinStatus(game, future), Details: g.pinDetails(),
 	}
 	names := func(players []Participant, status string) []string {
