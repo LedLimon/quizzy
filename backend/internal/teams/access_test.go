@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/LedLimon/quizzy/backend/internal/storage"
 	"github.com/LedLimon/quizzy/backend/internal/testutil"
@@ -82,7 +83,9 @@ func TestTeamAccess(t *testing.T) {
 		changed := a
 		changed.Members = checkFunc(func(ctx context.Context, chat, user int64) (bool, error) {
 			if chat == -1000000000002 {
-				_, err := pool.Exec(ctx, "UPDATE team_member SET active=false, version=version+1 WHERE team_id=$1 AND user_id=$2", north, dima)
+				err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+					return Depart(ctx, tx, -1000000000001, user, now.Unix())
+				})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -90,7 +93,7 @@ func TestTeamAccess(t *testing.T) {
 			return true, nil
 		})
 		defer func() {
-			if _, err := pool.Exec(ctx, "UPDATE team_member SET active=true, version=version+1 WHERE team_id=$1 AND user_id=$2", north, dima); err != nil {
+			if _, err := pool.Exec(ctx, "UPDATE team_member SET active=true, role='CAPTAIN', version=version+1 WHERE team_id=$1 AND user_id=$2", north, dima); err != nil {
 				t.Fatal(err)
 			}
 		}()
@@ -160,5 +163,16 @@ func TestTeamAccess(t *testing.T) {
 		left = false
 		check(north, dima, Participate, ErrNotFound)
 		check(bridges, dima, Participate, nil)
+	})
+	t.Run("chat migration invalidates a check in progress", func(t *testing.T) {
+		lookup := func(ctx context.Context, teamID, gameID string) (string, error) {
+			return "", pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+				return MigrateChat(ctx, tx, -1000000000002, -1000000000003)
+			})
+		}
+		m, err := a.RequireGameAccess(ctx, bridges, uuid.NewString(), eva, ManageGame, lookup)
+		if err != ErrNotFound || m != (Membership{}) {
+			t.Fatal("granted access using a check from the previous chat")
+		}
 	})
 }

@@ -23,7 +23,7 @@ func RegisterGames(mux *http.ServeMux, sessions identity.Sessions, service games
 			WriteError(w, err)
 			return
 		}
-		detail, err := service.CreateDraft(r.Context(), r.PathValue("teamId"), actor.UserID, cmd)
+		detail, err := service.CreateDraft(r.Context(), r.PathValue("teamId"), actor, cmd)
 		if err != nil {
 			writeGameError(w, err)
 			return
@@ -31,7 +31,7 @@ func RegisterGames(mux *http.ServeMux, sessions identity.Sessions, service games
 		writeJSON(w, http.StatusCreated, detail)
 	}))
 	mux.HandleFunc("GET "+item, WithSession(sessions, func(w http.ResponseWriter, r *http.Request, actor identity.Actor) {
-		detail, err := service.GetDraft(r.Context(), r.PathValue("teamId"), r.PathValue("gameId"), actor.UserID)
+		detail, err := service.GetDraft(r.Context(), r.PathValue("teamId"), r.PathValue("gameId"), actor)
 		if err != nil {
 			writeGameError(w, err)
 			return
@@ -49,7 +49,7 @@ func RegisterGames(mux *http.ServeMux, sessions identity.Sessions, service games
 			writeGameError(w, err)
 			return
 		}
-		items, err := service.ListDrafts(r.Context(), r.PathValue("teamId"), actor.UserID, from, to)
+		items, err := service.ListDrafts(r.Context(), r.PathValue("teamId"), actor, from, to)
 		if err != nil {
 			writeGameError(w, err)
 			return
@@ -62,7 +62,7 @@ func RegisterGames(mux *http.ServeMux, sessions identity.Sessions, service games
 			WriteError(w, err)
 			return
 		}
-		detail, err := service.EditDraft(r.Context(), r.PathValue("teamId"), r.PathValue("gameId"), actor.UserID, cmd)
+		detail, err := service.EditDraft(r.Context(), r.PathValue("teamId"), r.PathValue("gameId"), actor, cmd)
 		if err != nil {
 			writeGameError(w, err)
 			return

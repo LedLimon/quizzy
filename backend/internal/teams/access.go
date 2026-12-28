@@ -53,6 +53,11 @@ type Membership struct {
 	chatID         int64
 }
 
+// VerifiedForChat prevents reusing a membership check across a group migration.
+func (m Membership) VerifiedForChat(chatID int64) bool {
+	return m.chatID == chatID
+}
+
 func (m *Membership) setPermissions() {
 	m.CanManageTeam = m.allows(ManageTeam, false)
 	m.CanChangeRoles = m.allows(ChangeRoles, false)
@@ -231,7 +236,7 @@ func (a Access) current(ctx context.Context, actorID string, verified []Membersh
 			return nil, ErrUnavailable
 		}
 		prior := checked[m.MemberID]
-		if m.TeamID == prior.TeamID && m.chatID == prior.chatID {
+		if m.TeamID == prior.TeamID && prior.VerifiedForChat(m.chatID) {
 			m.setPermissions()
 			list = append(list, m)
 		}

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/LedLimon/quizzy/backend/internal/identity"
 	"github.com/LedLimon/quizzy/backend/internal/teams"
 )
 
@@ -28,23 +29,30 @@ type actor struct {
 
 // Verify Telegram membership before holding any transaction locks. Then lock
 // the current application role and game assignment for the database operation.
-func (s Service) withActor(ctx context.Context, teamID, userID string, action teams.Action,
+func (s Service) withActor(ctx context.Context, teamID string, caller identity.Actor, action teams.Action,
 	run func(pgx.Tx, actor) error) error {
-	membership, err := s.Access.RequireAccess(ctx, teamID, userID, action)
+	membership, err := s.Access.RequireAccess(ctx, teamID, caller.UserID, action)
 	if err != nil {
 		return err
 	}
 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		a := actor{teamID: membership.TeamID, memberID: membership.MemberID, userID: userID}
+		a := actor{teamID: membership.TeamID, memberID: membership.MemberID, userID: caller.UserID}
+		var chatID int64
 		err := tx.QueryRow(ctx, `
-			SELECT t.name, t.time_zone, m.role IN ('CAPTAIN', 'ADMIN')
+			SELECT t.name, t.time_zone, t.chat_id, m.role IN ('CAPTAIN', 'ADMIN')
 			FROM team t JOIN team_member m ON m.team_id = t.id
 			WHERE t.id = $1 AND t.status = 'ACTIVE' AND m.id = $2 AND m.user_id = $3 AND m.active
-			FOR SHARE OF t, m`, a.teamID, a.memberID, a.userID).Scan(&a.teamName, &a.timeZone, &a.canManageTeam)
+			FOR SHARE OF t, m`, a.teamID, a.memberID, a.userID).Scan(&a.teamName, &a.timeZone, &chatID, &a.canManageTeam)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return teams.ErrNotFound
 		}
 		if err != nil {
+			return err
+		}
+		if !membership.VerifiedForChat(chatID) {
+			return teams.ErrNotFound
+		}
+		if err := caller.RequireActive(ctx, tx, s.Access.Now); err != nil {
 			return err
 		}
 		if action == teams.ManageTeam && !a.canManageTeam {
@@ -58,9 +66,9 @@ func (a actor) manages(d draft) bool {
 	return a.canManageTeam || d.CaptainID != nil && *d.CaptainID == a.memberID
 }
 
-func (s Service) CreateDraft(ctx context.Context, teamID, userID string, cmd Command) (Detail, error) {
+func (s Service) CreateDraft(ctx context.Context, teamID string, caller identity.Actor, cmd Command) (Detail, error) {
 	var result Detail
-	err := s.withActor(ctx, teamID, userID, teams.ManageTeam, func(tx pgx.Tx, a actor) error {
+	err := s.withActor(ctx, teamID, caller, teams.ManageTeam, func(tx pgx.Tx, a actor) error {
 		var err error
 		result, err = runCommand(ctx, tx, a, "createDraft", cmd, func(body []byte) (Detail, error) {
 			return createDraft(ctx, tx, a, body)
@@ -149,9 +157,9 @@ func createDraft(ctx context.Context, tx pgx.Tx, a actor, body []byte) (Detail, 
 	return d.detail(a), nil
 }
 
-func (s Service) GetDraft(ctx context.Context, teamID, gameID, userID string) (Detail, error) {
+func (s Service) GetDraft(ctx context.Context, teamID, gameID string, caller identity.Actor) (Detail, error) {
 	var result Detail
-	err := s.withActor(ctx, teamID, userID, teams.Participate, func(tx pgx.Tx, a actor) error {
+	err := s.withActor(ctx, teamID, caller, teams.Participate, func(tx pgx.Tx, a actor) error {
 		d, err := readDraft(ctx, tx, a.teamID, gameID, false)
 		if err != nil {
 			return err
@@ -168,9 +176,9 @@ func (s Service) GetDraft(ctx context.Context, teamID, gameID, userID string) (D
 	return result, err
 }
 
-func (s Service) ListDrafts(ctx context.Context, teamID, userID string, from, to *time.Time) ([]Game, error) {
+func (s Service) ListDrafts(ctx context.Context, teamID string, caller identity.Actor, from, to *time.Time) ([]Game, error) {
 	var result []Game
-	err := s.withActor(ctx, teamID, userID, teams.ManageTeam, func(tx pgx.Tx, a actor) error {
+	err := s.withActor(ctx, teamID, caller, teams.ManageTeam, func(tx pgx.Tx, a actor) error {
 		if from != nil && to != nil && !to.After(*from) {
 			return invalidField("to", "Верхняя граница должна быть позже нижней")
 		}
@@ -181,9 +189,9 @@ func (s Service) ListDrafts(ctx context.Context, teamID, userID string, from, to
 	return result, err
 }
 
-func (s Service) EditDraft(ctx context.Context, teamID, gameID, userID string, cmd Command) (Detail, error) {
+func (s Service) EditDraft(ctx context.Context, teamID, gameID string, caller identity.Actor, cmd Command) (Detail, error) {
 	var result Detail
-	err := s.withActor(ctx, teamID, userID, teams.Participate, func(tx pgx.Tx, a actor) error {
+	err := s.withActor(ctx, teamID, caller, teams.Participate, func(tx pgx.Tx, a actor) error {
 		d, err := readDraft(ctx, tx, a.teamID, gameID, true)
 		if err != nil {
 			return err

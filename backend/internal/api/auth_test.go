@@ -10,10 +10,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"reflect"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -22,7 +20,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
-	initdata "github.com/telegram-mini-apps/init-data-golang"
 
 	"github.com/LedLimon/quizzy/backend/internal/api"
 	"github.com/LedLimon/quizzy/backend/internal/identity"
@@ -33,7 +30,7 @@ import (
 )
 
 const (
-	testToken  = "synthetic-bot-secret"
+	testToken  = testutil.BotToken
 	dima       = `{"id":5000000003,"first_name":"Дима"}`
 	newcomer   = `{"id":5000000099,"first_name":"Новичок","username":"newbie"}`
 	loginPath  = "/api/v1/auth/telegram"
@@ -57,18 +54,7 @@ func (m *membership) IsMember(_ context.Context, chatID, userID int64) (bool, er
 }
 
 func signed(user, team string, date time.Time) string {
-	fields := map[string]string{"query_id": "synthetic-query", "chat_instance": "-1000000000002"}
-	if team != "" {
-		fields["start_param"] = team
-	}
-	if user != "" {
-		fields["user"] = user
-	}
-	values := url.Values{"auth_date": {strconv.FormatInt(date.Unix(), 10)}, "hash": {initdata.Sign(fields, testToken, date)}}
-	for k, v := range fields {
-		values.Set(k, v)
-	}
-	return values.Encode()
+	return testutil.SignedLaunch(user, team, date)
 }
 
 type client struct {
@@ -162,20 +148,26 @@ func TestAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = provider.UpTo(ctx, 6); err != nil {
+	if _, err = provider.UpTo(ctx, 9); err != nil {
 		t.Fatal(err)
 	}
 	testutil.TwoTeams(t, pool)
-	// A live v6 cookie must not survive the change to bot-scoped lookups.
-	const legacyCookie = "synthetic-v6-cookie"
+	// A live cookie from before migration 10 must not survive the change to bot-scoped lookups.
+	const legacyCookie = "synthetic-v9-cookie"
 	legacyHash := sha256.Sum256([]byte(legacyCookie))
 	if _, err = pool.Exec(ctx, `
 		INSERT INTO app_session(token_hash, user_id, login_key, expires_at)
 		VALUES ($1, $2, gen_random_uuid(), '2026-01-05 13:00:00+00')`, legacyHash[:], testutil.Dima); err != nil {
 		t.Fatal(err)
 	}
-	if err = storage.Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
+	for range 2 {
+		if err = storage.Migrate(ctx, pool); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var legacy bool
+	if err := pool.QueryRow(ctx, "SELECT launch_hash IS NULL FROM app_session WHERE token_hash = $1", legacyHash[:]).Scan(&legacy); err != nil || !legacy {
+		t.Fatalf("migration changed the legacy session: %v", err)
 	}
 
 	var logs bytes.Buffer

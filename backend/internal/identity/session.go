@@ -178,22 +178,30 @@ func (s Sessions) Authenticate(ctx context.Context, token string) (Actor, error)
 	return actor, nil
 }
 
+type sessionReader interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+// RequireActive rechecks the exact session after slow membership checks.
+// In a transaction the shared lock orders the operation against logout.
+func (a Actor) RequireActive(ctx context.Context, db sessionReader, now func() time.Time) error {
+	var expires time.Time
+	err := db.QueryRow(ctx, `
+		SELECT expires_at FROM app_session WHERE token_hash = $1 AND user_id = $2
+			AND logout_key IS NULL FOR SHARE`, a.sessionHash, a.UserID).Scan(&expires)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !expires.After(now()) {
+		return ErrExpired
+	}
+	return err
+}
+
 func (s Sessions) Me(ctx context.Context, actor Actor) (Profile, error) {
 	memberships, err := s.Teams.ForUser(ctx, actor.UserID)
 	if err != nil {
 		return Profile{}, err
 	}
-	// Checking multiple chats may take seconds. Never release the cached
-	// profile if the exact session expired or was revoked in the meantime.
-	var active bool
-	err = s.Pool.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM app_session WHERE token_hash = $1 AND user_id = $2
-			AND logout_key IS NULL AND expires_at > $3)`, actor.sessionHash, actor.UserID, s.Now()).Scan(&active)
-	if err != nil {
+	if err := actor.RequireActive(ctx, s.Pool, s.Now); err != nil {
 		return Profile{}, err
-	}
-	if !active {
-		return Profile{}, ErrExpired
 	}
 	p := Profile{Actor: actor, Teams: memberships}
 	for _, m := range memberships {

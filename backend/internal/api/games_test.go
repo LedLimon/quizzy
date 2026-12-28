@@ -32,7 +32,8 @@ func TestGameDraftHTTP(t *testing.T) {
 	testutil.TwoTeams(t, pool)
 	clock := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 	now := func() time.Time { return clock }
-	access := teams.Access{Pool: pool, Now: now, Members: &membership{}}
+	adapter := &membership{}
+	access := teams.Access{Pool: pool, Now: now, Members: adapter}
 	sessions := identity.Sessions{Pool: pool, Now: now, Teams: access, BotToken: testToken}
 	mux := http.NewServeMux()
 	api.RegisterAuth(mux, sessions)
@@ -50,6 +51,17 @@ func TestGameDraftHTTP(t *testing.T) {
 	withoutCSRF.csrf = ""
 	checkError(t, gameCall(withoutCSRF, http.MethodPost, collection, key, string(body)), 403, "INVALID_CSRF")
 	checkError(t, gameCall(signedIn, http.MethodPost, collection, "", string(body)), 422, "VALIDATION_ERROR")
+	t.Run("logout during membership verification prevents creation", func(t *testing.T) {
+		c := anon.login(t, uuid.NewString(), signed(dima, "", clock.Add(-time.Second)), clock.Add(time.Hour))
+		adapter.onCheck = func(int64) {
+			adapter.onCheck = nil
+			if c.call(logoutPath, uuid.NewString(), "").Code != http.StatusNoContent {
+				t.Fatal("logout failed")
+			}
+		}
+		defer func() { adapter.onCheck = nil }()
+		checkError(t, gameCall(c, http.MethodPost, collection, uuid.NewString(), string(body)), 401, "SESSION_EXPIRED")
+	})
 	noGames := gameCall(signedIn, http.MethodGet, "/api/v1/teams/"+testutil.North+"/manage/games", "", "")
 	if noGames.Code != 200 || strings.TrimSpace(noGames.Body.String()) != `{"items":[]}` {
 		t.Fatalf("bad empty management list: %d %s", noGames.Code, noGames.Body)
@@ -71,6 +83,12 @@ func TestGameDraftHTTP(t *testing.T) {
 		409, "IDEMPOTENCY_CONFLICT")
 
 	item := collection + "/" + detail.Game.ID
+	t.Run("expiry during membership verification prevents reading a draft", func(t *testing.T) {
+		start := clock
+		defer func() { adapter.onCheck = nil; clock = start }()
+		adapter.onCheck = func(int64) { clock = start.Add(time.Hour) }
+		checkError(t, gameCall(signedIn, http.MethodGet, item, "", ""), 401, "SESSION_EXPIRED")
+	})
 	read := gameCall(signedIn, http.MethodGet, item, "", "")
 	if read.Code != http.StatusOK || read.Body.String() != created.Body.String() {
 		t.Fatalf("saved draft differs from creation response: %d %s", read.Code, read.Body)
