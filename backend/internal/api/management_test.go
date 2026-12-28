@@ -251,17 +251,18 @@ func TestManagementDeparture(t *testing.T) {
 			// must all retain their original rows even if an active signup exists.
 			f.exec(t, `WITH copies AS (
 				INSERT INTO game(team_id,captain_id,title,starts_at,time_zone,details,min_to_book,capacity,
-					waitlist_enabled,reminders,status,roster_frozen_at,roster_snapshot,archived_at)
+					waitlist_enabled,reminders,status)
 				SELECT team_id,captain_id,kind,CASE WHEN kind='started' THEN now() ELSE starts_at END,
 					time_zone,details,min_to_book,capacity,waitlist_enabled,reminders,
-					CASE WHEN kind IN ('started','frozen') THEN 'PUBLISHED' ELSE kind END,
-					CASE WHEN kind IN ('CANCELLED','FINISHED','frozen') THEN now() END,
-					CASE WHEN kind IN ('CANCELLED','FINISHED','frozen') THEN '{}'::jsonb END,
-					CASE WHEN kind IN ('CANCELLED','FINISHED') THEN now() END
+					CASE WHEN kind='DRAFT' THEN 'DRAFT' ELSE 'PUBLISHED' END
 				FROM game CROSS JOIN unnest(ARRAY['CANCELLED','FINISHED','DRAFT','started','frozen']) kind WHERE id=$1
 				RETURNING team_id,id,captain_id)
 				INSERT INTO registration(team_id,game_id,member_id,added_by,status,queue_seq)
 				SELECT team_id,id,captain_id,captain_id,'MAIN',1 FROM copies`, game.ID)
+			f.exec(t, `UPDATE game SET roster_frozen_at=now(),roster_snapshot='{}',
+				status=CASE WHEN title='frozen' THEN 'PUBLISHED' ELSE title END,
+				archived_at=CASE WHEN title<>'frozen' THEN now() END
+				WHERE team_id=$1 AND title IN ('CANCELLED','FINISHED','frozen')`, testutil.North)
 			f.offline = true
 			checkError(t, gameCall(f.captain, "GET", path, "", ""), 503, "MEMBERSHIP_UNAVAILABLE")
 			f.offline = false
@@ -354,6 +355,33 @@ func TestManagementConcurrentEditors(t *testing.T) {
 	f.check(t, `SELECT count(*)=1 FROM audit_log WHERE entity_id=$1 AND action='GAME_EDITED'`, got.Game.ID)
 }
 
+func TestManagementDelayedJoin(t *testing.T) {
+	f := managementAPI(t)
+	ctx := t.Context()
+	at := time.Now().UTC().Truncate(time.Second)
+	old := f.publish(t, f.admin, north, f.adminID, 2, false)
+	fresh := f.publish(t, f.admin, north, f.adminID, 2, false)
+	first := request[roster.RosterResult](t, f.julia, "PUT", old+"/registrations/me", "")
+	next := request[roster.RosterResult](t, f.julia, "PUT", fresh+"/registrations/me", "")
+	// A callback may be processed before the join update for the same second.
+	f.exec(t, "UPDATE team_member SET verified_at=$2 WHERE id=$1", f.juliaID, at.Add(100*time.Millisecond))
+	f.exec(t, "UPDATE registration SET joined_at=$2 WHERE id=$1", first.Registration.ID, at.Add(-time.Second))
+	f.exec(t, "UPDATE registration SET joined_at=$2 WHERE id=$1", next.Registration.ID, at.Add(200*time.Millisecond))
+	tx, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if err := teams.MembershipChange(ctx, tx, -1000000000001, 5000000007, at.Unix(), 100, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.check(t, "SELECT status='LEFT' FROM registration WHERE id=$1", first.Registration.ID)
+	f.check(t, "SELECT status='MAIN' FROM registration WHERE id=$1", next.Registration.ID)
+}
+
 func TestManagementBookingAndFreeze(t *testing.T) {
 	f := managementAPI(t)
 	path := f.publish(t, f.captain, north, f.adminID, 2, false)
@@ -368,6 +396,7 @@ func TestManagementBookingAndFreeze(t *testing.T) {
 	}
 	checkError(t, gameCall(f.admin, "POST", reg, uuid.NewString(), guest), 409, "SIGNUP_CLOSED")
 	left := request[roster.RosterResult](t, f.admin, "DELETE", reg+"/"+a.Registration.ID+"?reason=SEAT_CONFLICT", "")
+	f.check(t, `SELECT count(*)=1 FROM delivery_job WHERE kind='SEAT_REMOVED' AND game_id=$1 AND payload->>'registrationId'=$2`, a.GameID, a.Registration.ID)
 	if left.Roster.MainCount != 1 || left.Roster.WaitingCount != 1 {
 		t.Fatal(left)
 	}
@@ -387,9 +416,9 @@ func TestManagementBookingAndFreeze(t *testing.T) {
 	}
 	checkError(t, gameCall(f.admin, "POST", reg, uuid.NewString(), guest), 409, "GAME_FULL")
 	for _, change := range []string{
-		"roster_frozen_at=now(),roster_snapshot='{}'",
-		"roster_frozen_at=NULL,roster_snapshot=NULL,starts_at=now()-interval '1 minute'",
-		"status='CANCELLED',starts_at=now()+interval '1 day',archived_at=now(),roster_frozen_at=now(),roster_snapshot='{}'",
+		"starts_at=now()-interval '1 minute'",
+		"starts_at=now()+interval '1 day',roster_frozen_at=now(),roster_snapshot='{}'",
+		"status='CANCELLED',archived_at=now()",
 	} {
 		f.exec(t, "UPDATE game SET "+change+" WHERE id=$1", d.Game.ID)
 		checkError(t, gameCall(f.admin, "POST", reg, uuid.NewString(), guest), 409, "SIGNUP_CLOSED")

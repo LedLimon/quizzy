@@ -34,7 +34,7 @@ func (g *Game) Promote(ctx context.Context, tx pgx.Tx) error {
 	if err != nil {
 		return err
 	}
-	g.Promoted, err = pgx.CollectRows(rows, pgx.RowToStructByPos[promotion])
+	g.promoted, err = pgx.CollectRows(rows, pgx.RowToStructByPos[promotion])
 	return err
 }
 
@@ -42,7 +42,7 @@ func (g *Game) SaveRoster(ctx context.Context, tx pgx.Tx, userID string, before 
 	if err := g.Counts(ctx, tx); err != nil {
 		return err
 	}
-	if g.Registration != nil || len(g.Promoted) > 0 {
+	if g.Registration != nil || len(g.promoted) > 0 {
 		g.RosterVersion++
 	}
 	_, err := tx.Exec(ctx, `
@@ -67,8 +67,8 @@ func (g *Game) SaveRoster(ctx context.Context, tx pgx.Tx, userID string, before 
 	if g.Reason != "" {
 		changes["reason"] = g.Reason
 	}
-	if len(g.Promoted) > 0 {
-		changes["promoted"] = g.Promoted
+	if len(g.promoted) > 0 {
+		changes["promoted"] = g.promoted
 	}
 	_, err = tx.Exec(ctx, `
 		INSERT INTO audit_log(team_id, actor_id, action, entity_type, entity_id, changes)
@@ -77,6 +77,12 @@ func (g *Game) SaveRoster(ctx context.Context, tx pgx.Tx, userID string, before 
 		return err
 	}
 
+	if g.Reason == "SEAT_CONFLICT" && g.Registration != nil {
+		id := g.Registration.ID
+		if err := g.enqueue(ctx, tx, "SEAT_REMOVED", "seat-removed:"+id, map[string]string{"registrationId": id}); err != nil {
+			return err
+		}
+	}
 	return g.EnqueuePromotions(ctx, tx)
 }
 
@@ -103,7 +109,7 @@ func (g *Game) enqueue(ctx context.Context, tx pgx.Tx, kind, key string, payload
 }
 
 func (g *Game) EnqueuePromotions(ctx context.Context, tx pgx.Tx) error {
-	for _, p := range g.Promoted {
+	for _, p := range g.promoted {
 		if err := g.enqueue(ctx, tx, "PROMOTED", "promoted:"+p.ID, p); err != nil {
 			return err
 		}

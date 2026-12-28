@@ -200,12 +200,12 @@ func TestSameSecondMembershipChanges(t *testing.T) {
 
 func (f fixture) draftFor(t *testing.T, c client, path, member string) string {
 	t.Helper()
-	body := `{"joinCreator":false,"fields":{"title":"Игра","format":"ONLINE","instructions":"В чате","startsAt":"2026-12-24T18:00:00Z","captainId":"` + member + `"}}`
+	body := `{"joinCreator":false,"fields":{"title":"Игра","format":"ONLINE","instructions":"В чате","startsAt":"` + f.sessions.Now().Add(48*time.Hour).Format(time.RFC3339) + `","captainId":"` + member + `"}}`
 	return decode[games.Detail](t, c.call(t, "POST", path+"games", body, 201, "")).Game.ID
 }
 
 func TestGameAssignmentsAfterReturn(t *testing.T) {
-	f := setup(t)
+	f := setupAt(t, time.Now().UTC().Truncate(time.Second))
 	ctx := t.Context()
 	at := f.sessions.Now().Unix()
 	id := f.draftFor(t, f.dima, north, northDima)
@@ -219,7 +219,7 @@ func TestGameAssignmentsAfterReturn(t *testing.T) {
 	f.returnToNorth(t)
 
 	path := north + "games/" + id
-	const patch = `{"expectedVersion":2,"confirmedStartsAt":"2026-12-24T18:00:00Z","fields":`
+	patch := fmt.Sprintf(`{"expectedVersion":3,"confirmedStartsAt":%q,"fields":`, f.sessions.Now().Add(48*time.Hour).Format(time.RFC3339))
 	checkPlayer := func() {
 		t.Helper()
 		card := decode[games.Detail](t, f.dima.call(t, "GET", path, "", 200, ""))
@@ -233,7 +233,7 @@ func TestGameAssignmentsAfterReturn(t *testing.T) {
 	f.dima.call(t, "GET", north+"members?gameId="+id, "", 403, "ROLE_REQUIRED")
 	lookup := func(ctx context.Context, teamID, gameID string) (string, error) {
 		var captain string
-		err := f.pool.QueryRow(ctx, "SELECT captain_id FROM game WHERE team_id=$1 AND id=$2", teamID, gameID).Scan(&captain)
+		err := f.pool.QueryRow(ctx, "SELECT coalesce(captain_id::text,'') FROM game WHERE team_id=$1 AND id=$2", teamID, gameID).Scan(&captain)
 		return captain, err
 	}
 	if _, err := f.sessions.Teams.RequireGameAccess(ctx, testutil.North, id, testutil.Dima, teams.ManageGame, lookup); !errors.Is(err, teams.ErrRoleRequired) {
@@ -242,7 +242,7 @@ func TestGameAssignmentsAfterReturn(t *testing.T) {
 	s := roster.Service{DB: f.pool, Access: f.sessions.Teams}
 	_, err := s.ChangeLimits(ctx, roster.LimitsCommand{
 		Command:         roster.Command{Key: uuid.NewString(), TeamID: testutil.North, GameID: id, Caller: roster.Callback(testutil.Dima)},
-		ExpectedVersion: 2, Capacity: 7, WaitlistEnabled: true,
+		ExpectedVersion: 3, Capacity: 7, WaitlistEnabled: true,
 	})
 	if !errors.Is(err, teams.ErrRoleRequired) {
 		t.Fatalf("old captain could manage roster: %v", err)

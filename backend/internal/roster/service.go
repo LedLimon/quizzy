@@ -251,7 +251,7 @@ func (g *game) describe(ctx context.Context, tx pgx.Tx, manual bool) error {
 		if manual {
 			g.Message = "Запись снята"
 		}
-		if len(g.Promoted) > 0 {
+		if g.PromotionCount() > 0 {
 			g.Message += ". Место перешло первому из резерва"
 		}
 	case r.Status == "WAITLIST":

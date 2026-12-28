@@ -41,8 +41,10 @@ type Game struct {
 	OrganizerLimit    *int
 	NextSeq, Version  int64
 	Action, Reason    string
-	Promoted          []promotion
+	promoted          []promotion
 }
+
+func (g *Game) PromotionCount() int { return len(g.promoted) }
 
 func (g *Game) EffectiveCapacity() int {
 	if g.BookingStatus == "CONFIRMED" && g.Seats != nil {

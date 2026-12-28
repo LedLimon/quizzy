@@ -65,7 +65,7 @@ func deactivateMember(ctx context.Context, tx pgx.Tx, chatID int64, memberID str
 	if err != nil || tag.RowsAffected() == 0 {
 		return err
 	}
-	return queue.Depart(ctx, tx, memberID)
+	return queue.Depart(ctx, tx, memberID, checked.Add(time.Microsecond))
 }
 
 // A return also proves a departure, even if "left" arrives later.
@@ -143,5 +143,7 @@ func membershipChange(ctx context.Context, tx pgx.Tx, chatID, userID, date, upda
 	if err != nil {
 		return err
 	}
-	return queue.Depart(ctx, tx, memberID)
+	// A confirmed join preserves a signup accepted in the same second.
+	// Keep the conservative one-second boundary for grants of authority.
+	return queue.Depart(ctx, tx, memberID, presence)
 }

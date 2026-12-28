@@ -49,7 +49,7 @@ func reconcile(ctx context.Context, tx pgx.Tx, teamID, gameID string, previousMi
 	if err := g.Promote(ctx, tx); err != nil {
 		return err
 	}
-	if len(g.Promoted) > 0 {
+	if g.PromotionCount() > 0 {
 		if _, err := tx.Exec(ctx, `UPDATE game SET roster_version=roster_version+1
 			WHERE team_id=$1 AND id=$2`, teamID, gameID); err != nil {
 			return err
@@ -57,7 +57,7 @@ func reconcile(ctx context.Context, tx pgx.Tx, teamID, gameID string, previousMi
 		if err := g.EnqueuePromotions(ctx, tx); err != nil {
 			return err
 		}
-		g.Roster.MainCount += len(g.Promoted)
+		g.Roster.MainCount += g.PromotionCount()
 	}
 	if bookingChanged {
 		return g.BookingTasks(ctx, tx, true)

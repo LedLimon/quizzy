@@ -107,6 +107,11 @@ type fixture struct {
 
 func setup(t *testing.T) fixture {
 	t.Helper()
+	return setupAt(t, time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC))
+}
+
+func setupAt(t *testing.T, at time.Time) fixture {
+	t.Helper()
 	ctx := t.Context()
 	pool, err := storage.Open(ctx, testutil.Postgres(t))
 	if err != nil {
@@ -117,7 +122,7 @@ func setup(t *testing.T) fixture {
 		t.Fatal(err)
 	}
 	testutil.TwoTeams(t, pool)
-	now := func() time.Time { return time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC) }
+	now := func() time.Time { return at }
 	checker := &membershipCheck{}
 	access := teams.Access{Pool: pool, Members: checker, Now: now}
 	sessions := identity.Sessions{Pool: pool, Teams: access, Now: now, BotToken: testutil.BotToken}

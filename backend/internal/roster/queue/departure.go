@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -17,7 +18,7 @@ const fallbackAdmin = `(SELECT a.id FROM team_member a
 // writer can hold a game while waiting for this member. Never wait for
 // that game (or the team's revision) here: the caller releases the member
 // and retries the whole transition on lock_not_available.
-func Depart(ctx context.Context, tx pgx.Tx, memberID string) error {
+func Depart(ctx context.Context, tx pgx.Tx, memberID string, registrationCutoff time.Time) error {
 	rows, err := tx.Query(ctx, `
 		SELECT g.id FROM team_member m JOIN game g ON g.team_id=m.team_id
 		WHERE m.id=$1 AND g.status='PUBLISHED' AND g.roster_frozen_at IS NULL
@@ -61,8 +62,8 @@ func Depart(ctx context.Context, tx pgx.Tx, memberID string) error {
 			SELECT g.captain_id IS NOT DISTINCT FROM m.id AND current_captain(g,m) IS NOT TRUE, r.id,r.status
 			FROM game g JOIN team_member m ON m.team_id=g.team_id
 			LEFT JOIN registration r ON r.team_id=g.team_id AND r.game_id=g.id AND r.member_id=m.id
-				AND r.status IN ('MAIN','WAITLIST') AND (NOT m.active OR r.joined_at<m.revoked_before)
-			WHERE g.team_id=$1 AND g.id=$2 AND m.id=$3`, teamID, id, memberID).Scan(&lost, &registration, &status)
+				AND r.status IN ('MAIN','WAITLIST') AND (NOT m.active OR r.joined_at<$4)
+			WHERE g.team_id=$1 AND g.id=$2 AND m.id=$3`, teamID, id, memberID, registrationCutoff).Scan(&lost, &registration, &status)
 		if err != nil {
 			return err
 		}
