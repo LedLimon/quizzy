@@ -1,0 +1,29 @@
+import type { operations } from "./api";
+
+type Card = operations["getGame"]["responses"][200]["content"]["application/json"];
+type Save = operations["saveResult"]["requestBody"]["content"]["application/json"];
+type Leave = operations["leaveGame"]["parameters"]["query"];
+
+declare const card: Card;
+const result = card.game.result;
+const save: Save = {
+  expectedVersion: result?.version ?? 0,
+  score: result?.score ?? null,
+  place: result?.place ?? null,
+  totalTeams: result?.totalTeams ?? null,
+  attendedRegistrationIds: result?.attendedRegistrationIds
+    ?? card.snapshot?.lineup.main.map(p => p.registrationId)
+    ?? [],
+};
+
+const zeroScore: Save = { ...save, score: 0, place: null, totalTeams: null };
+// @ts-expect-error Missing a nullable field must not silently erase its value.
+const missingScore: Save = { expectedVersion: 0, place: 1, totalTeams: 2, attendedRegistrationIds: [] };
+// @ts-expect-error Leaving always targets a specific registration.
+const missingId: Leave = {};
+
+const registration = card.game.myRegistration;
+if (registration?.status === "WAITLIST") {
+  const position: number = registration.position;
+  const query: Leave = { registrationId: registration.registrationId };
+}

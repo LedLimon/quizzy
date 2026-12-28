@@ -1,0 +1,134 @@
+package telegram
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/url"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/LedLimon/quizzy/backend/internal/teams"
+)
+
+type operation func(context.Context, pgx.Tx) error
+
+// Network checks happen outside the transaction. Only the current lease
+// holder can apply changes, in the same commit that marks the update done.
+func (s Updates) prepare(ctx context.Context, id int64, kind string, e event) (operation, error) {
+	switch kind {
+	case "setup":
+		plan, err := s.Teams.PrepareSetup(ctx, e.ChatID, e.UserID)
+		var hint string
+		switch {
+		case errors.Is(err, teams.ErrRoleRequired):
+			hint = "Попросите администратора группы выполнить /setup."
+		case errors.Is(err, teams.ErrBotRights):
+			hint = "Назначьте бота администратором, разрешите отправлять и закреплять сообщения и повторите /setup."
+		case errors.Is(err, teams.ErrAdminExists):
+			hint = "Чат уже подключён. Для передачи прав обратитесь к администратору команды."
+		case err != nil:
+			return nil, err
+		default:
+			return func(ctx context.Context, tx pgx.Tx) error {
+				_, err := plan.Apply(ctx, tx)
+				if errors.Is(err, teams.ErrNotFound) {
+					return nil // obsolete chat or disconnected team
+				}
+				return err
+			}, nil
+		}
+		// The bot might no longer be able to send. Never retry a rejected
+		// setup as a new request for privileges after permissions change.
+		_ = s.Client.call(ctx, "sendMessage", url.Values{"chat_id": {decimal(e.ChatID)}, "text": {hint}}, nil, 4*time.Second)
+		return nil, nil
+	case "migrate":
+		return func(ctx context.Context, tx pgx.Tx) error {
+			return teams.MigrateChat(ctx, tx, e.ChatID, e.NewChatID)
+		}, nil
+	case "depart":
+		return func(ctx context.Context, tx pgx.Tx) error {
+			return teams.Depart(ctx, tx, e.ChatID, e.UserID, e.Date)
+		}, nil
+	case "bot":
+		return func(ctx context.Context, tx pgx.Tx) error {
+			return teams.BotRights(ctx, tx, e.ChatID, e.Date, id, e.Allowed)
+		}, nil
+	case "callback":
+		// Registration commands are connected in #19. Do not imply that a
+		// button changed the roster before that handler exists.
+		_ = s.Client.call(ctx, "answerCallbackQuery", url.Values{
+			"callback_query_id": {e.CallbackID}, "text": {"Запись пока недоступна."},
+		}, nil, 4*time.Second)
+		return nil, nil
+	default:
+		return nil, invalidUpdate
+	}
+}
+
+func (s Updates) ProcessOne(ctx context.Context) (bool, error) {
+	var id int64
+	var attempt int
+	var kind string
+	var e event
+	err := s.Pool.QueryRow(ctx, `
+		WITH candidate AS (
+			SELECT update_id FROM telegram_inbox
+			WHERE (status='PENDING' AND run_at<=now()) OR (status='PROCESSING' AND lease_until<=now())
+			ORDER BY (kind='callback') DESC, (kind='migrate') DESC, update_id
+			LIMIT 1 FOR UPDATE SKIP LOCKED
+		)
+		UPDATE telegram_inbox AS i SET status='PROCESSING', attempts=attempts+1,
+			lease_until=now()+interval '1 minute'
+		FROM candidate AS c WHERE i.update_id=c.update_id
+		RETURNING i.update_id,i.attempts,i.kind,i.payload`).Scan(&id, &attempt, &kind, &e)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+
+	work, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	apply, err := s.prepare(work, id, kind, e)
+	if err == nil {
+		err = pgx.BeginFunc(work, s.Pool, func(tx pgx.Tx) error {
+			tag, err := tx.Exec(work, `UPDATE telegram_inbox SET status='DONE', processed_at=now(),
+				payload=NULL, lease_until=NULL WHERE update_id=$1 AND attempts=$2
+				AND status='PROCESSING' AND lease_until>clock_timestamp()`, id, attempt)
+			if err != nil || tag.RowsAffected() != 1 || apply == nil {
+				return err
+			}
+			return apply(work, tx)
+		})
+	}
+	if err != nil {
+		// A canceled worker can also leave the lease for the next process.
+		_, retryErr := s.Pool.Exec(ctx, `UPDATE telegram_inbox SET status='PENDING',
+			lease_until=NULL,run_at=now()+make_interval(secs=>$3)
+			WHERE update_id=$1 AND attempts=$2 AND status='PROCESSING'`, id, attempt, 1<<min(attempt-1, 8))
+		return true, errors.Join(err, retryErr)
+	}
+	return true, nil
+}
+
+func (s Updates) Run(ctx context.Context) {
+	for ctx.Err() == nil {
+		worked, err := s.ProcessOne(ctx)
+		if worked && err == nil {
+			continue
+		}
+		wait := 200 * time.Millisecond
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("telegram inbox processing failed")
+			wait = time.Second
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
+}

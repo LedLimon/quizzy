@@ -1,0 +1,98 @@
+{
+  "items": [
+    {
+      "catalogEventId": "00000000-0000-4000-8000-000000000050",
+      "version": 3,
+      "conditions": {
+        "title": "60 секунд",
+        "organizer": "Клуб",
+        "series": "Классика",
+        "league": "Лига 1",
+        "number": "5",
+        "season": "Зима 2027",
+        "startsAt": "2026-12-22T17:00:00Z",
+        "endsAt": null,
+        "format": "OFFLINE",
+        "venue": "Кафе",
+        "address": "Санкт-Петербург, улица Примерная, 1",
+        "instructions": null,
+        "price": {
+          "unit": "PER_TEAM",
+          "amountKopecks": 210000,
+          "extra": {
+            "kind": "MIN_ORDER",
+            "unit": "PER_PERSON",
+            "amountKopecks": 50000,
+            "description": "Минимальный заказ"
+          },
+          "sourceText": "2 100 ₽ с команды, минимальный заказ 500 ₽ с человека"
+        },
+        "organizerLimit": 8,
+        "organizerUrl": "https://example.org/quiz/5"
+      },
+      "timeZone": "Europe/Moscow",
+      "sourceUrls": [
+        "https://example.org/quiz/5"
+      ],
+      "favorite": true,
+      "selectedGameId": "00000000-0000-4000-8000-000000000011",
+      "status": "ACTIVE",
+      "warnings": []
+    },
+    {
+      "catalogEventId": "00000000-0000-4000-8000-000000000051",
+      "version": 1,
+      "conditions": {
+        "title": "60 секунд",
+        "organizer": "Клуб",
+        "series": "Классика",
+        "league": "Лига 1",
+        "number": "6",
+        "season": "Зима 2027",
+        "startsAt": "2026-12-29T16:30:00Z",
+        "endsAt": null,
+        "format": "OFFLINE",
+        "venue": "Кафе",
+        "address": "Санкт-Петербург, улица Примерная, 1",
+        "instructions": null,
+        "price": {
+          "unit": "PER_TEAM",
+          "amountKopecks": 210000,
+          "extra": {
+            "kind": "MIN_ORDER",
+            "unit": "PER_PERSON",
+            "amountKopecks": 50000,
+            "description": "Минимальный заказ"
+          },
+          "sourceText": "2 100 ₽ с команды, минимальный заказ 500 ₽ с человека"
+        },
+        "organizerLimit": 8,
+        "organizerUrl": "https://example.org/quiz/6"
+      },
+      "timeZone": "Europe/Moscow",
+      "sourceUrls": [
+        "https://example.org/quiz/6"
+      ],
+      "favorite": true,
+      "selectedGameId": null,
+      "status": "ACTIVE",
+      "warnings": []
+    }
+  ],
+  "sources": [
+    {
+      "provider": "club60",
+      "status": "OK",
+      "lastSuccessAt": "2026-12-21T09:00:00Z",
+      "warnings": []
+    },
+    {
+      "provider": "findquiz",
+      "status": "PARTIAL",
+      "lastSuccessAt": "2026-12-21T06:00:00Z",
+      "warnings": [
+        "Не все цены удалось разобрать"
+      ]
+    }
+  ]
+}

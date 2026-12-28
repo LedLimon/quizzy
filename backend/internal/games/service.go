@@ -1,0 +1,285 @@
+// Package games manages a team's manual game drafts.
+package games
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/LedLimon/quizzy/backend/internal/teams"
+)
+
+type Service struct {
+	Pool   *pgxpool.Pool
+	Access teams.Access
+}
+
+type actor struct {
+	teamID, teamName, timeZone, memberID, userID string
+	canManageTeam                                bool
+}
+
+// Verify Telegram membership before holding any transaction locks. Then lock
+// the current application role and game assignment for the database operation.
+func (s Service) withActor(ctx context.Context, teamID, userID string, action teams.Action,
+	run func(pgx.Tx, actor) error) error {
+	membership, err := s.Access.RequireAccess(ctx, teamID, userID, action)
+	if err != nil {
+		return err
+	}
+	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		a := actor{teamID: membership.TeamID, memberID: membership.MemberID, userID: userID}
+		err := tx.QueryRow(ctx, `
+			SELECT t.name, t.time_zone, m.role IN ('CAPTAIN', 'ADMIN')
+			FROM team t JOIN team_member m ON m.team_id = t.id
+			WHERE t.id = $1 AND t.status = 'ACTIVE' AND m.id = $2 AND m.user_id = $3 AND m.active
+			FOR SHARE OF t, m`, a.teamID, a.memberID, a.userID).Scan(&a.teamName, &a.timeZone, &a.canManageTeam)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return teams.ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if action == teams.ManageTeam && !a.canManageTeam {
+			return teams.ErrRoleRequired
+		}
+		return run(tx, a)
+	})
+}
+
+func (a actor) manages(d draft) bool {
+	return a.canManageTeam || d.CaptainID != nil && *d.CaptainID == a.memberID
+}
+
+func (s Service) CreateDraft(ctx context.Context, teamID, userID string, cmd Command) (Detail, error) {
+	var result Detail
+	err := s.withActor(ctx, teamID, userID, teams.ManageTeam, func(tx pgx.Tx, a actor) error {
+		var err error
+		result, err = runCommand(ctx, tx, a, "createDraft", cmd, func(body []byte) (Detail, error) {
+			return createDraft(ctx, tx, a, body)
+		})
+		return err
+	})
+	return result, err
+}
+
+func createDraft(ctx context.Context, tx pgx.Tx, a actor, body []byte) (Detail, error) {
+	var input struct {
+		Fields         json.RawMessage `json:"fields"`
+		JoinCreator    bool            `json:"joinCreator"`
+		TemplateKey    *string         `json:"templateKey"`
+		CatalogEventID *string         `json:"catalogEventId"`
+		CatalogVersion *int64          `json:"catalogVersion"`
+	}
+	request, err := decodeObject(body, &input, "fields", "joinCreator")
+	if err != nil {
+		return Detail{}, err
+	}
+	for field := range request {
+		switch field {
+		case "fields", "joinCreator", "templateKey", "catalogEventId", "catalogVersion":
+		default:
+			return Detail{}, invalidField("", "Проверь поля запроса")
+		}
+	}
+	if _, supplied := request["templateKey"]; supplied &&
+		(input.TemplateKey == nil || strings.TrimSpace(*input.TemplateKey) == "") {
+		return Detail{}, invalidField("templateKey", "Выбери шаблон команды")
+	}
+	_, hasEvent := request["catalogEventId"]
+	_, hasVersion := request["catalogVersion"]
+	if hasEvent || hasVersion {
+		if input.CatalogEventID == nil || !validID(*input.CatalogEventID) ||
+			input.CatalogVersion == nil || *input.CatalogVersion < 1 || *input.CatalogVersion > maxExactInteger {
+			return Detail{}, invalidField("catalogEventId", "Укажи событие каталога и его версию")
+		}
+		// The catalog does not exist yet.
+		return Detail{}, teams.ErrNotFound
+	}
+	d, fallback, err := newDraft(ctx, tx, a, input.TemplateKey)
+	if err != nil {
+		return Detail{}, err
+	}
+	updates, err := d.apply(input.Fields, true)
+	if err != nil {
+		return Detail{}, err
+	}
+	if _, supplied := updates["capacity"]; !supplied && d.OrganizerLimit != nil && *d.OrganizerLimit < d.Capacity {
+		d.Capacity = *d.OrganizerLimit
+		if _, supplied := updates["minToBook"]; !supplied {
+			d.MinToBook = min(d.MinToBook, d.Capacity)
+		}
+	}
+	if _, supplied := updates["bookingDeadlineAt"]; !supplied && fallback.DeadlineMinutesBeforeStart != nil {
+		if *fallback.DeadlineMinutesBeforeStart < 1 || *fallback.DeadlineMinutesBeforeStart > int((1<<63-1)/time.Minute) {
+			return Detail{}, invalidField("fields.bookingDeadlineAt", "Проверь срок подачи заявки в шаблоне")
+		}
+		deadline := d.StartsAt.Add(-time.Duration(*fallback.DeadlineMinutesBeforeStart) * time.Minute)
+		d.BookingDeadlineAt = &deadline
+	}
+	if err := d.validate(a.timeZone); err != nil {
+		return Detail{}, err
+	}
+	_, assigned := updates["captainId"]
+	if err := d.loadCaptain(ctx, tx, assigned); err != nil {
+		return Detail{}, err
+	}
+	if d.Captain == nil {
+		d.CaptainID = &a.memberID
+		if err := d.loadCaptain(ctx, tx, true); err != nil {
+			return Detail{}, err
+		}
+	}
+	if input.JoinCreator {
+		d.JoinCreatorID = &a.memberID
+	}
+	if err := d.insert(ctx, tx); err != nil {
+		return Detail{}, err
+	}
+	if err := audit(ctx, tx, a, d, "GAME_DRAFT_CREATED", map[string]any{"version": d.Version}); err != nil {
+		return Detail{}, err
+	}
+	return d.detail(a), nil
+}
+
+func (s Service) GetDraft(ctx context.Context, teamID, gameID, userID string) (Detail, error) {
+	var result Detail
+	err := s.withActor(ctx, teamID, userID, teams.Participate, func(tx pgx.Tx, a actor) error {
+		d, err := readDraft(ctx, tx, a.teamID, gameID, false)
+		if err != nil {
+			return err
+		}
+		if !a.manages(d) || d.Status != "DRAFT" {
+			return teams.ErrNotFound
+		}
+		if err := d.loadCaptain(ctx, tx, false); err != nil {
+			return err
+		}
+		result = d.detail(a)
+		return nil
+	})
+	return result, err
+}
+
+func (s Service) ListDrafts(ctx context.Context, teamID, userID string, from, to *time.Time) ([]Game, error) {
+	var result []Game
+	err := s.withActor(ctx, teamID, userID, teams.ManageTeam, func(tx pgx.Tx, a actor) error {
+		if from != nil && to != nil && !to.After(*from) {
+			return invalidField("to", "Верхняя граница должна быть позже нижней")
+		}
+		var err error
+		result, err = listDrafts(ctx, tx, a, from, to)
+		return err
+	})
+	return result, err
+}
+
+func (s Service) EditDraft(ctx context.Context, teamID, gameID, userID string, cmd Command) (Detail, error) {
+	var result Detail
+	err := s.withActor(ctx, teamID, userID, teams.Participate, func(tx pgx.Tx, a actor) error {
+		d, err := readDraft(ctx, tx, a.teamID, gameID, true)
+		if err != nil {
+			return err
+		}
+		if !a.manages(d) {
+			return teams.ErrNotFound
+		}
+		result, err = runCommand(ctx, tx, a, "editGame", cmd, func(body []byte) (Detail, error) {
+			return editDraft(ctx, tx, a, d, body)
+		})
+		return err
+	})
+	return result, err
+}
+
+func editDraft(ctx context.Context, tx pgx.Tx, a actor, d draft, body []byte) (Detail, error) {
+	var input struct {
+		Version int64           `json:"expectedVersion"`
+		Fields  json.RawMessage `json:"fields"`
+	}
+	request, err := decodeObject(body, &input, "expectedVersion", "fields")
+	if err != nil {
+		return Detail{}, err
+	}
+	if !exactFields(request, "expectedVersion", "fields") {
+		return Detail{}, invalidField("", "Проверь поля запроса")
+	}
+	if input.Version < 1 || input.Version > maxExactInteger {
+		return Detail{}, invalidField("expectedVersion", "Укажи прочитанную версию игры")
+	}
+	if d.Status != "DRAFT" {
+		return Detail{}, ErrState
+	}
+	if d.Version != input.Version {
+		return Detail{}, ErrVersion
+	}
+	before := fieldValues(d.draftFields)
+	previousCaptain := before["captainId"]
+	updates, err := d.apply(input.Fields, false)
+	if err != nil {
+		return Detail{}, err
+	}
+	if err := d.validate(d.TimeZone); err != nil {
+		return Detail{}, err
+	}
+	_, assigned := updates["captainId"]
+	if err := d.loadCaptain(ctx, tx, assigned); err != nil {
+		return Detail{}, err
+	}
+	after := fieldValues(d.draftFields)
+	changed := make([]string, 0, len(after))
+	for field, value := range after {
+		if !bytes.Equal(before[field], value) {
+			changed = append(changed, field)
+		}
+	}
+	if len(changed) == 0 {
+		return d.detail(a), nil
+	}
+	slices.Sort(changed)
+	timingChanged := slices.ContainsFunc(changed, func(field string) bool {
+		return field == "startsAt" || field == "endsAt" || field == "bookingDeadlineAt" || field == "reminders"
+	})
+	if err := d.update(ctx, tx, timingChanged); err != nil {
+		return Detail{}, err
+	}
+	if !bytes.Equal(previousCaptain, after["captainId"]) {
+		var previous *string
+		if err := json.Unmarshal(previousCaptain, &previous); err != nil {
+			return Detail{}, err
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE captain_task SET assignee_id = $4, updated_at = now(), version = version + 1
+			WHERE team_id = $1 AND game_id = $2 AND assignee_id IS NOT DISTINCT FROM $3 AND status = 'OPEN'`,
+			d.TeamID, d.ID, previous, d.CaptainID); err != nil {
+			return Detail{}, err
+		}
+	}
+	err = audit(ctx, tx, a, d, "GAME_DRAFT_EDITED", map[string]any{
+		"previousVersion": input.Version, "version": d.Version, "fields": changed,
+	})
+	return d.detail(a), err
+}
+
+// Fields are already typed and validated. Compare the normalized values, and
+// put only the changed field names in audit_log.
+func fieldValues(f draftFields) map[string]json.RawMessage {
+	data, _ := json.Marshal(f)
+	var fields map[string]json.RawMessage
+	_ = json.Unmarshal(data, &fields)
+	return fields
+}
+
+func audit(ctx context.Context, tx pgx.Tx, a actor, d draft, action string, changes map[string]any) error {
+	_, err := tx.Exec(ctx, `
+		INSERT INTO audit_log(team_id, actor_id, action, entity_type, entity_id, changes)
+		VALUES ($1, $2, $3, 'GAME', $4, $5)`, a.teamID, a.userID, action, d.ID, changes)
+	return err
+}

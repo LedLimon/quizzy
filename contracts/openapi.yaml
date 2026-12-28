@@ -1,0 +1,1746 @@
+openapi: 3.1.0
+info:
+  title: Quizzy Mini App
+  version: 1.0.0
+  description: |
+    Клиент передаёт намерение. Сервер определяет пользователя по сессии, заново
+    проверяет членство, полномочия и условия операции, в том числе при повторе.
+    startapp только подсказывает команду. Вход в чужую команду и чужие ID дают
+    404 без раскрытия данных. Участник без права в своей команде получает 403.
+    Только /me и /me/games могут связывать разные членства одного человека.
+
+    PLAYER видит опубликованные игры и архив, записывает себя. Назначение
+    капитаном даёт управление только своей игрой, без автоматической записи.
+    CAPTAIN управляет всей командой, ADMIN дополнительно меняет роли и отключает
+    чат. Для итогов нужны полномочия капитана, одного ADMIN недостаточно.
+    Доступные действия показывает сервер. После изменения обновить обе вкладки
+    и карточку, после таймаута сверить состояние и повторить с прежним ключом.
+
+    Все моменты времени в RFC 3339 с зоной, цены в целых копейках. У списков
+    без пагинации ответ полный. Пустой список всегда [], неизвестное значение
+    nullable-поля передаётся явно как null. В PATCH пропуск сохраняет значение.
+servers:
+  - url: /api/v1
+security:
+  - session: []
+paths:
+  /auth/telegram:
+    post:
+      operationId: login
+      summary: Обменять исходную строку Telegram.WebApp.initData на сессию
+      description: >-
+        Проверить подлинность, пользователя и auth_date до выдачи короткой отзывной cookie. Не
+        записывать секреты в журнал.
+      security: []
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Login'}
+      responses:
+        '200':
+          description: Успешный ответ
+          headers:
+            Set-Cookie:
+              description: Короткоживущая quizzy_session с Secure и HttpOnly
+              schema: {type: string}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Session'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /auth/logout:
+    post:
+      operationId: logout
+      summary: Отозвать текущую сессию
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CsrfToken'}
+      responses:
+        '204':
+          description: Сессия отозвана
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /me:
+    get:
+      operationId: getMe
+      summary: Мой профиль и активные членства
+      description: >-
+        Подсказка команды доступна только после проверки членства. Без команд вернуть teams =
+        [].
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Me'}
+              examples:
+                me: {externalValue: './examples/me.json'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /me/games:
+    get:
+      operationId: listMyGames
+      summary: Мои записи и личные пересечения
+      description: >-
+        Текущие и будущие MAIN и WAITLIST, включая переносы за горизонт закрепа. В архиве одна карточка
+        на игру с любой моей записью, включая последнюю LEFT. Назначение капитаном само по себе не даёт
+        записи.
+      parameters:
+        - {$ref: '#/components/parameters/View'}
+        - {$ref: '#/components/parameters/TeamFilter'}
+        - {$ref: '#/components/parameters/From'}
+        - {$ref: '#/components/parameters/To'}
+        - {$ref: '#/components/parameters/Cursor'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PersonalPage'}
+              examples:
+                my-games: {externalValue: './examples/my-games.json'}
+                my-archive: {externalValue: './examples/my-archive.json'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /games:
+    get:
+      operationId: listGames
+      summary: Игры доступных команд
+      description: >-
+        Только опубликованные игры, включая идущие. В архиве все ранее опубликованные завершённые и
+        отменённые игры активных команд. LEFT скрыт. Одно событие в двух командах даёт две
+        карточки.
+      parameters:
+        - {$ref: '#/components/parameters/View'}
+        - {$ref: '#/components/parameters/TeamFilter'}
+        - {$ref: '#/components/parameters/From'}
+        - {$ref: '#/components/parameters/To'}
+        - {$ref: '#/components/parameters/Available'}
+        - {$ref: '#/components/parameters/NotJoined'}
+        - {$ref: '#/components/parameters/Cursor'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GamesPage'}
+              examples:
+                games: {externalValue: './examples/games.json'}
+                archive: {externalValue: './examples/archive.json'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /teams/{teamId}/games/{gameId}:
+    parameters:
+      - {$ref: '#/components/parameters/teamId'}
+      - {$ref: '#/components/parameters/gameId'}
+    get:
+      operationId: getGame
+      summary: Карточка игры и доступные действия
+      description: >-
+        Черновик видят только управляющие игрой. LEFT виден лишь владельцу в архиве. Поля управления
+        выдаются по правам.
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GameDetail'}
+              examples:
+                game: {externalValue: './examples/game.json'}
+                archived-game: {externalValue: './examples/archived-game.json'}
+                no-result: {externalValue: './examples/no-result.json'}
+                cancelled-game: {externalValue: './examples/cancelled-game.json'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    patch:
+      operationId: editGame
+      summary: Изменить условия или передать игру
+      description: >-
+        Капитан игры или команды, ADMIN. Версия игры. Получатель назначения должен состоять в команде.
+        Нельзя уменьшить лимит ниже состава или выключить занятый резерв. Архив
+        неизменяем.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CsrfToken'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/EditGame'}
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GameDetail'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /teams/{teamId}/games/{gameId}/result:
+    parameters:
+      - {$ref: '#/components/parameters/teamId'}
+      - {$ref: '#/components/parameters/gameId'}
+    put:
+      operationId: saveResult
+      summary: Заменить итоги и явку завершённой игры
+      description: >-
+        Только FINISHED и canEditResult. Сверить версию итогов под блокировкой, атомарно заменить все
+        поля и явку. При 409 загрузить карточку и согласовать правку заново. Исходный снимок не
+        меняется.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CsrfToken'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SaveResult'}
+            examples:
+              save-first: {externalValue: './examples/save-first.json'}
+              save-edit: {externalValue: './examples/save-edit.json'}
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Result'}
+              examples:
+                result: {externalValue: './examples/result.json'}
+                zero-score: {externalValue: './examples/zero-score.json'}
+                zero-attendance: {externalValue: './examples/zero-attendance.json'}
+                place-only: {externalValue: './examples/place-only.json'}
+                teams-only: {externalValue: './examples/teams-only.json'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /teams/{teamId}/games/{gameId}/registrations/me:
+    parameters:
+      - {$ref: '#/components/parameters/teamId'}
+      - {$ref: '#/components/parameters/gameId'}
+    put:
+      operationId: joinGame
+      summary: Занять место или встать в резерв
+      description: >-
+        Общий сервис с ботом под блокировкой игры. Повторный вход возвращает активную запись. Версия
+        состава не требуется. При полном составе и выключенном резерве 409 GAME_FULL, иначе очередь
+        FIFO с автоматическим продвижением до старта.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CsrfToken'}
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RegistrationChange'}
+              examples:
+                last-seat: {externalValue: './examples/last-seat.json'}
+                waitlist: {externalValue: './examples/waitlist.json'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    delete:
+      operationId: leaveGame
+      summary: Снять конкретную собственную регистрацию
+      description: >-
+        До старта опубликованной игры, включая отказ и конфликт мест. Сравнить registrationId с
+        активной записью под блокировкой. Уже снятая своя запись с новым ключом даёт 409
+        STALE_REGISTRATION, даже после повторного входа. Чужой ID даёт 404. Обновить карточку,
+        автоматически не повторять с другим ID.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CsrfToken'}
+        - {$ref: '#/components/parameters/RegistrationId'}
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RegistrationChange'}
+              examples:
+                left: {externalValue: './examples/left.json'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /teams/{teamId}/members:
+    parameters:
+      - {$ref: '#/components/parameters/teamId'}
+    get:
+      operationId: listMembers
+      summary: Активные участники для управления
+      description: >-
+        CAPTAIN и ADMIN. Назначенный капитан при указании своей игры получает только список для выбора
+        участника.
+      parameters:
+        - {$ref: '#/components/parameters/GameFilter'}
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Members'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /teams/{teamId}/members/{id}:
+    parameters:
+      - {$ref: '#/components/parameters/teamId'}
+      - {$ref: '#/components/parameters/id'}
+    patch:
+      operationId: setMemberRole
+      summary: Изменить роль участника
+      description: >-
+        Только ADMIN. Версия членства. Запрещено снять последнего администратора.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CsrfToken'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RoleChange'}
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Member'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /teams/{teamId}/settings:
+    parameters:
+      - {$ref: '#/components/parameters/teamId'}
+    get:
+      operationId: getSettings
+      summary: Настройки и состояние закрепа для CAPTAIN и ADMIN
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Settings'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    patch:
+      operationId: updateSettings
+      summary: Изменить настройки команды
+      description: >-
+        CAPTAIN или ADMIN. Сравнить версию настроек. Применять к будущим публикациям. Перенос на
+        опубликованные игры требует подтверждения дат и отдельных PATCH игр. Отключать чат может только
+        ADMIN.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CsrfToken'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/EditSettings'}
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Settings'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /teams/{teamId}/templates:
+    parameters:
+      - {$ref: '#/components/parameters/teamId'}
+    get:
+      operationId: listTemplates
+      summary: Шаблоны серий для CAPTAIN и ADMIN
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Templates'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /teams/{teamId}/templates/{key}:
+    parameters:
+      - {$ref: '#/components/parameters/teamId'}
+      - {$ref: '#/components/parameters/key'}
+    put:
+      operationId: saveTemplate
+      summary: Сохранить шаблон серии
+      description: >-
+        CAPTAIN или ADMIN. Версия шаблона, 0 при создании. История и предыдущие публикации
+        сохраняются.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CsrfToken'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SaveTemplate'}
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Template'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /teams/{teamId}/catalog:
+    parameters:
+      - {$ref: '#/components/parameters/teamId'}
+    get:
+      operationId: listCatalog
+      summary: Подборка и состояние источников для CAPTAIN и ADMIN
+      description: >-
+        Окно по умолчанию 14 календарных дней с сегодня по зоне команды. Избранные серии первыми. Сбой
+        или пустой ответ источника не отменяет игры.
+      parameters:
+        - {$ref: '#/components/parameters/From'}
+        - {$ref: '#/components/parameters/To'}
+        - {$ref: '#/components/parameters/Provider'}
+        - {$ref: '#/components/parameters/League'}
+        - {$ref: '#/components/parameters/City'}
+        - {$ref: '#/components/parameters/Format'}
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Catalog'}
+              examples:
+                catalog: {externalValue: './examples/catalog.json'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /teams/{teamId}/manage/games:
+    parameters:
+      - {$ref: '#/components/parameters/teamId'}
+    get:
+      operationId: listManagedGames
+      summary: Черновики и игры для CAPTAIN и ADMIN
+      description: >-
+        Все даты закрепа доступны, включая неполную третью неделю.
+      parameters:
+        - {$ref: '#/components/parameters/From'}
+        - {$ref: '#/components/parameters/To'}
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ManagedGames'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /teams/{teamId}/tasks:
+    parameters:
+      - {$ref: '#/components/parameters/teamId'}
+    get:
+      operationId: listTasks
+      summary: Открытые задачи капитана и администратора
+      description: >-
+        Назначенному капитану доступны только задачи своих игр.
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Tasks'}
+              examples:
+                tasks: {externalValue: './examples/tasks.json'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /teams/{teamId}/games:
+    parameters:
+      - {$ref: '#/components/parameters/teamId'}
+    post:
+      operationId: createDraft
+      summary: Создать черновик вручную или из каталога
+      description: >-
+        CAPTAIN или ADMIN. Проверить версию события каталога. Применить общие настройки, командные,
+        шаблон, факты источника и затем ручные поля. Создатель по умолчанию капитан. Участие задаётся
+        отдельно.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CsrfToken'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateDraft'}
+            examples:
+              manual-draft: {externalValue: './examples/manual-draft.json'}
+              import-draft: {externalValue: './examples/import-draft.json'}
+      responses:
+        '201':
+          description: Черновик создан
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GameDetail'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /teams/{teamId}/schedule/preview:
+    parameters:
+      - {$ref: '#/components/parameters/teamId'}
+    post:
+      operationId: previewSchedule
+      summary: Собрать предпросмотр закрепа для CAPTAIN и ADMIN
+      description: >-
+        Сохранить ранее опубликованные игры. Проверить даты, условия, пересечения и длину, включая
+        компактный вариант. Предпросмотр ничего не публикует.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CsrfToken'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DraftBatch'}
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Preview'}
+              examples:
+                preview: {externalValue: './examples/preview.json'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /teams/{teamId}/schedule/publish:
+    parameters:
+      - {$ref: '#/components/parameters/teamId'}
+    post:
+      operationId: publishSchedule
+      summary: Атомарно опубликовать проверенный набор
+      description: >-
+        CAPTAIN или ADMIN. Под блокировкой сверить команду, выбранные ID, версии и условия
+        предпросмотра. При смене условий 409 VERSION_CONFLICT. При смене только состава пересобрать и
+        проверить размер заново. В одной транзакции открыть запись и поставить одно обновление закрепа.
+        Доставка после фиксации.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CsrfToken'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Publish'}
+            examples:
+              publish: {externalValue: './examples/publish.json'}
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Publication'}
+              examples:
+                published: {externalValue: './examples/published.json'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /teams/{teamId}/games/{gameId}/registrations:
+    parameters:
+      - {$ref: '#/components/parameters/teamId'}
+      - {$ref: '#/components/parameters/gameId'}
+    post:
+      operationId: addRegistration
+      summary: Записать участника или гостя
+      description: >-
+        Управляющий игрой. Те же правила мест, времени и очереди, что при самостоятельной
+        записи.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CsrfToken'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AddRegistration'}
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RegistrationChange'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /teams/{teamId}/games/{gameId}/registrations/{id}:
+    parameters:
+      - {$ref: '#/components/parameters/teamId'}
+      - {$ref: '#/components/parameters/gameId'}
+      - {$ref: '#/components/parameters/id'}
+    delete:
+      operationId: removeRegistration
+      summary: Снять указанную регистрацию с причиной
+      description: >-
+        Управляющий игрой. Только активная регистрация этой игры до старта, иначе 409. Зафиксировать
+        причину в журнале.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CsrfToken'}
+        - {$ref: '#/components/parameters/Reason'}
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RegistrationChange'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /teams/{teamId}/games/{gameId}/booking:
+    parameters:
+      - {$ref: '#/components/parameters/teamId'}
+      - {$ref: '#/components/parameters/gameId'}
+    put:
+      operationId: setBooking
+      summary: Зафиксировать ответ площадки или повторную заявку
+      description: >-
+        Управляющий игрой, версия игры. При подтверждении меньшего числа мест сохранить бронь и открыть
+        SEAT_CONFLICT без исключения людей. DECLINED блокирует набор и продвижение. Повторная REQUESTED
+        снимает прежний предел подтверждения и сначала продвигает очередь.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CsrfToken'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SetBooking'}
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GameDetail'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /teams/{teamId}/games/{gameId}/cancel:
+    parameters:
+      - {$ref: '#/components/parameters/teamId'}
+      - {$ref: '#/components/parameters/gameId'}
+    post:
+      operationId: cancelGame
+      summary: Подтвердить отмену и зафиксировать историю
+      description: >-
+        Управляющий опубликованной игрой, версия игры. Сохранить снимок на старте либо на момент более
+        ранней отмены, уведомить состав и очередь.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CsrfToken'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Cancel'}
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GameDetail'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /teams/{teamId}/tasks/{id}/resolve:
+    parameters:
+      - {$ref: '#/components/parameters/teamId'}
+      - {$ref: '#/components/parameters/id'}
+    post:
+      operationId: resolveTask
+      summary: Разрешить задачу или принять решение по источнику
+      description: >-
+        Только доступное исполнителю действие и актуальная версия задачи. При принятии сверить версии
+        источника и игры, сохранить ручные переопределения. Отклонение касается только показанной
+        версии.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CsrfToken'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ResolveTask'}
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Task'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /teams/{teamId}/games/{gameId}/reminders:
+    parameters:
+      - {$ref: '#/components/parameters/teamId'}
+      - {$ref: '#/components/parameters/gameId'}
+    post:
+      operationId: sendReminder
+      summary: Поставить внеплановое напоминание в очередь
+      description: >-
+        Управляющий игрой. Адресаты определяются сервером.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CsrfToken'}
+      responses:
+        '202':
+          description: Задание принято
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Queued'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /teams/{teamId}/pin/repair:
+    parameters:
+      - {$ref: '#/components/parameters/teamId'}
+    post:
+      operationId: repairPin
+      summary: Повторить доставку закрепа без публикации
+      description: >-
+        CAPTAIN или ADMIN. При неизвестном результате создания сначала проверить наличие
+        сообщения.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CsrfToken'}
+      responses:
+        '202':
+          description: Задание принято
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Pin'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: quizzy_session
+  parameters:
+    teamId:
+      name: teamId
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Id'}
+    gameId:
+      name: gameId
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Id'}
+    id:
+      name: id
+      in: path
+      required: true
+      description: ID членства, регистрации или задачи в контексте пути
+      schema: {$ref: '#/components/schemas/Id'}
+    key:
+      name: key
+      in: path
+      required: true
+      schema: {type: string, minLength: 1}
+    IdempotencyKey:
+      in: header
+      name: Idempotency-Key
+      required: true
+      description: |
+        Новый UUID на каждое намерение, включая вход и предпросмотр. Область
+        ключа — проверенный пользователь, команда (если есть) и операция.
+        Сравнивать путь, query (включая registrationId) и содержимое JSON.
+        Точный повтор возвращает сохранённый результат без новых эффектов.
+        При отличии 409 IDEMPOTENCY_CONFLICT. Повтор не восстанавливает
+        отозванную сессию и не обходит проверку доступа.
+      schema: {$ref: '#/components/schemas/Id'}
+    CsrfToken:
+      in: header
+      name: X-CSRF-Token
+      required: true
+      description: Токен текущей сессии из ответа на вход
+      schema: {type: string, minLength: 1}
+    RegistrationId:
+      name: registrationId
+      in: query
+      required: true
+      description: ID личной записи, которую видел игрок при подтверждении
+      schema: {$ref: '#/components/schemas/Id'}
+    Reason:
+      name: reason
+      in: query
+      required: true
+      description: Категория причины без персональных данных
+      schema: {type: string, enum: [BY_REQUEST, SEAT_CONFLICT, DUPLICATE, OTHER]}
+    View:
+      name: view
+      in: query
+      description: В архиве не применять фильтры свободных мест и отсутствия записи
+      schema: {type: string, enum: [schedule, archive], default: schedule}
+    TeamFilter:
+      name: teamId
+      in: query
+      description: Без фильтра объединить разрешённые команды. Проверять доступ на каждой странице.
+      schema: {$ref: '#/components/schemas/Id'}
+    GameFilter:
+      name: gameId
+      in: query
+      schema: {$ref: '#/components/schemas/Id'}
+    From:
+      name: from
+      in: query
+      description: Включительная нижняя граница времени старта
+      schema: {$ref: '#/components/schemas/Instant'}
+    To:
+      name: to
+      in: query
+      description: Исключительная верхняя граница времени старта, позже from
+      schema: {$ref: '#/components/schemas/Instant'}
+    Available:
+      name: available
+      in: query
+      description: true оставляет игры с открытым набором и местом в основном составе
+      schema: {type: boolean, default: false}
+    NotJoined:
+      name: notJoined
+      in: query
+      description: true исключает собственные MAIN и WAITLIST
+      schema: {type: boolean, default: false}
+    Cursor:
+      name: cursor
+      in: query
+      description: |
+        Передать nextCursor с теми же фильтрами. Непрозрачная граница
+        (startsAt, gameId) без повторения последней строки. Расписание
+        по возрастанию обоих полей, архив по убыванию без горизонта.
+        Неверный курсор даёт 422. null в ответе завершает список.
+      schema: {type: string, minLength: 1}
+    Limit:
+      name: limit
+      in: query
+      schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+    Provider:
+      name: provider
+      in: query
+      schema: {type: string}
+    League:
+      name: league
+      in: query
+      schema: {type: string}
+    City:
+      name: city
+      in: query
+      schema: {type: string}
+    Format:
+      name: format
+      in: query
+      schema: {type: string, enum: [OFFLINE, ONLINE]}
+  responses:
+    Unauthorized:
+      description: SESSION_EXPIRED — запустить вход заново
+      content:
+        application/json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Error'}
+              - type: object
+                properties:
+                  code: {type: string, enum: [SESSION_EXPIRED, INVALID_INIT_DATA]}
+          examples:
+            expired: {externalValue: './examples/expired.json'}
+    Forbidden:
+      description: ROLE_REQUIRED или недействительный CSRF
+      content:
+        application/json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Error'}
+              - type: object
+                properties:
+                  code: {type: string, enum: [ROLE_REQUIRED, INVALID_CSRF]}
+    NotFound:
+      description: NOT_FOUND — объект отсутствует или недоступен
+      content:
+        application/json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Error'}
+              - type: object
+                properties:
+                  code: {type: string, enum: [NOT_FOUND]}
+    Conflict:
+      description: Состояние изменилось. Перечитать данные до нового действия.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Error'}
+              - type: object
+                properties:
+                  code: {type: string, enum: [GAME_FULL, SIGNUP_CLOSED, VERSION_CONFLICT, CAPACITY_BELOW_ROSTER, WAITLIST_NOT_EMPTY, STALE_REGISTRATION, IDEMPOTENCY_CONFLICT, PIN_TOO_LARGE, LAST_ADMIN, INVALID_STATE]}
+          examples:
+            conflict: {externalValue: './examples/conflict.json'}
+            stale-leave: {externalValue: './examples/stale-leave.json'}
+    Invalid:
+      description: Исправить указанные поля
+      content:
+        application/json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Error'}
+              - type: object
+                properties:
+                  code: {type: string, enum: [VALIDATION_ERROR]}
+          examples:
+            invalid-result: {externalValue: './examples/invalid-result.json'}
+    Unavailable:
+      description: Не удалось проверить членство. Повторить позже.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Error'}
+              - type: object
+                properties:
+                  code: {type: string, enum: [MEMBERSHIP_UNAVAILABLE]}
+  schemas:
+    Id: {type: string, format: uuid}
+    Instant: {type: string, format: date-time}
+    Link: {type: string, format: uri, pattern: '^https://'}
+    Version:
+      description: Версия конкретной сущности, в пределах точного целого JavaScript
+      type: integer
+      minimum: 1
+      maximum: 9007199254740991
+    ExpectedVersion:
+      description: Последняя прочитанная версия. Ноль только для первого сохранения итогов или шаблона.
+      type: integer
+      minimum: 0
+      maximum: 9007199254740991
+    Role: {type: string, enum: [PLAYER, CAPTAIN, ADMIN]}
+    GameStatus: {type: string, enum: [DRAFT, PUBLISHED, CANCELLED, FINISHED]}
+    BookingStatus: {type: string, enum: [NOT_REQUESTED, REQUESTED, CONFIRMED, DECLINED]}
+    TaskStatus: {type: string, enum: [OPEN, DONE, DISMISSED]}
+    Decision: {type: string, enum: [DONE, DISMISS, ACCEPT_SOURCE, REJECT_SOURCE]}
+    Error:
+      description: >-
+        Без названий и участников чужих команд. Если нет ошибок полей, передать пустой
+        массив.
+      type: object
+      additionalProperties: false
+      required: [code, message, fieldErrors, requestId]
+      properties:
+        code: {type: string, minLength: 1}
+        message: {type: string, minLength: 1}
+        fieldErrors: {type: array, items: {$ref: '#/components/schemas/FieldError'}}
+        requestId: {type: string, minLength: 1}
+    FieldError:
+      type: object
+      additionalProperties: false
+      required: [field, message]
+      properties:
+        field: {type: string, minLength: 1}
+        message: {type: string, minLength: 1}
+    Login:
+      type: object
+      additionalProperties: false
+      required: [initData]
+      properties:
+        initData: {type: string, minLength: 1}
+    Session:
+      type: object
+      additionalProperties: false
+      required: [expiresAt, csrfToken]
+      properties:
+        expiresAt: {$ref: '#/components/schemas/Instant'}
+        csrfToken: {type: string, minLength: 1}
+    Me:
+      type: object
+      additionalProperties: false
+      required: [userId, name, username, suggestedTeamId, teams]
+      properties:
+        userId: {$ref: '#/components/schemas/Id'}
+        name: {type: string, minLength: 1}
+        username: {anyOf: [{type: string}, {type: 'null'}]}
+        suggestedTeamId: {anyOf: [{$ref: '#/components/schemas/Id'}, {type: 'null'}]}
+        teams: {type: array, items: {$ref: '#/components/schemas/Membership'}}
+    Membership:
+      description: >-
+        Права относятся только к этой команде. Управление отдельной игрой определяется в её
+        карточке.
+      type: object
+      additionalProperties: false
+      required: [teamId, teamName, timeZone, memberId, displayName, role, canManageTeam, canChangeRoles, canDisconnect]
+      properties:
+        teamId: {$ref: '#/components/schemas/Id'}
+        teamName: {type: string, minLength: 1}
+        timeZone: {type: string, minLength: 1}
+        memberId: {$ref: '#/components/schemas/Id'}
+        displayName: {type: string, minLength: 1}
+        role: {$ref: '#/components/schemas/Role'}
+        canManageTeam: {type: boolean}
+        canChangeRoles: {type: boolean}
+        canDisconnect: {type: boolean}
+    Member:
+      description: >-
+        Для выбора участника назначенным капитаном вернуть только memberId и
+        displayName.
+      type: object
+      additionalProperties: false
+      required: [memberId, displayName]
+      properties:
+        memberId: {$ref: '#/components/schemas/Id'}
+        displayName: {type: string, minLength: 1}
+        role: {$ref: '#/components/schemas/Role'}
+        version: {$ref: '#/components/schemas/Version'}
+    Members:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Member'}}
+    RoleChange:
+      type: object
+      additionalProperties: false
+      required: [role, expectedVersion]
+      properties:
+        role: {$ref: '#/components/schemas/Role'}
+        expectedVersion: {$ref: '#/components/schemas/Version'}
+    Price:
+      description: >-
+        FREE означает 0, UNKNOWN означает null. Хранить исходное пояснение отдельно от
+        оценки.
+      type: object
+      additionalProperties: false
+      required: [unit, amountKopecks, extra, sourceText]
+      properties:
+        unit: {type: string, enum: [PER_PERSON, PER_TEAM, FREE, UNKNOWN]}
+        amountKopecks: {anyOf: [{type: integer, minimum: 0}, {type: 'null'}]}
+        extra: {anyOf: [{$ref: '#/components/schemas/Extra'}, {type: 'null'}]}
+        sourceText: {anyOf: [{type: string}, {type: 'null'}]}
+    Extra:
+      type: object
+      additionalProperties: false
+      required: [kind, unit, amountKopecks, description]
+      properties:
+        kind: {type: string, enum: [DEPOSIT, MIN_ORDER, OTHER]}
+        unit: {type: string, enum: [PER_PERSON, PER_TEAM, UNKNOWN]}
+        amountKopecks: {anyOf: [{type: integer, minimum: 0}, {type: 'null'}]}
+        description: {type: string, minLength: 1}
+    Estimate:
+      description: >-
+        Оценка только по основному составу. Не складывать платежи неизвестного
+        назначения.
+      type: object
+      additionalProperties: false
+      required: [gamePerPersonKopecks, minimumPerPersonKopecks]
+      properties:
+        gamePerPersonKopecks: {anyOf: [{type: integer, minimum: 0}, {type: 'null'}]}
+        minimumPerPersonKopecks: {anyOf: [{type: integer, minimum: 0}, {type: 'null'}]}
+    Conditions:
+      description: >-
+        Общие сведения об игре. До публикации проверить будущий старт, конец позже старта, площадку
+        и адрес для OFFLINE или публичные инструкции для ONLINE. При неизвестном окончании игра
+        длится три часа.
+      type: object
+      additionalProperties: false
+      required: [title, organizer, series, league, number, season, startsAt, endsAt, format, venue, address, instructions, price, organizerLimit, organizerUrl]
+      properties:
+        title: {type: string, minLength: 1}
+        organizer: {anyOf: [{type: string}, {type: 'null'}]}
+        series: {anyOf: [{type: string}, {type: 'null'}]}
+        league: {anyOf: [{type: string}, {type: 'null'}]}
+        number: {anyOf: [{type: string}, {type: 'null'}]}
+        season: {anyOf: [{type: string}, {type: 'null'}]}
+        startsAt: {$ref: '#/components/schemas/Instant'}
+        endsAt: {anyOf: [{$ref: '#/components/schemas/Instant'}, {type: 'null'}]}
+        format: {type: string, enum: [OFFLINE, ONLINE, UNKNOWN]}
+        venue: {anyOf: [{type: string}, {type: 'null'}]}
+        address: {anyOf: [{type: string}, {type: 'null'}]}
+        instructions: {anyOf: [{type: string}, {type: 'null'}]}
+        price: {$ref: '#/components/schemas/Price'}
+        organizerLimit: {anyOf: [{type: integer, minimum: 1}, {type: 'null'}]}
+        organizerUrl: {anyOf: [{$ref: '#/components/schemas/Link'}, {type: 'null'}]}
+    Roster:
+      description: >-
+        capacity — рабочий предел. При CONFIRMED с числом мест взять минимум желаемого лимита и
+        подтверждённых мест. При превышении остановить добавление и продвижение, сохранить выход до
+        старта.
+      type: object
+      additionalProperties: false
+      required: [mainCount, capacity, waitingCount]
+      properties:
+        mainCount: {type: integer, minimum: 0}
+        capacity: {type: integer, minimum: 1}
+        waitingCount: {type: integer, minimum: 0}
+    Registration:
+      description: >-
+        Позиция только в резерве, от 1. Продвижение сохраняет registrationId. Новый вход после LEFT
+        создаёт новый ID.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [registrationId, status, position]
+          properties:
+            registrationId: {$ref: '#/components/schemas/Id'}
+            status: {const: WAITLIST}
+            position: {type: integer, minimum: 1}
+        - type: object
+          additionalProperties: false
+          required: [registrationId, status, position]
+          properties:
+            registrationId: {$ref: '#/components/schemas/Id'}
+            status: {type: string, enum: [MAIN, LEFT]}
+            position: {type: 'null'}
+    RegistrationChange:
+      description: >-
+        При выходе вернуть снятую запись LEFT и счётчики после всех продвижений.
+      type: object
+      additionalProperties: false
+      required: [teamId, gameId, registration, roster, bookingStatus, rosterVersion, message]
+      properties:
+        teamId: {$ref: '#/components/schemas/Id'}
+        gameId: {$ref: '#/components/schemas/Id'}
+        registration: {$ref: '#/components/schemas/Registration'}
+        roster: {$ref: '#/components/schemas/Roster'}
+        bookingStatus: {$ref: '#/components/schemas/BookingStatus'}
+        rosterVersion: {$ref: '#/components/schemas/Version'}
+        message: {type: string, minLength: 1}
+    Actions:
+      description: >-
+        canJoin включает резерв. До старта при CONFIRMED предупреждать основного участника о
+        последствиях выхода. Поля вычисляет сервер с учётом времени, состояний и
+        прав.
+      type: object
+      additionalProperties: false
+      required: [canJoin, canLeave, canManage, canRemind, canCancel, warnBeforeLeave]
+      properties:
+        canJoin: {type: boolean}
+        canLeave: {type: boolean}
+        canManage: {type: boolean}
+        canRemind: {type: boolean}
+        canCancel: {type: boolean}
+        warnBeforeLeave: {type: boolean}
+    Person:
+      type: object
+      additionalProperties: false
+      required: [memberId, displayName]
+      properties:
+        memberId: {$ref: '#/components/schemas/Id'}
+        displayName: {type: string, minLength: 1}
+    Participant:
+      description: >-
+        У гостя memberId равен null. ID регистрации служит также для отметки
+        явки.
+      type: object
+      additionalProperties: false
+      required: [registrationId, memberId, displayName]
+      properties:
+        registrationId: {$ref: '#/components/schemas/Id'}
+        memberId: {anyOf: [{$ref: '#/components/schemas/Id'}, {type: 'null'}]}
+        displayName: {type: string, minLength: 1}
+    Lineup:
+      description: >-
+        Массивы в порядке записи, без LEFT. Индекс в waitlist плюс один равен
+        позиции.
+      type: object
+      additionalProperties: false
+      required: [main, waitlist]
+      properties:
+        main: {type: array, items: {$ref: '#/components/schemas/Participant'}}
+        waitlist: {type: array, items: {$ref: '#/components/schemas/Participant'}}
+    Snapshot:
+      description: >-
+        Имена и порядок фиксируются на старте либо при более ранней отмене. Условия и бронь архивной
+        игры также неизменяемы.
+      type: object
+      additionalProperties: false
+      required: [frozenAt, captain, lineup]
+      properties:
+        frozenAt: {$ref: '#/components/schemas/Instant'}
+        captain: {anyOf: [{$ref: '#/components/schemas/Person'}, {type: 'null'}]}
+        lineup: {$ref: '#/components/schemas/Lineup'}
+    Game:
+      description: >-
+        version относится к условиям и управлению игрой, rosterVersion только к составу. При нуле в
+        составе estimate равен null. Для архива условия, капитан и счётчики из снимка. Итоги
+        отдельно, только у FINISHED. Число пришедших равно длине attendedRegistrationIds.
+      type: object
+      additionalProperties: false
+      required: [teamId, teamName, gameId, timeZone, status, conditions, captain, bookingStatus, confirmedSeats, bookingAtRisk, roster, rosterVersion, minToBook, waitlistEnabled, estimate, note, myRegistration, actions, version, archivedAt, cancellationReason, result, canEditResult]
+      if:
+        properties:
+          status: {const: FINISHED}
+      else:
+        properties:
+          result: {type: 'null'}
+          canEditResult: {const: false}
+      properties:
+        teamId: {$ref: '#/components/schemas/Id'}
+        teamName: {type: string, minLength: 1}
+        gameId: {$ref: '#/components/schemas/Id'}
+        timeZone: {type: string, minLength: 1}
+        status: {$ref: '#/components/schemas/GameStatus'}
+        conditions: {$ref: '#/components/schemas/Conditions'}
+        captain: {anyOf: [{$ref: '#/components/schemas/Person'}, {type: 'null'}]}
+        bookingStatus: {$ref: '#/components/schemas/BookingStatus'}
+        confirmedSeats: {anyOf: [{type: integer, minimum: 1}, {type: 'null'}]}
+        bookingAtRisk: {type: boolean}
+        roster: {$ref: '#/components/schemas/Roster'}
+        rosterVersion: {type: integer, minimum: 0}
+        minToBook: {type: integer, minimum: 1}
+        waitlistEnabled: {type: boolean}
+        estimate: {anyOf: [{$ref: '#/components/schemas/Estimate'}, {type: 'null'}]}
+        note: {anyOf: [{type: string}, {type: 'null'}]}
+        myRegistration: {anyOf: [{$ref: '#/components/schemas/Registration'}, {type: 'null'}]}
+        actions: {$ref: '#/components/schemas/Actions'}
+        version: {$ref: '#/components/schemas/Version'}
+        archivedAt: {anyOf: [{$ref: '#/components/schemas/Instant'}, {type: 'null'}]}
+        cancellationReason: {anyOf: [{type: string}, {type: 'null'}]}
+        result: {anyOf: [{$ref: '#/components/schemas/Result'}, {type: 'null'}]}
+        canEditResult: {type: boolean}
+    GameDetail:
+      description: >-
+        В архиве вернуть snapshot и lineup = null. В расписании вернуть текущий lineup
+        (после старта он зафиксирован) и snapshot = null. management только при праве управления.
+      type: object
+      additionalProperties: false
+      required: [game, lineup, snapshot, management]
+      if:
+        properties:
+          game:
+            type: object
+            properties:
+              status: {enum: [FINISHED, CANCELLED]}
+      then:
+        properties:
+          snapshot: {type: object}
+          lineup: {type: 'null'}
+      else:
+        properties:
+          snapshot: {type: 'null'}
+          lineup: {type: object}
+      properties:
+        game: {$ref: '#/components/schemas/Game'}
+        lineup: {anyOf: [{$ref: '#/components/schemas/Lineup'}, {type: 'null'}]}
+        snapshot: {anyOf: [{$ref: '#/components/schemas/Snapshot'}, {type: 'null'}]}
+        management: {anyOf: [{$ref: '#/components/schemas/Management'}, {type: 'null'}]}
+    Management:
+      description: >-
+        Желаемый предел команды до учёта брони.
+      type: object
+      additionalProperties: false
+      required: [capacity, bookingDeadlineAt, reminders, catalogEventId, bookingUpdatedAt, bookingUpdatedBy]
+      properties:
+        capacity: {type: integer, minimum: 1}
+        bookingDeadlineAt: {anyOf: [{$ref: '#/components/schemas/Instant'}, {type: 'null'}]}
+        reminders: {$ref: '#/components/schemas/Reminders'}
+        catalogEventId: {anyOf: [{$ref: '#/components/schemas/Id'}, {type: 'null'}]}
+        bookingUpdatedAt: {anyOf: [{$ref: '#/components/schemas/Instant'}, {type: 'null'}]}
+        bookingUpdatedBy: {anyOf: [{$ref: '#/components/schemas/Person'}, {type: 'null'}]}
+    GamesPage:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Game'}}
+        nextCursor: {anyOf: [{type: string, minLength: 1}, {type: 'null'}]}
+    PersonalGame:
+      description: >-
+        myRegistration всегда заполнена. Пересечения только с собственными действующими записями в
+        доступных командах.
+      type: object
+      additionalProperties: false
+      required: [game, overlaps]
+      properties:
+        game: {$ref: '#/components/schemas/Game'}
+        overlaps: {type: array, items: {$ref: '#/components/schemas/Overlap'}}
+    Overlap:
+      description: >-
+        Личное предупреждение без блокировки. При резерве пометить возможное
+        пересечение.
+      type: object
+      additionalProperties: false
+      required: [teamId, gameId, status]
+      properties:
+        teamId: {$ref: '#/components/schemas/Id'}
+        gameId: {$ref: '#/components/schemas/Id'}
+        status: {type: string, enum: [MAIN, WAITLIST]}
+    PersonalPage:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/PersonalGame'}}
+        nextCursor: {anyOf: [{type: string, minLength: 1}, {type: 'null'}]}
+    ManagedGames:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Game'}}
+    Result:
+      description: >-
+        До сохранения весь result равен null. Сохранённый пустой список означает нулевую явку. Ноль
+        баллов — известный результат. Три числовых поля независимы.
+      type: object
+      additionalProperties: false
+      required: [score, place, totalTeams, attendedRegistrationIds, version, updatedAt]
+      properties:
+        score: {anyOf: [{type: number, minimum: 0}, {type: 'null'}]}
+        place: {anyOf: [{type: integer, minimum: 1}, {type: 'null'}]}
+        totalTeams: {anyOf: [{type: integer, minimum: 1}, {type: 'null'}]}
+        attendedRegistrationIds: {type: array, uniqueItems: true, items: {$ref: '#/components/schemas/Id'}}
+        version: {$ref: '#/components/schemas/Version'}
+        updatedAt: {$ref: '#/components/schemas/Instant'}
+    SaveResult:
+      description: >-
+        Первое сохранение с expectedVersion = 0, правка с result.version. Все поля обязательны. Если
+        известны оба значения, place ≤ totalTeams. Допустимы только уникальные регистрации из main и
+        waitlist снимка этой игры, включая гостей. Нарушение даёт 422.
+      type: object
+      additionalProperties: false
+      required: [score, place, totalTeams, attendedRegistrationIds, expectedVersion]
+      properties:
+        score: {anyOf: [{type: number, minimum: 0}, {type: 'null'}]}
+        place: {anyOf: [{type: integer, minimum: 1}, {type: 'null'}]}
+        totalTeams: {anyOf: [{type: integer, minimum: 1}, {type: 'null'}]}
+        attendedRegistrationIds: {type: array, uniqueItems: true, items: {$ref: '#/components/schemas/Id'}}
+        expectedVersion: {$ref: '#/components/schemas/ExpectedVersion'}
+    Reminders:
+      description: >-
+        Время в день игры по зоне команды, null выключает это напоминание.
+      type: object
+      additionalProperties: false
+      required: [localTime, dayBefore, twoHoursBefore]
+      properties:
+        localTime: {anyOf: [{type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}, {type: 'null'}]}
+        dayBefore: {type: boolean}
+        twoHoursBefore: {type: boolean}
+    Defaults:
+      description: >-
+        1 ≤ minToBook ≤ capacity. Срок подачи задаётся в минутах до старта.
+      type: object
+      additionalProperties: false
+      required: [minToBook, capacity, waitlistEnabled, deadlineMinutesBeforeStart, reminders, showPrice, showAddress]
+      properties:
+        minToBook: {type: integer, minimum: 1}
+        capacity: {type: integer, minimum: 1}
+        waitlistEnabled: {type: boolean}
+        deadlineMinutesBeforeStart: {anyOf: [{type: integer, minimum: 1}, {type: 'null'}]}
+        reminders: {$ref: '#/components/schemas/Reminders'}
+        showPrice: {type: boolean}
+        showAddress: {type: boolean}
+    Settings:
+      type: object
+      additionalProperties: false
+      required: [city, timeZone, providers, favoriteOrganizers, favoriteLeagues, defaults, version, pin]
+      properties:
+        city: {type: string, minLength: 1}
+        timeZone: {type: string, minLength: 1}
+        providers: {type: array, items: {type: string, minLength: 1}}
+        favoriteOrganizers: {type: array, items: {type: string, minLength: 1}}
+        favoriteLeagues: {type: array, items: {type: string, minLength: 1}}
+        defaults: {$ref: '#/components/schemas/Defaults'}
+        version: {$ref: '#/components/schemas/Version'}
+        pin: {$ref: '#/components/schemas/Pin'}
+    EditSettings:
+      description: >-
+        Вложенные объекты заменяются целиком. Отключение требует отдельного запроса администратора
+        без других правок.
+      type: object
+      additionalProperties: false
+      required: [expectedVersion]
+      minProperties: 2
+      properties:
+        expectedVersion: {$ref: '#/components/schemas/Version'}
+        city: {type: string, minLength: 1}
+        timeZone: {type: string, minLength: 1}
+        providers: {type: array, items: {type: string, minLength: 1}}
+        favoriteOrganizers: {type: array, items: {type: string, minLength: 1}}
+        favoriteLeagues: {type: array, items: {type: string, minLength: 1}}
+        defaults: {$ref: '#/components/schemas/Defaults'}
+        disconnect: {const: true}
+    Template:
+      type: object
+      additionalProperties: false
+      required: [key, version, organizer, series, league, favorite, captainId, defaults]
+      properties:
+        key: {type: string, minLength: 1}
+        version: {$ref: '#/components/schemas/Version'}
+        organizer: {type: string, minLength: 1}
+        series: {type: string, minLength: 1}
+        league: {anyOf: [{type: string}, {type: 'null'}]}
+        favorite: {type: boolean}
+        captainId: {anyOf: [{$ref: '#/components/schemas/Id'}, {type: 'null'}]}
+        defaults: {$ref: '#/components/schemas/Defaults'}
+    Templates:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Template'}}
+    SaveTemplate:
+      type: object
+      additionalProperties: false
+      required: [expectedVersion, organizer, series, league, favorite, captainId, defaults]
+      properties:
+        expectedVersion: {$ref: '#/components/schemas/ExpectedVersion'}
+        organizer: {type: string, minLength: 1}
+        series: {type: string, minLength: 1}
+        league: {anyOf: [{type: string}, {type: 'null'}]}
+        favorite: {type: boolean}
+        captainId: {anyOf: [{$ref: '#/components/schemas/Id'}, {type: 'null'}]}
+        defaults: {$ref: '#/components/schemas/Defaults'}
+    GameFields:
+      description: >-
+        Только явные изменения. captainId — ID активного членства. Проверить 1 ≤ minToBook ≤
+        capacity ≤ известный лимит организатора. Для исправления лимита источника требуется
+        пояснение. Срок заявки раньше старта.
+      type: object
+      additionalProperties: false
+      properties:
+        title: {type: string, minLength: 1}
+        organizer: {anyOf: [{type: string}, {type: 'null'}]}
+        series: {anyOf: [{type: string}, {type: 'null'}]}
+        league: {anyOf: [{type: string}, {type: 'null'}]}
+        number: {anyOf: [{type: string}, {type: 'null'}]}
+        season: {anyOf: [{type: string}, {type: 'null'}]}
+        startsAt: {$ref: '#/components/schemas/Instant'}
+        endsAt: {anyOf: [{$ref: '#/components/schemas/Instant'}, {type: 'null'}]}
+        format: {type: string, enum: [ONLINE, OFFLINE]}
+        venue: {anyOf: [{type: string}, {type: 'null'}]}
+        address: {anyOf: [{type: string}, {type: 'null'}]}
+        instructions: {anyOf: [{type: string}, {type: 'null'}]}
+        price: {$ref: '#/components/schemas/Price'}
+        organizerLimit: {anyOf: [{type: integer, minimum: 1}, {type: 'null'}]}
+        limitCorrectionReason: {type: string, minLength: 1}
+        organizerUrl: {anyOf: [{$ref: '#/components/schemas/Link'}, {type: 'null'}]}
+        minToBook: {type: integer, minimum: 1}
+        capacity: {type: integer, minimum: 1}
+        captainId: {$ref: '#/components/schemas/Id'}
+        bookingDeadlineAt: {anyOf: [{$ref: '#/components/schemas/Instant'}, {type: 'null'}]}
+        waitlistEnabled: {type: boolean}
+        reminders: {$ref: '#/components/schemas/Reminders'}
+        note: {anyOf: [{type: string}, {type: 'null'}]}
+    CreateDraft:
+      description: >-
+        Для ручной игры передать как минимум название и старт. Для импорта передать пару
+        catalogEventId и catalogVersion, в fields только локальные правки. joinCreator означает
+        запись создателя при публикации.
+      type: object
+      additionalProperties: false
+      required: [fields, joinCreator]
+      if:
+        required: [catalogEventId]
+      then:
+        required: [catalogVersion]
+      else:
+        not: {required: [catalogVersion]}
+        properties:
+          fields: {type: object, required: [title, startsAt]}
+      properties:
+        fields: {$ref: '#/components/schemas/GameFields'}
+        catalogEventId: {$ref: '#/components/schemas/Id'}
+        catalogVersion: {$ref: '#/components/schemas/Version'}
+        templateKey: {type: string, minLength: 1}
+        joinCreator: {type: boolean}
+    EditGame:
+      type: object
+      additionalProperties: false
+      required: [expectedVersion, fields]
+      properties:
+        expectedVersion: {$ref: '#/components/schemas/Version'}
+        fields: {$ref: '#/components/schemas/GameFields'}
+    AddRegistration:
+      description: >-
+        У гостя invitedBy ссылается на пригласившего участника своей команды.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [memberId]
+          properties:
+            memberId: {$ref: '#/components/schemas/Id'}
+        - type: object
+          additionalProperties: false
+          required: [guestName]
+          properties:
+            guestName: {type: string, minLength: 1}
+            invitedBy: {$ref: '#/components/schemas/Id'}
+    SetBooking:
+      description: >-
+        null при брони без числа мест и вне CONFIRMED. Если мест меньше порога, явно принять меньший
+        состав или изменить порог.
+      type: object
+      additionalProperties: false
+      required: [expectedVersion, status, confirmedSeats]
+      if:
+        properties:
+          status: {const: CONFIRMED}
+      else:
+        properties:
+          confirmedSeats: {type: 'null'}
+      properties:
+        expectedVersion: {$ref: '#/components/schemas/Version'}
+        status: {type: string, enum: [REQUESTED, CONFIRMED, DECLINED]}
+        confirmedSeats: {anyOf: [{type: integer, minimum: 1}, {type: 'null'}]}
+        acceptBelowMinimum: {type: boolean}
+    Cancel:
+      type: object
+      additionalProperties: false
+      required: [expectedVersion, reason]
+      properties:
+        expectedVersion: {$ref: '#/components/schemas/Version'}
+        reason: {anyOf: [{type: string, minLength: 1}, {type: 'null'}]}
+    DraftVersion:
+      type: object
+      additionalProperties: false
+      required: [gameId, expectedVersion]
+      properties:
+        gameId: {$ref: '#/components/schemas/Id'}
+        expectedVersion: {$ref: '#/components/schemas/Version'}
+    DraftBatch:
+      description: >-
+        Уникальные ID черновиков одной команды с версиями условий.
+      type: object
+      additionalProperties: false
+      required: [drafts]
+      properties:
+        drafts: {type: array, minItems: 1, uniqueItems: true, items: {$ref: '#/components/schemas/DraftVersion'}}
+    Preview:
+      description: >-
+        Непрозрачная версия команды, выбранных черновиков, списка опубликованных игр
+        и условий всех этих игр. Не зависит от счётчиков, rosterVersion и ревизии доставки.
+      type: object
+      additionalProperties: false
+      required: [teamId, teamName, previewVersion, games, pinText, compact, warnings]
+      properties:
+        teamId: {$ref: '#/components/schemas/Id'}
+        teamName: {type: string, minLength: 1}
+        previewVersion: {type: string, minLength: 1}
+        games: {type: array, items: {$ref: '#/components/schemas/Game'}}
+        pinText: {type: string, minLength: 1}
+        compact: {type: boolean}
+        warnings: {type: array, items: {type: string, minLength: 1}}
+    Publish:
+      description: >-
+        Повторить точный набор черновиков с версиями и передать previewVersion из
+        предпросмотра.
+      type: object
+      additionalProperties: false
+      required: [drafts, expectedPreviewVersion]
+      properties:
+        drafts: {type: array, minItems: 1, uniqueItems: true, items: {$ref: '#/components/schemas/DraftVersion'}}
+        expectedPreviewVersion: {type: string, minLength: 1}
+    Pin:
+      description: >-
+        PENDING означает сохранение в БД и ожидание доставки, DELIVERED — обновление в чате, FAILED
+        — нужна повторная доставка, UNKNOWN — проверить сообщение до повтора.
+      type: object
+      additionalProperties: false
+      required: [status, canPin, lastSuccessAt, scheduleRevision, renderedRevision]
+      properties:
+        status: {type: string, enum: [PENDING, DELIVERED, FAILED, UNKNOWN]}
+        canPin: {type: boolean}
+        lastSuccessAt: {anyOf: [{$ref: '#/components/schemas/Instant'}, {type: 'null'}]}
+        scheduleRevision: {type: integer, minimum: 0}
+        renderedRevision: {anyOf: [{type: integer, minimum: 0}, {type: 'null'}]}
+    Publication:
+      type: object
+      additionalProperties: false
+      required: [teamId, gameIds, pin]
+      properties:
+        teamId: {$ref: '#/components/schemas/Id'}
+        gameIds: {type: array, items: {$ref: '#/components/schemas/Id'}}
+        pin: {$ref: '#/components/schemas/Pin'}
+    Queued:
+      type: object
+      additionalProperties: false
+      required: [acceptedAt]
+      properties:
+        acceptedAt: {$ref: '#/components/schemas/Instant'}
+    Catalog:
+      type: object
+      additionalProperties: false
+      required: [items, sources]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/CatalogEvent'}}
+        sources: {type: array, items: {$ref: '#/components/schemas/SourceState'}}
+    SourceState:
+      type: object
+      additionalProperties: false
+      required: [provider, status, lastSuccessAt, warnings]
+      properties:
+        provider: {type: string, minLength: 1}
+        status: {type: string, enum: [OK, PARTIAL, FAILED]}
+        lastSuccessAt: {anyOf: [{$ref: '#/components/schemas/Instant'}, {type: 'null'}]}
+        warnings: {type: array, items: {type: string, minLength: 1}}
+    CatalogEvent:
+      description: >-
+        selectedGameId относится только к текущей команде. null означает, что событие ещё не
+        выбрано.
+      type: object
+      additionalProperties: false
+      required: [catalogEventId, version, conditions, timeZone, sourceUrls, favorite, selectedGameId, status, warnings]
+      properties:
+        catalogEventId: {$ref: '#/components/schemas/Id'}
+        version: {$ref: '#/components/schemas/Version'}
+        conditions: {$ref: '#/components/schemas/Conditions'}
+        timeZone: {type: string, minLength: 1}
+        sourceUrls: {type: array, items: {$ref: '#/components/schemas/Link'}}
+        favorite: {type: boolean}
+        selectedGameId: {anyOf: [{$ref: '#/components/schemas/Id'}, {type: 'null'}]}
+        status: {type: string, enum: [ACTIVE, CHECK_REQUIRED, CANCELLED]}
+        warnings: {type: array, items: {type: string, minLength: 1}}
+    Tasks:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Task'}}
+    Task:
+      description: >-
+        assigneeId — ID членства. Если решение требует изменения брони или состава, открыть игру. Не
+        закрывать сохраняющийся конфликт вручную.
+      type: object
+      additionalProperties: false
+      required: [taskId, teamId, gameId, assigneeId, kind, status, version, message, urgent, dueAt, decisions, sourceChange]
+      properties:
+        taskId: {$ref: '#/components/schemas/Id'}
+        teamId: {$ref: '#/components/schemas/Id'}
+        gameId: {anyOf: [{$ref: '#/components/schemas/Id'}, {type: 'null'}]}
+        assigneeId: {anyOf: [{$ref: '#/components/schemas/Id'}, {type: 'null'}]}
+        kind: {type: string, enum: [BOOK_NOW, SEAT_CONFLICT, LOW_ROSTER, BOOKING_DECLINED, BOOKING_DEADLINE, CHECK_BOOKING, NO_CAPTAIN, PIN_REPAIR, SOURCE_CHANGED, SOURCE_MISSING, SOURCE_CANCELLED, POSSIBLE_DUPLICATE]}
+        status: {$ref: '#/components/schemas/TaskStatus'}
+        version: {$ref: '#/components/schemas/Version'}
+        message: {type: string, minLength: 1}
+        urgent: {type: boolean}
+        dueAt: {anyOf: [{$ref: '#/components/schemas/Instant'}, {type: 'null'}]}
+        decisions: {type: array, items: {$ref: '#/components/schemas/Decision'}}
+        sourceChange: {anyOf: [{$ref: '#/components/schemas/SourceChange'}, {type: 'null'}]}
+    SourceChange:
+      description: >-
+        Версия задачи привязана к показанной разнице. Повторная правка источника обновляет задачу и
+        версию.
+      type: object
+      additionalProperties: false
+      required: [catalogEventId, catalogVersion, gameVersion, changes]
+      properties:
+        catalogEventId: {$ref: '#/components/schemas/Id'}
+        catalogVersion: {$ref: '#/components/schemas/Version'}
+        gameVersion: {$ref: '#/components/schemas/Version'}
+        changes: {type: array, items: {$ref: '#/components/schemas/FieldChange'}}
+    FieldChange:
+      description: >-
+        Отображаемые значения. Ручные поля с overridden сохраняются.
+      type: object
+      additionalProperties: false
+      required: [field, before, after, overridden]
+      properties:
+        field: {type: string, minLength: 1}
+        before: {anyOf: [{type: string}, {type: 'null'}]}
+        after: {anyOf: [{type: string}, {type: 'null'}]}
+        overridden: {type: boolean}
+    ResolveTask:
+      description: >-
+        Передать версию задачи и одно из разрешённых решений. Сервер применяет сохранённую
+        разницу.
+      type: object
+      additionalProperties: false
+      required: [expectedVersion, decision]
+      properties:
+        expectedVersion: {$ref: '#/components/schemas/Version'}
+        decision: {$ref: '#/components/schemas/Decision'}

@@ -1,0 +1,72 @@
+package telegram
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/url"
+	"time"
+)
+
+type Membership struct {
+	Token     string
+	Transport http.RoundTripper
+}
+
+var unavailable = errors.New("chat membership unavailable")
+
+type user struct {
+	ID        int64  `json:"id"`
+	IsBot     bool   `json:"is_bot"`
+	FirstName string `json:"first_name"`
+	LastName  string `json:"last_name"`
+	Username  string `json:"username"`
+}
+
+type member struct {
+	User     user   `json:"user"`
+	Status   string `json:"status"`
+	IsMember *bool  `json:"is_member"`
+	CanPin   bool   `json:"can_pin_messages"`
+	CanSend  *bool  `json:"can_send_messages"`
+}
+
+func (m member) present() (bool, error) {
+	switch m.Status {
+	case "creator", "administrator", "member":
+		return true, nil
+	case "restricted":
+		if m.IsMember != nil {
+			return *m.IsMember, nil
+		}
+	case "left", "kicked":
+		return false, nil
+	}
+	return false, unavailable
+}
+
+func (m member) canDeliver() bool {
+	// Group administrators can send by default. can_send_messages is
+	// normally only present for restricted members.
+	return m.Status == "administrator" && m.CanPin && (m.CanSend == nil || *m.CanSend)
+}
+
+func (m Membership) lookup(ctx context.Context, chatID, userID int64) (member, error) {
+	var result member
+	form := url.Values{"chat_id": {decimal(chatID)}, "user_id": {decimal(userID)}}
+	if m.call(ctx, "getChatMember", form, &result, 4*time.Second) != nil || result.User.ID != userID {
+		return member{}, unavailable
+	}
+	if _, err := result.present(); err != nil {
+		return member{}, err
+	}
+	return result, nil
+}
+
+func (m Membership) IsMember(ctx context.Context, chatID, userID int64) (bool, error) {
+	result, err := m.lookup(ctx, chatID, userID)
+	if err != nil {
+		return false, err
+	}
+	return result.present()
+}
