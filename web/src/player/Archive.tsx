@@ -15,6 +15,7 @@ type ArchiveProps = {
   filter: string;
   accessError: (error: unknown) => boolean;
   showSchedule: () => void;
+  resetTeam: () => void;
 };
 
 function months(items: Game[]) {
@@ -45,45 +46,57 @@ export function Archive(props: ArchiveProps) {
           {profile.me.teams.map(team => <option key={team.teamId} value={team.teamId}>{team.teamName}</option>)}
         </select>
       )}
-      <ArchiveFeed key={`${tab}/${filter}`} {...props} filter={filter} />
+      <ArchiveFeed key={`${tab}/${filter}`} {...props} filter={filter}
+        resetTeam={tab === 'mine' ? () => setPersonalTeam('') : props.resetTeam} />
     </div>
   );
 }
 
-function ArchiveFeed({ api, profile, tab, filter, accessError, showSchedule }: ArchiveProps) {
-  const [page, setPage] = useState<Schema['GamesPage']>();
-  const [request, setRequest] = useState<{ cursor?: string }>({});
+type ArchivePage = Schema['GamesPage'] & { depth: number; signal: AbortSignal };
+
+function ArchiveFeed({ api, profile, tab, filter, accessError, showSchedule, resetTeam }: ArchiveProps) {
+  const [page, setPage] = useState<ArchivePage>();
+  const [request, setRequest] = useState({ depth: 1 });
   const [pending, setPending] = useState(true);
   const [failed, setFailed] = useState(false);
   const [opened, setOpened] = useState<{ game: Game; results: boolean }>();
   const returnTo = useRef<string>(null);
-  const teamIds = profile.me.teams.map(team => team.teamId).join(',');
 
   useEffect(() => {
+    if (opened || profile.signal.aborted) return;
+    // Only "Show more" may reuse a cursor. A new profile refreshes every visible
+    // page from the start, so moved or removed games cannot leave stale entries.
+    const current = page?.signal === profile.signal ? page : undefined;
+    if (current && current.depth >= request.depth) return;
     const controller = new AbortController();
-    const { signal } = controller;
-    const available = new Set(teamIds.split(','));
-    loadArchivePage(api, tab, filter, request.cursor, signal).then(
-      next => {
-        if (signal.aborted) return;
-        setPage(current => {
-          const unique = new Map(current?.items.map(game => [gameKey(game), game]));
-          for (const game of next.items) {
-            if (isArchivedGame(game) && available.has(game.teamId) && (!filter || game.teamId === filter)
-              && !unique.has(gameKey(game))) unique.set(gameKey(game), game);
-          }
-          return { items: [...unique.values()], nextCursor: next.nextCursor };
-        });
-        setPending(false);
-      },
-      error => {
-        if (signal.aborted || accessError(error)) return;
-        setPending(false);
-        setFailed(true);
-      },
-    );
+    const signal = AbortSignal.any([profile.signal, controller.signal]);
+
+    async function load() {
+      const available = new Set(profile.me.teams.map(team => team.teamId));
+      const unique = new Map(current?.items.map(game => [gameKey(game), game]));
+      let cursor = current?.nextCursor;
+      for (let depth = current?.depth ?? 0; depth < request.depth; depth++) {
+        const next = await loadArchivePage(api, tab, filter, cursor ?? undefined, signal);
+        signal.throwIfAborted();
+        for (const game of next.items) {
+          if (isArchivedGame(game) && available.has(game.teamId) && (!filter || game.teamId === filter)
+            && !unique.has(gameKey(game))) unique.set(gameKey(game), game);
+        }
+        cursor = next.nextCursor;
+        if (!cursor) break;
+      }
+      setPage({ items: [...unique.values()], nextCursor: cursor ?? null, depth: request.depth, signal: profile.signal });
+      setFailed(false);
+      setPending(false);
+    }
+
+    void load().catch(error => {
+      if (signal.aborted || accessError(error)) return;
+      setPending(false);
+      setFailed(true);
+    });
     return () => controller.abort();
-  }, [api, tab, filter, teamIds, request, accessError]);
+  }, [api, tab, filter, profile, request, page, opened, accessError]);
 
   useLayoutEffect(() => {
     if (opened || !returnTo.current) return;
@@ -99,10 +112,10 @@ function ArchiveFeed({ api, profile, tab, filter, accessError, showSchedule }: A
     });
   }, []);
 
-  function fetchPage(cursor?: string) {
+  function fetchPage(depth: number) {
     setFailed(false);
     setPending(true);
-    setRequest({ cursor });
+    setRequest({ depth });
   }
 
   function open(game: Game, results = false) {
@@ -127,12 +140,15 @@ function ArchiveFeed({ api, profile, tab, filter, accessError, showSchedule }: A
       ))}
       {pending && <StateMessage kind="loading" title="Загружаем архив…" />}
       {failed && <StateMessage kind="error" title="Не удалось загрузить архив"
-        action={{ label: 'Повторить', onClick: () => fetchPage(request.cursor) }} />}
+        action={{ label: 'Повторить', onClick: () => fetchPage(request.depth) }} />}
       {!pending && !failed && page?.nextCursor && (
-        <button className="action archive-more" type="button" onClick={() => fetchPage(page.nextCursor ?? undefined)}>Показать ещё</button>
+        <button className="action archive-more" type="button" onClick={() => fetchPage(request.depth + 1)}>Показать ещё</button>
       )}
       {!pending && !failed && page && !page.nextCursor && page.items.length === 0 && (
-        <StateMessage kind="empty" title="В архиве пока нет игр" action={{ label: 'К расписанию', onClick: showSchedule }} />
+        <>
+          <StateMessage kind="empty" title="В архиве пока нет игр" action={{ label: 'К расписанию', onClick: showSchedule }} />
+          {filter && <button className="game-text-action" type="button" onClick={resetTeam}>Сбросить фильтры</button>}
+        </>
       )}
     </>
   );
@@ -167,7 +183,6 @@ function ArchiveDetail({ api, profile, game, personal, focusResults, accessError
       updateGame(value.game);
     }).catch(error => {
       if (signal.aborted || accessError(error)) return;
-      setDetail(undefined);
       setFailed(true);
     });
     return () => controller.abort();

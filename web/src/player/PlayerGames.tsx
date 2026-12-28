@@ -99,15 +99,16 @@ export function PlayerGames(props: PlayerGamesProps) {
         </button>
         <button type="button" aria-pressed={archived} onClick={() => showArchive(true)}>Архив</button>
       </div>}
-      {archived ? (
-        <Archive key={membership} api={session.api} profile={profile} tab={tab} filter={filter}
-          accessError={accessError} showSchedule={() => { showArchive(false); scheduleButton.current?.focus(); }} />
-      ) : <PlayerSchedule key={membership} {...props} />}
+      {archived && <Archive key={`archive:${membership}`} api={session.api} profile={profile} tab={tab} filter={filter}
+        resetTeam={props.resetTeam} accessError={accessError}
+        showSchedule={() => { showArchive(false); scheduleButton.current?.focus(); }} />}
+      <PlayerSchedule key={membership} {...props} archived={archived} />
     </div>
   );
 }
 
-function PlayerSchedule({ session, profile, tab, filter, opened, open, close, accessError, showAll, resetTeam }: PlayerGamesProps) {
+function PlayerSchedule({ session, profile, tab, filter, opened, open, close, accessError, showAll, resetTeam,
+  archived }: PlayerGamesProps & { archived: boolean }) {
   const [feeds, setFeeds] = useState<Feeds>({});
   const [failed, setFailed] = useState('');
   const [detail, setDetail] = useState<Detail>();
@@ -135,6 +136,7 @@ function PlayerSchedule({ session, profile, tab, filter, opened, open, close, ac
   const { observe } = registration;
 
   useEffect(() => {
+    if (archived) return;
     const controller = new AbortController();
     const signal = AbortSignal.any([profile.signal, controller.signal]);
     if (signal.aborted) return;
@@ -163,7 +165,7 @@ function PlayerSchedule({ session, profile, tab, filter, opened, open, close, ac
       },
     );
     return () => controller.abort();
-  }, [session, profile, tab, filter, viewKey, revision, accessError, observe]);
+  }, [session, profile, tab, filter, viewKey, revision, accessError, observe, archived]);
 
   useEffect(() => {
     if (!opened) return;
@@ -233,6 +235,9 @@ function PlayerSchedule({ session, profile, tab, filter, opened, open, close, ac
   const assigned = useMemo(() => items?.map(item => item.game).filter(g =>
     g.teamId === filter && g.actions.canManage && g.captain?.memberId === selectedTeam?.memberId) ?? [],
   [items, filter, selectedTeam]);
+
+  // Keep the registration command and its retry key alive while the archive is open.
+  if (archived) return null;
 
   return (
     <div className="player-games">

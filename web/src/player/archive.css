@@ -96,7 +96,7 @@
 .archive-card-section time { display: inline; font: inherit; color: inherit; }
 .archive-card-section :is(ul, ol) { margin: 0; padding-inline-start: 1.4em; }
 .archive-card-section small { color: var(--muted); }
-.archive-card-section summary { cursor: pointer; }
+.archive-card-section summary { min-height: 44px; cursor: pointer; }
 .archive-outcome { background: var(--tint); }
 .archive-card .archive-result-summary {
   display: flex;

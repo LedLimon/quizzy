@@ -98,6 +98,7 @@ test('shows the last personal entry once and separates original lineup, reserve 
   await expect(outcome).toContainText('Гость');
   await expect(outcome).not.toContainText(longName);
   await expect(original).toContainText(longName);
+  expect((await page.getByText('Исходный текст о цене').boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await expect(original.locator('ol li')).toHaveText(['Лена', 'Лиза']);
   await expect(page.getByText('2 100 ₽ за команду · Минимальный заказ 500 ₽ с человека')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
@@ -214,4 +215,92 @@ test('retries an archive page in place and clears the archive when direct access
   await expect(page.getByRole('alert')).toContainText('Нет доступа');
   await expect(page.getByRole('article')).toHaveCount(0);
   await expect(page.getByRole('navigation')).toHaveCount(0);
+});
+
+test('refreshes both archive pages on poll and resume, replacing stale results and permissions', async ({ page }) => {
+  await page.clock.install();
+  const { personal } = await serveArchive(page);
+  const [north, cancelled] = personal.items;
+  const older = structuredClone(north);
+  older.game.gameId = '00000000-0000-4000-8000-000000000057';
+  older.game.conditions.title = 'Прошлый сезон';
+  older.game.conditions.startsAt = '2025-11-30T16:30:00Z';
+  let cursor = 'first';
+  await page.route('**/api/v1/me/games?view=archive', route =>
+    route.fulfill({ json: { ...personal, nextCursor: cursor } }));
+  await page.route('**/api/v1/me/games?view=archive&cursor=*', route => {
+    expect(new URL(route.request().url()).searchParams.get('cursor')).toBe(cursor);
+    return route.fulfill({ json: { items: [north, older], nextCursor: null } });
+  });
+
+  await page.goto('/');
+  await archiveView(page).tap();
+  await page.getByRole('button', { name: 'Показать ещё' }).tap();
+  await expect(page.getByRole('article')).toHaveCount(3);
+  const results = page.getByRole('button', { name: 'К итогам' });
+  await expect(results).toHaveCount(2);
+  cursor = 'second';
+  north.game.canEditResult = false;
+  north.game.result = null;
+  older.game.result!.score = 55;
+  await page.clock.runFor(15000);
+  const first = page.getByRole('article', { name: north.game.conditions.title });
+  const second = page.getByRole('article', { name: older.game.conditions.title });
+  await expect(second).toContainText('Баллы · 55');
+  await expect(first).not.toContainText('Баллы');
+  await expect(results).toHaveCount(1);
+
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  personal.items = [north];
+  older.game.canEditResult = false;
+  older.game.result = null;
+  await page.clock.runFor(30000);
+  await expect(second).toContainText('Баллы · 55');
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(page.getByText(cancelled.game.conditions.title)).toHaveCount(0);
+  await expect(page.getByRole('article')).toHaveCount(2);
+  await expect(second).not.toContainText('Баллы');
+  await expect(results).toHaveCount(0);
+});
+
+test('keeps archive details on a transient refresh failure, retries and clears them on access loss', async ({ page }) => {
+  await page.clock.install();
+  const { north } = await serveArchive(page);
+  await page.goto('/');
+  await archiveView(page).tap();
+  await page.getByRole('button', { name: north.game.conditions.title }).tap();
+  const snapshot = page.getByRole('region', { name: 'Запись на момент старта' });
+  await expect(snapshot).toBeVisible();
+  await page.route('**' + northPath, route => route.fulfill({ status: 500 }), { times: 1 });
+  await page.clock.runFor(15000);
+  await expect(page.getByRole('alert')).toContainText('Не удалось загрузить игру');
+  await expect(snapshot).toBeVisible();
+  north.game.result!.score = 51;
+  await page.getByRole('button', { name: 'Повторить' }).tap();
+  await expect(page.getByText('Баллы · 51')).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await page.route('**' + northPath, route => route.fulfill({ status: 403, json: { code: 'ROLE_REQUIRED' } }));
+  await page.clock.runFor(15000);
+  await expect(page.getByRole('alert')).toContainText('Нет доступа');
+  await expect(snapshot).toHaveCount(0);
+  await expect(page.getByRole('article')).toHaveCount(0);
+});
+
+test('resets empty archive team filters on both tabs without returning to the schedule', async ({ page }) => {
+  const { personal, teams } = await serveArchive(page);
+  personal.items = personal.items.filter(entry => entry.game.teamId === bridgesId);
+  teams.items = teams.items.filter(game => game.teamId === bridgesId);
+  teams.nextCursor = null;
+  await page.goto('/');
+  await archiveView(page).tap();
+  const team = page.getByRole('combobox', { name: 'Команда' });
+  for (const tab of ['mine', 'all']) {
+    if (tab === 'all') await all(page).tap();
+    await team.selectOption(northId);
+    await expect(page.getByRole('button', { name: 'К расписанию' })).toBeVisible();
+    await page.getByRole('button', { name: 'Сбросить фильтры' }).tap();
+    await expect(team).toHaveValue('');
+    await expect(page.getByRole('article', { name: 'Декабрьская отмена' })).toBeVisible();
+    await expect(archiveView(page)).toHaveAttribute('aria-pressed', 'true');
+  }
 });
