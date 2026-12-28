@@ -106,28 +106,34 @@ for (const refresh of ['poll', 'resume'] as const) {
   });
 }
 
-test('retains the draft and original version when a different team changes role', async ({ page }) => {
-  await page.clock.install();
-  const profile = structuredClone(me);
-  const updated = { ...result, version: 3, score: 60 };
-  const draft = { ...result, score: 55, attendedRegistrationIds: result.attendedRegistrationIds.slice(1) };
-  const { requests, detailReads, setLatest } = await serveResults(page, [
-    { request: requestFor(draft, result.version), error: 409, current: updated },
-  ], result, profile);
-  await edit(page).tap();
-  await score(page).fill('55');
-  await person(page, 'Дима').tap();
-  setLatest(updated);
-  Object.assign(profile.teams[1], { role: 'CAPTAIN', canManageTeam: true });
-  await page.clock.runFor(15000);
-  await expect.poll(() => detailReads.length).toBe(2);
-  await expect(score(page)).toHaveValue('55');
-  await expect(person(page, 'Дима')).not.toBeChecked();
-  await save(page).tap();
-  await expect(page.getByText('Итоги изменились', { exact: false })).toBeVisible();
-  await expect(score(page)).toHaveValue('60');
-  expect(requests).toHaveLength(1);
-});
+for (const change of ['role', 'removal', 'addition', 'replacement']) {
+  test(`retains the draft and original version after a different team's membership change: ${change}`, async ({ page }) => {
+    await page.clock.install();
+    const profile = structuredClone(me);
+    if (change === 'addition') profile.teams.pop();
+    const updated = { ...result, version: 3, score: 60 };
+    const draft = { ...result, score: 55, attendedRegistrationIds: result.attendedRegistrationIds.slice(1) };
+    const { requests, detailReads, setLatest } = await serveResults(page, [
+      { request: requestFor(draft, result.version), error: 409, current: updated },
+    ], result, profile);
+    await edit(page).tap();
+    await score(page).fill('55');
+    await person(page, 'Дима').tap();
+    setLatest(updated);
+    if (change === 'removal') profile.teams.splice(1, 1);
+    if (change === 'addition') profile.teams.push(me.teams[1]);
+    if (change === 'replacement') profile.teams[1].memberId = '00000000-0000-4000-8000-000000000033';
+    if (change === 'role') Object.assign(profile.teams[1], { role: 'CAPTAIN', canManageTeam: true });
+    await page.clock.runFor(15000);
+    await expect.poll(() => detailReads.length).toBe(2);
+    await expect(score(page)).toHaveValue('55');
+    await expect(person(page, 'Дима')).not.toBeChecked();
+    await save(page).tap();
+    await expect(page.getByText('Итоги изменились', { exact: false })).toBeVisible();
+    await expect(score(page)).toHaveValue('60');
+    expect(requests).toHaveLength(1);
+  });
+}
 
 test('keeps unsaved results and blocks writes if a permissions refresh fails', async ({ page }) => {
   await page.clock.install();
@@ -144,18 +150,65 @@ test('keeps unsaved results and blocks writes if a permissions refresh fails', a
   expect(requests).toHaveLength(0);
 });
 
-test('clears the open results editor when the game team disappears', async ({ page }) => {
+for (const change of ['removal', 'replacement']) {
+  test(`clears the editor and cached games on the game's own membership ${change}`, async ({ page }) => {
+    await page.clock.install();
+    const profile = structuredClone(me);
+    const { requests, detailReads } = await serveResults(page, [], null, profile);
+    await enter(page).tap();
+    await score(page).fill('55');
+    if (change === 'removal') profile.teams.shift();
+    else profile.teams[0].memberId = '00000000-0000-4000-8000-000000000033';
+    // Even when the new list is unavailable, the old one must be gone.
+    await page.route('**/api/v1/me/games?view=archive', route => route.fulfill({ status: 500 }), { times: 1 });
+    await page.clock.runFor(15000);
+    await expect(page.getByRole('alert')).toContainText('Не удалось загрузить архив');
+    await expect(save(page)).toHaveCount(0);
+    await expect(page.getByText(game.conditions.title)).toHaveCount(0);
+    expect(detailReads).toHaveLength(1);
+    expect(requests).toHaveLength(0);
+    await page.getByRole('button', { name: 'Повторить' }).tap();
+    if (change === 'removal') await expect(page.getByText('В архиве пока нет игр')).toBeVisible();
+    else await expect(enter(page)).toBeVisible();
+  });
+}
+
+test('restarts pagination on return without showing cached games of a former team', async ({ page }) => {
   await page.clock.install();
   const profile = structuredClone(me);
-  const { requests } = await serveResults(page, [], null, profile);
+  const { detailReads } = await serveResults(page, [], null, profile);
+  const other = { ...game, teamId: profile.teams[1].teamId, canEditResult: false,
+    conditions: { ...game.conditions, title: 'Игра другой команды' } };
+  const more = page.getByRole('button', { name: 'Показать ещё' });
+  const cursors: (string | null)[] = [];
+  let release!: () => void;
+  const delayed = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/v1/me/games?view=archive*', async route => {
+    const cursor = new URL(route.request().url()).searchParams.get('cursor');
+    cursors.push(cursor);
+    if (profile.teams.length === 1) await delayed;
+    const items = [{ game: cursor ? other : game, overlaps: [] }];
+    const nextCursor = cursor ? null : profile.teams.length === 1 ? 'new' : 'old';
+    await route.fulfill({ json: { items, nextCursor } });
+  });
+  await page.clock.runFor(15000);
+  await more.tap();
+  await expect(page.getByText(other.conditions.title)).toBeVisible();
   await enter(page).tap();
   await score(page).fill('55');
-  profile.teams = profile.teams.filter(team => team.teamId !== game.teamId);
+  profile.teams.pop();
   await page.clock.runFor(15000);
-  await expect(page.getByText('В архиве пока нет игр')).toBeVisible();
-  await expect(save(page)).toHaveCount(0);
-  await expect(page.getByText(game.conditions.title)).toHaveCount(0);
-  expect(requests).toHaveLength(0);
+  await expect.poll(() => detailReads.length).toBe(2);
+  await back(page).tap();
+  await expect(page.getByText('Загружаем архив…')).toBeVisible();
+  await expect(page.getByRole('article')).toHaveCount(0);
+  release();
+  await expect(enter(page)).toBeFocused();
+  await expect(more).toBeVisible();
+  await more.tap();
+  await expect(more).toHaveCount(0);
+  await expect(page.getByText(other.conditions.title)).toHaveCount(0);
+  expect(cursors).toEqual([null, 'old', null, 'new']);
 });
 
 for (const colorScheme of ['light', 'dark'] as const) {
