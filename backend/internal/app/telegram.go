@@ -43,6 +43,8 @@ func StartTelegram(ctx context.Context, mux *http.ServeMux, db *pgxpool.Pool, cf
 	}
 	syncPins := telegram.PinSync{Client: client, Render: schedule.RenderPin}
 	pins := delivery.Worker{Pool: db, Kind: "REFRESH_PIN", Prepare: syncPins.Prepare}
+	notifications := delivery.NotificationSender{MiniAppURL: cfg.MiniAppURL(), Send: client.SendNotification}
+	signals := notifications.Worker(db)
 	ctx, cancel := context.WithCancel(ctx)
 	var group sync.WaitGroup
 	if cfg.TelegramUpdateMode == "webhook" {
@@ -52,7 +54,8 @@ func StartTelegram(ctx context.Context, mux *http.ServeMux, db *pgxpool.Pool, cf
 	}
 	for range 2 {
 		group.Go(func() { updates.Run(ctx) })
-		group.Go(func() { runPins(ctx, pins) })
+		group.Go(func() { runDelivery(ctx, pins) })
+		group.Go(func() { runDelivery(ctx, signals) })
 	}
 	return func() {
 		cancel()
@@ -61,10 +64,10 @@ func StartTelegram(ctx context.Context, mux *http.ServeMux, db *pgxpool.Pool, cf
 }
 
 // Retry a lost database connection without stopping either inbox worker.
-func runPins(ctx context.Context, pins delivery.Worker) {
+func runDelivery(ctx context.Context, worker delivery.Worker) {
 	for ctx.Err() == nil {
-		if err := pins.Run(ctx); err != nil && ctx.Err() == nil {
-			slog.Warn("telegram pin processing failed")
+		if err := worker.Run(ctx); err != nil && ctx.Err() == nil {
+			slog.Warn("telegram delivery processing failed")
 		}
 		select {
 		case <-ctx.Done():

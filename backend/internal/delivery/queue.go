@@ -77,7 +77,7 @@ type Review struct {
 	TeamID  string
 	JobID   string
 	Attempt int
-	// Required after a move unless the notification was sent to this chat.
+	// Required for a private destination and after a group move.
 	CheckedChatID int64
 }
 
@@ -131,6 +131,13 @@ func (r Review) resolve(ctx context.Context, tx pgx.Tx, messageID *int64) error 
 			return ErrStaleReview
 		}
 	} else {
+		// Looking at the group cannot establish that a DM is absent.
+		if attempted != nil && *attempted > 0 {
+			if r.CheckedChatID != *attempted {
+				return ErrStaleReview
+			}
+			chatID = *attempted
+		}
 		// An unbound pre-upgrade attempt is safe to identify by job alone
 		// only if the team has never changed chats.
 		needsChat := attempted == nil && moved || attempted != nil && *attempted != chatID
