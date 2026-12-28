@@ -25,7 +25,8 @@ func StartTelegram(ctx context.Context, mux *http.ServeMux, db *pgxpool.Pool, cf
 	if !cfg.ExternalDeliveryEnabled {
 		return func() {}, nil
 	}
-	client := telegram.Client{Membership: telegram.Membership{Token: cfg.TelegramBotToken}, Username: cfg.TelegramBotUsername}
+	members := telegram.Membership{Token: cfg.TelegramBotToken, TestChatIDs: cfg.TestChatIDs}
+	client := telegram.Client{Membership: members, Username: cfg.TelegramBotUsername}
 	var webhookURL string
 	if cfg.TelegramUpdateMode == "webhook" {
 		webhookURL = strings.TrimRight(cfg.PublicBaseURL, "/") + webhookPath

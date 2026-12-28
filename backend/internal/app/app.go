@@ -18,7 +18,8 @@ import (
 func New(db *pgxpool.Pool, cfg config.Config, now func() time.Time) *http.ServeMux {
 	mux := http.NewServeMux()
 	botToken := cfg.TelegramBotToken
-	access := teams.Access{Pool: db, Members: telegram.Membership{Token: botToken}, Now: now}
+	members := telegram.Membership{Token: botToken, TestChatIDs: cfg.TestChatIDs}
+	access := teams.Access{Pool: db, Members: members, Now: now}
 	sessions := identity.Sessions{Pool: db, Teams: access, BotToken: botToken, Now: now}
 	api.RegisterAuth(mux, sessions)
 	api.RegisterManagement(mux, sessions)
