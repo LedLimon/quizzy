@@ -124,12 +124,14 @@ async function compile(dir: string) {
 }
 
 export type Backend = {
+  startedAt: Date;
   url: string;
   bot: Awaited<ReturnType<typeof telegram>>;
   webhook(data: object): Promise<void>;
   idle(): Promise<void>;
+  catalog(scenario: 'initial' | 'move' | 'revision' | 'missing' | 'empty' | 'broken'): Promise<void>;
   deadline(gameId: string): Promise<void>;
-  verifySlots(gameId: string): Promise<void>;
+  verifySlots(gameId: string, previousStart?: string): Promise<void>;
   verifyRecovery(teamId: string): Promise<void>;
   finish(gameId: string): Promise<void>;
   race(gameId: string, act: () => Promise<unknown>): Promise<void>;
@@ -152,9 +154,10 @@ export const test = base.extend<{ backend: Backend; format: Format }, { binary: 
   format: ['rich', { option: true }],
   backend: [async ({ binary, format, request }, use) => {
     const bot = await telegram();
+    const startedAt = new Date();
     const server = spawn(binary, [], {
       env: {
-        ...process.env, E2E_PIN_FORMAT: format, E2E_BOT_PORT: bot.port,
+        ...process.env, E2E_WEEK_NOW: startedAt.toISOString(), E2E_PIN_FORMAT: format, E2E_BOT_PORT: bot.port,
         // Ryuk runs in a Linux container even when the host uses a named pipe.
         ...(process.platform === 'win32' && { TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE: '/var/run/docker.sock' }),
       },
@@ -178,7 +181,7 @@ export const test = base.extend<{ backend: Backend; format: Format }, { binary: 
       const url = await read();
       expect(url).toMatch(/^https:\/\/127\.0\.0\.1:\d+$/);
       await use({
-        url, bot,
+        url, bot, startedAt,
         async webhook(data) {
           expect(bot.webhook.url).toBe(url + '/telegram/webhook');
           const response = await request.post(bot.webhook.url, {
@@ -187,8 +190,9 @@ export const test = base.extend<{ backend: Backend; format: Format }, { binary: 
           expect(response.status()).toBe(200);
         },
         idle: () => command('idle', 'idle'),
+        catalog: scenario => command('catalog ' + scenario, 'catalog'),
         deadline: gameId => command('deadline ' + gameId, 'deadline'),
-        verifySlots: gameId => command('slots ' + gameId, 'slots'),
+        verifySlots: (gameId, previousStart) => command(['slots', gameId, previousStart].filter(Boolean).join(' '), 'slots'),
         verifyRecovery: teamId => command('recovered ' + teamId, 'recovered'),
         finish: gameId => command('finish ' + gameId, 'finished'),
         async race(gameId, act) {

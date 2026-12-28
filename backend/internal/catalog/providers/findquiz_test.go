@@ -265,6 +265,7 @@ func TestFindQuizProvider(t *testing.T) {
 
 	for _, tt := range []struct{ name, listing, card string }{
 		{"changed listing markup", strings.ReplaceAll(listing, "fq-org-all-list", "new-list"), card},
+		{"browser check instead of listing", "<html><title>FindQuiz</title><body><script>/* browser check */</script></body></html>", card},
 		{"empty listing body", "", card},
 		{"unconfirmed event URL", strings.ReplaceAll(listing, findquizOrigin, "https://example.invalid"), card},
 		{"changed detail markup", listing, strings.ReplaceAll(card, "application/ld+json", "application/json")},
