@@ -83,6 +83,7 @@ func TestMembershipBeforeMigration(t *testing.T) {
 
 func TestRecoveryRechecksCandidate(t *testing.T) {
 	f := setup(t)
+	adminID := f.scalar(t, "SELECT id FROM team_member WHERE team_id=$1 AND role='ADMIN'", testutil.North)
 	ctx := t.Context()
 	at := f.sessions.Now().Unix()
 	b := &bot{pin: true, status: map[string]string{"5000000003": "administrator", "5000000005": "left", "1": "creator"}}
@@ -108,6 +109,19 @@ func TestRecoveryRechecksCandidate(t *testing.T) {
 		f.returnToNorth(t)
 	})
 	f.checkMember(t, northDima, "PLAYER:true")
+	// A rejected grant must not roll back a separately confirmed absence.
+	f.checkMember(t, adminID, "PLAYER:false")
+	link, err := f.sessions.Teams.CheckLink(ctx, "north", 5000000005)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.apply(t, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := link.Apply(ctx, tx)
+		return err
+	})
+	f.checkMember(t, adminID, "PLAYER:true")
+	version := f.scalar(t, "SELECT version::text FROM team_member WHERE id=$1", northDima)
+	f.admin.call(t, "PATCH", north+"members/"+northDima, `{"role":"ADMIN","expectedVersion":`+version+`}`, 403, "ROLE_REQUIRED")
 	check(testutil.DimaTelegram, func() {
 		f.transition(t, at, 11, true)
 	})
@@ -129,8 +143,14 @@ func TestRecoveryRechecksCandidate(t *testing.T) {
 		})
 	})
 	check(testutil.DimaTelegram, func() {
+		// Simulate an independent recovery, role edit and departure between
+		// preparation and apply. The previous grant has already been revoked.
+		f.exec(t, "UPDATE team_member SET role='ADMIN', active=true, version=version+1 WHERE id=$1", adminID)
 		version := f.scalar(t, "SELECT version::text FROM team_member WHERE id=$1", northDima)
 		f.admin.call(t, "PATCH", north+"members/"+northDima, `{"role":"CAPTAIN","expectedVersion":`+version+`}`, 200, "")
+		f.apply(t, func(ctx context.Context, tx pgx.Tx) error {
+			return teams.Depart(ctx, tx, northChat, 5000000005, at+1)
+		})
 	})
 	if n := f.scalar(t, "SELECT count(*)::text FROM audit_log WHERE action='ADMIN_RECOVERED'"); n != "0" {
 		t.Fatalf("stale recovery audits: %s", n)

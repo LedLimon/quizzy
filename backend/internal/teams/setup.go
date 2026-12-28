@@ -67,7 +67,6 @@ type SetupPlan struct {
 	checked         time.Time
 	candidate       setupCandidate
 	alreadyAdmin    bool
-	departed        map[string]int64
 	delivery        delivery.Enqueuer
 	timeZone        string
 }
@@ -121,7 +120,7 @@ func (c Connector) PrepareSetup(ctx context.Context, chatID, actorID int64) (Set
 	}
 	p := SetupPlan{chatID: chatID, actorID: actorID, origin: origin,
 		info: info, checked: checked, candidate: candidate,
-		departed: make(map[string]int64), delivery: c.Delivery, timeZone: "Europe/Moscow"}
+		delivery: c.Delivery, timeZone: "Europe/Moscow"}
 	if c.DefaultTimeZone != nil {
 		p.timeZone = c.DefaultTimeZone.String()
 	}
@@ -141,7 +140,13 @@ func (c Connector) PrepareSetup(ctx context.Context, chatID, actorID int64) (Set
 		if present {
 			return SetupPlan{}, ErrAdminExists
 		}
-		p.departed[a.ID] = a.Version
+		// A confirmed absence stands on its own, even if a different
+		// administrator is present, the lease expires or the candidate
+		// leaves before Apply. Commit it with the same version and chat
+		// checks used by RequireAccess, outside the grant transaction.
+		if _, err := c.Pool.Exec(ctx, deactivate, chatID, a.ID, a.Version, checked, true); err != nil {
+			return SetupPlan{}, err
+		}
 	}
 	return p, nil
 }
@@ -183,13 +188,7 @@ func (p SetupPlan) Apply(ctx context.Context, tx pgx.Tx) (Team, error) {
 		return Team{}, err
 	}
 	if !create {
-		// Compare versions again under the team lock. In particular, a new
-		// administrator or a returning member invalidates an earlier check.
-		for id, version := range p.departed {
-			if _, err := tx.Exec(ctx, deactivate, p.chatID, id, version, p.checked, true); err != nil {
-				return Team{}, err
-			}
-		}
+		// A new administrator may have been appointed during the checks.
 		var mine bool
 		err = tx.QueryRow(ctx, `
 			SELECT u.telegram_user_id = $2 FROM team_member m JOIN app_user u ON u.id = m.user_id
