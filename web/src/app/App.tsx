@@ -5,6 +5,8 @@ import logo from '../shared/quizzy.svg';
 import { prepareLogin, prepareLogout } from '../telegram/session';
 import type { Session } from '../telegram/session';
 import { Schedule } from './Schedule';
+import { CaptainSchedule } from '../captain/Schedule';
+import { TeamManagement } from '../captain/TeamManagement';
 
 type Pending =
   | { status: 'login'; login: ReturnType<typeof prepareLogin> }
@@ -62,7 +64,11 @@ export function App() {
 
   if (state.status === 'active') {
     const logout = () => setState({ status: 'logout', revoke: prepareLogout(state.session.api) });
-    return <Schedule session={state.session} expire={expire} logout={logout} />;
+    return <TeamManagement value={(team, accessError) => (
+      <CaptainSchedule key={team.teamId} team={team} api={state.session.api} accessError={accessError} />
+    )}>
+      <Schedule session={state.session} expire={expire} logout={logout} />
+    </TeamManagement>;
   }
 
   return (

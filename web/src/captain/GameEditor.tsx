@@ -1,0 +1,172 @@
+import { useState } from 'react';
+import type { Schema } from '../api/client';
+import { changedFields, domain, initialForm, priceText, readForm } from './form';
+import type { EditorData, Errors, Form } from './form';
+import { localTime, toInstant, when } from './time';
+
+type Props = {
+  data: EditorData;
+  save: (fields: Schema['GameFields'], form: Form) => void;
+  serverErrors: Errors;
+  clearError: () => void;
+};
+
+export function GameEditor({ data, save, serverErrors, clearError }: Props) {
+  const { team, templates, members, detail } = data;
+  const [initial] = useState(() => initialForm(data));
+  const [form, setForm] = useState(initial);
+  const [errors, setErrors] = useState<Errors>({});
+  const [review, setReview] = useState<Schema['GameFields']>();
+  const standard = initialForm({ ...data, detail: undefined });
+  const published = detail?.game.status === 'PUBLISHED';
+  const zone = team.timeZone;
+  const template = templates.find(t => t.key === form.templateKey);
+
+  function deadline(start: string, defaults: Schema['Defaults']) {
+    const time = toInstant(start, zone);
+    return time && defaults.deadlineMinutesBeforeStart
+      ? localTime(Date.parse(time) - defaults.deadlineMinutesBeforeStart * 60000, zone) : '';
+  }
+
+  function change(key: keyof Form, value: string | boolean) {
+    clearError();
+    setErrors({});
+    const next = { ...form, [key]: value };
+    const defaults = template?.defaults ?? data.defaults;
+    if (key === 'templateKey') {
+      const t = templates.find(t => t.key === value);
+      const values = initialForm(data, t);
+      const previous = initialForm(data, template);
+      for (const k of ['organizer', 'series', 'league', 'minToBook', 'capacity', 'waitlistEnabled',
+        'captainId', 'localTime', 'dayBefore', 'twoHoursBefore'] as const) {
+        if (form[k] === previous[k]) Object.assign(next, { [k]: values[k] });
+      }
+      if (form.bookingDeadlineAt === deadline(form.startsAt, defaults)) {
+        next.bookingDeadlineAt = deadline(form.startsAt, t?.defaults ?? data.defaults);
+      }
+    }
+    if (key === 'startsAt' && !detail && form.bookingDeadlineAt === deadline(form.startsAt, defaults)) {
+      next.bookingDeadlineAt = deadline(next.startsAt, defaults);
+    }
+    setForm(next);
+  }
+
+  const issue = (name: string) => errors[name] ?? serverErrors[name];
+  function field(key: keyof Form, label: string, type = 'text', options?: Record<string, string>) {
+    const error = issue(key);
+    const props = {
+      name: key, 'aria-label': label, 'aria-invalid': !!error,
+      'aria-describedby': error ? 'error-' + key : undefined,
+    };
+    const value = String(form[key]);
+    const checkbox = type === 'checkbox';
+    const modified = ['minToBook', 'capacity', 'localTime', 'dayBefore', 'twoHoursBefore', 'waitlistEnabled']
+      .includes(key) && form[key] !== standard[key];
+    return <div>
+      <label className={checkbox ? 'cap-check' : undefined}>
+        {checkbox && <input {...props} type="checkbox" checked={!!form[key]} onChange={e => change(key, e.target.checked)} />}
+        <span>{label}{modified && <small> · изменено</small>}</span>
+        {options ? <select {...props} value={value} onChange={e => change(key, e.target.value)}>
+          {Object.entries(options).map(([v, title]) => <option key={v} value={v}>{title}</option>)}
+        </select> : !checkbox && <input {...props}
+          type={type === 'decimal' ? 'text' : type} inputMode={type === 'decimal' ? 'decimal' : type === 'number' ? 'numeric' : undefined}
+          value={value} onChange={e => change(key, e.target.value)} />}
+      </label>
+      {error && <p className="cap-error" id={'error-' + key}>{error}</p>}
+    </div>;
+  }
+  const select = (key: keyof Form, label: string, options: Record<string, string>) => field(key, label, 'select', options);
+  const check = (key: keyof Form, label: string) => field(key, label, 'checkbox');
+
+  function submit() {
+    const result = readForm(form, data);
+    setErrors(result.errors);
+    if (Object.keys(result.errors).length) {
+      requestAnimationFrame(() => document.querySelector<HTMLElement>('.captain [aria-invalid="true"]')?.focus());
+      return;
+    }
+    const fields = detail ? changedFields(result.fields, readForm(initial, data).fields) : result.fields;
+    if (!Object.keys(fields).length) return setErrors({ form: 'Измените хотя бы одно поле' });
+    if (published && ['startsAt', 'endsAt', 'venue', 'address', 'format', 'instructions', 'price'].some(k => k in fields)) {
+      setReview(fields);
+      return;
+    }
+    save(fields, form);
+  }
+
+  if (review && !Object.keys(serverErrors).length) {
+    const current = readForm(form, data).fields;
+    return <section className="cap-panel" ref={el => { el?.scrollIntoView(); }}>
+      <h2>Предпросмотр уведомления</h2>
+      <p>Для состава и резерва команды «{team.teamName}»</p>
+      <strong>Условия игры «{current.title}» изменились</strong>
+      {[readForm(initial, data).fields, current].map((item, i) => <div key={i}>
+        <b>{i ? 'Теперь' : 'Было'}</b>
+        <p>{when(item.startsAt!, zone)}{item.endsAt && ' — ' + when(item.endsAt, zone)}</p>
+        <p>{item.format === 'ONLINE' ? 'Онлайн · ' + item.instructions : [item.venue, item.address].join(' · ')}</p>
+        <p>{priceText(item.price!)}</p>
+      </div>)}
+      <button className="cap-primary" onClick={() => save(review, form)}>Подтвердить изменения</button>
+      <button onClick={() => setReview(undefined)}>Вернуться к правке</button>
+    </section>;
+  }
+
+  const units = { PER_PERSON: 'С человека', PER_TEAM: 'За команду', UNKNOWN: 'Уточняется' };
+  const host = domain(form.organizerUrl.trim());
+  return <form className="cap-stack" noValidate onChange={() => setReview(undefined)}
+    onSubmit={event => { event.preventDefault(); submit(); }}>
+    <section className="cap-panel">
+      <h2>{detail ? 'Изменить игру' : 'Новая игра'}</h2>
+      {!detail && templates.length > 0 && select('templateKey', 'Шаблон', {
+        '': 'Настройки команды', ...Object.fromEntries(templates.map(t => [t.key, t.organizer + ' · ' + t.series])),
+      })}
+      {field('title', 'Название')}
+      {field('startsAt', 'Начало', 'datetime-local')}
+      {field('endsAt', 'Окончание', 'datetime-local')}
+      <small>Время команды · {zone}. Без окончания игра длится 3 часа.</small>
+      {select('format', 'Формат', { ...(form.format === 'UNKNOWN' ? { UNKNOWN: 'Выберите формат' } : {}), OFFLINE: 'Очно', ONLINE: 'Онлайн' })}
+      {form.format === 'ONLINE' ? <>
+        {field('instructions', 'Как подключиться')}
+        <small>Инструкции видны участникам. Не указывайте секретные коды.</small>
+      </> : <>{field('venue', 'Площадка')}{field('address', 'Адрес')}</>}
+    </section>
+    <section className="cap-panel">
+      <h2>Команда</h2>
+      {select('captainId', 'Капитан', { '': 'Выберите участника', ...Object.fromEntries(members.map(m => [m.memberId, m.displayName])) })}
+      {!detail && <>{check('joinCreator', 'Я тоже играю')}<small>Назначение капитана само по себе не занимает место.</small></>}
+      <div className="cap-pair">{field('minToBook', 'Минимум', 'number')}{field('capacity', 'Лимит', 'number')}</div>
+      {field('organizerLimit', 'Лимит организатора', 'number')}
+      {initial.organizerLimit && initial.organizerLimit !== form.organizerLimit && field('limitCorrectionReason', 'Причина исправления лимита')}
+      {check('waitlistEnabled', 'Вести резерв')}
+    </section>
+    <section className="cap-panel">
+      <h2>Стоимость</h2>
+      {select('unit', 'Цена', { ...units, FREE: 'Бесплатно' })}
+      {form.unit.startsWith('PER_') && field('amount', 'Стоимость, ₽', 'decimal')}
+      {select('kind', 'Доплата', { '': 'Нет', DEPOSIT: 'Депозит', MIN_ORDER: 'Минимальный заказ', OTHER: 'Другое' })}
+      {form.kind && <>
+        {select('extraUnit', 'Расчёт доплаты', units)}
+        {field('extraAmount', 'Доплата, ₽', 'decimal')}
+        {field('description', 'Пояснение к доплате')}
+      </>}
+      {field('sourceText', 'Исходный текст о цене')}
+    </section>
+    <section className="cap-panel">
+      <h2>Организатор и бронь</h2>
+      {field('organizer', 'Организатор')}{field('series', 'Серия')}{field('league', 'Лига')}
+      <div className="cap-pair">{field('number', 'Номер')}{field('season', 'Сезон')}</div>
+      {field('organizerUrl', 'Ссылка на игру или бронь', 'url')}
+      {host && <small><a target="_blank" rel="noreferrer" href={form.organizerUrl.trim()}>{host}</a> · Ссылка не подтверждает бронь</small>}
+      {field('bookingDeadlineAt', 'Срок подачи заявки', 'datetime-local')}
+    </section>
+    <section className="cap-panel">
+      <h2>Напоминания</h2>
+      {field('localTime', 'В день игры', 'time')}
+      <small>Оставьте время пустым, чтобы отключить.</small>
+      {check('dayBefore', 'За сутки')}{check('twoHoursBefore', 'За два часа')}
+      {field('note', 'Заметка')}
+    </section>
+    {Object.keys(errors).length > 0 && <p role="alert">{errors.form ?? 'Исправьте отмеченные поля'}</p>}
+    <button className="cap-primary" type="submit">{published ? 'Проверить изменения' : 'Сохранить черновик'}</button>
+  </form>;
+}

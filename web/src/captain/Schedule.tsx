@@ -1,0 +1,335 @@
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { ApiError } from '../api/client';
+import type { Client, Schema } from '../api/client';
+import { Icon } from '../shared/Icon';
+import { GameEditor } from './GameEditor';
+import type { EditorData, Errors, Form } from './form';
+import { Delivery, GameSummary, SchedulePreview } from './SchedulePreview';
+import { localTime, pinPeriod, shortDate, when } from './time';
+import './captain.css';
+
+type Props = {
+  api: Client;
+  team: Schema['Membership'];
+  accessError: (error: unknown) => boolean;
+};
+type Game = Schema['Game'];
+type Screen =
+  | { kind: 'schedule' }
+  | { kind: 'edit'; data: EditorData }
+  | { kind: 'cancel'; game: Game }
+  | { kind: 'preview'; preview: Schema['Preview']; drafts: Schema['DraftVersion'][] };
+
+export function CaptainSchedule(props: Props) {
+  const [open, setOpen] = useState(false);
+  return <>
+    <button className="action cap-entry" onClick={() => setOpen(true)}>
+      <Icon name="star" /> Управление
+    </button>
+    {open && createPortal(<Workspace {...props} close={() => setOpen(false)} />, document.body)}
+  </>;
+}
+
+function Workspace({ api, team, accessError, close }: Props & { close: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const controller = useRef<AbortController | null>(null);
+  const [screen, setScreen] = useState<Screen>({ kind: 'schedule' });
+  const [settings, setSettings] = useState<Schema['Settings']>();
+  const [games, setGames] = useState<Game[]>([]);
+  const [week, setWeek] = useState(0);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<Errors>({});
+  const [notice, setNotice] = useState('');
+  const [retry, setRetry] = useState<() => void>();
+  const { teamId, teamName, timeZone } = team;
+  const path = { teamId };
+  const { weeks, from, to } = pinPeriod(localTime(Date.now(), timeZone).slice(0, 10), timeZone);
+  const dayOf = (g: Game) => localTime(g.conditions.startsAt, timeZone).slice(0, 10);
+  const days = weeks[week] ?? weeks[0];
+  const drafts = games.filter(g => g.status === 'DRAFT' && selected.includes(g.gameId))
+    .map(g => ({ gameId: g.gameId, expectedVersion: g.version }));
+
+  function clearError() {
+    setFailure('');
+    setFieldErrors({});
+    setRetry(undefined);
+  }
+  function show(next: Screen, message = '') {
+    clearError();
+    setNotice(message);
+    setScreen(next);
+    dialog.current?.scrollTo(0, 0);
+  }
+  function back() {
+    if (screen.kind === 'schedule') close();
+    else show({ kind: 'schedule' });
+  }
+
+  async function readGames(signal: AbortSignal) {
+    const list = await api.get('/teams/{teamId}/manage/games', { path, query: { from, to } }, signal);
+    signal.throwIfAborted();
+    return list.items.filter(g => g.teamId === teamId && (g.status === 'DRAFT' || g.status === 'PUBLISHED'));
+  }
+
+  async function load(signal: AbortSignal) {
+    const [config, items] = await Promise.all([
+      api.get('/teams/{teamId}/settings', { path }, signal), readGames(signal),
+    ]);
+    signal.throwIfAborted();
+    setSettings(config);
+    setGames(items);
+  }
+
+  async function refreshPin(signal: AbortSignal) {
+    const config = await api.get('/teams/{teamId}/settings', { path }, signal);
+    setSettings(config);
+  }
+
+  async function afterChange(signal: AbortSignal, refresh: 'pin' | 'games') {
+    // Saving succeeded. A failed read must never trigger another write.
+    try {
+      if (refresh === 'pin') await refreshPin(signal);
+      else setGames(await readGames(signal));
+    } catch (error) {
+      if (!signal.aborted && !accessError(error)) {
+        setFailure('Изменения сохранены. Обновите расписание для проверки.');
+      }
+    }
+  }
+
+  // Keep the prepared command (including its idempotency key) for ambiguous network failures.
+  async function run(task: (signal: AbortSignal) => Promise<void>, repeat = false) {
+    if (controller.current) return;
+    const request = new AbortController();
+    controller.current = request;
+    const { signal } = request;
+    setBusy(true);
+    clearError();
+    setNotice('');
+    try {
+      if (repeat) {
+        const me = await api.get('/me', {}, signal);
+        if (!me.teams.some(t => t.teamId === teamId && t.memberId === team.memberId && t.canManageTeam)) {
+          throw new ApiError(403);
+        }
+        const current = await readGames(signal);
+        if (screen.kind === 'preview' && screen.drafts.every(d =>
+          current.some(g => g.gameId === d.gameId && g.status === 'PUBLISHED'))) {
+          setGames(current);
+          setSelected([]);
+          show({ kind: 'schedule' }, 'Игры уже опубликованы. Запись открыта.');
+          await afterChange(signal, 'pin');
+          return;
+        }
+      }
+      await task(signal);
+    } catch (error) {
+      if (signal.aborted || accessError(error)) return;
+      if (error instanceof ApiError && error.detail?.code === 'PIN_TOO_LARGE') {
+        show({ kind: 'schedule' });
+        setFailure('Закреп не помещается даже после сокращения. Выберите меньше игр. Текущий закреп сохранён.');
+      } else if (error instanceof ApiError && error.status === 409) {
+        setGames([]);
+        setSettings(undefined);
+        show({ kind: 'schedule' });
+        try {
+          await load(signal);
+          setFailure('Условия изменились. Загружены актуальные игры. Проверьте их и откройте предпросмотр заново.');
+        } catch (reloadError) {
+          if (!signal.aborted && !accessError(reloadError)) setFailure('Условия изменились. Обновите расписание.');
+        }
+      } else if (error instanceof ApiError && error.status === 422) {
+        const fields = error.detail?.fieldErrors ?? [];
+        setFieldErrors(Object.fromEntries(fields.map(e => {
+          const key = e.field.split('.').at(-1);
+          if (key === 'amountKopecks') return [e.field.includes('extra.') ? 'extraAmount' : 'amount', e.message];
+          if (key === 'unit' && e.field.includes('extra.')) return ['extraUnit', e.message];
+          return [key, e.message];
+        })));
+        setFailure([error.detail?.message ?? 'Проверьте условия', ...fields.map(e => e.message)].join(' '));
+        if (screen.kind === 'preview') setScreen({ kind: 'schedule' });
+      } else {
+        setFailure('Не удалось подтвердить результат. Повторите запрос.');
+        setRetry(() => () => run(task, true));
+      }
+    } finally {
+      if (controller.current === request) {
+        controller.current = null;
+        setBusy(false);
+      }
+    }
+  }
+
+  useEffect(() => {
+    const modal = dialog.current!;
+    modal.showModal();
+    void run(load);
+    return () => {
+      controller.current?.abort();
+      controller.current = null;
+      modal.close();
+    };
+  }, []);
+
+  function edit(game?: Game) {
+    void run(async signal => {
+      const [members, templates, detail] = await Promise.all([
+        api.get('/teams/{teamId}/members', { path }, signal),
+        api.get('/teams/{teamId}/templates', { path }, signal),
+        game && api.get('/teams/{teamId}/games/{gameId}', { path: { teamId, gameId: game.gameId } }, signal),
+      ]);
+      if (detail && (detail.game.teamId !== teamId || detail.game.gameId !== game?.gameId ||
+        !detail.game.actions.canManage || !detail.management || !['DRAFT', 'PUBLISHED'].includes(detail.game.status))) {
+        throw new ApiError(403);
+      }
+      show({ kind: 'edit', data: {
+        team, detail, defaults: settings!.defaults, members: members.items, templates: templates.items,
+      } });
+    });
+  }
+
+  function save(fields: Schema['GameFields'], form: Form) {
+    if (screen.kind !== 'edit') return;
+    const current = screen.data.detail?.game;
+    const send = current
+      ? api.command('patch', '/teams/{teamId}/games/{gameId}', {
+        path: { teamId, gameId: current.gameId }, body: { expectedVersion: current.version, fields },
+      })
+      : api.command('post', '/teams/{teamId}/games', {
+        path, body: { fields, joinCreator: form.joinCreator, templateKey: form.templateKey || undefined },
+      });
+    void run(async signal => {
+      const { game } = await send(signal);
+      if (game.teamId !== teamId || (current && game.gameId !== current.gameId)) {
+        accessError(new ApiError(403));
+        return;
+      }
+      const index = weeks.findIndex(w => w.includes(dayOf(game)));
+      setGames(old => [...old.filter(g => g.gameId !== game.gameId), ...(index >= 0 ? [game] : [])]);
+      if (index >= 0) setWeek(index);
+      if (game.status === 'DRAFT' && index >= 0) setSelected(ids => [...new Set([...ids, game.gameId])]);
+      show({ kind: 'schedule' }, index < 0 ? 'Сохранено за пределами 14 дней закрепа.' :
+        game.status === 'DRAFT' ? 'Черновик сохранён' : 'Изменения сохранены');
+      if (game.status === 'PUBLISHED') await afterChange(signal, 'pin');
+    });
+  }
+
+  function preview() {
+    const send = api.command('post', '/teams/{teamId}/schedule/preview', { path, body: { drafts } });
+    void run(async signal => {
+      const result = await send(signal);
+      if (result.teamId !== teamId || result.games.some(g => g.teamId !== teamId)) {
+        accessError(new ApiError(403));
+        return;
+      }
+      const included = games.filter(g => g.status === 'PUBLISHED' || selected.includes(g.gameId));
+      if (included.some(g => !result.games.some(r => r.gameId === g.gameId && r.version === g.version)) ||
+        result.games.some(g => g.status === 'DRAFT' && !selected.includes(g.gameId))) {
+        throw new ApiError(409);
+      }
+      show({ kind: 'preview', preview: result, drafts });
+    });
+  }
+
+  function publish() {
+    if (screen.kind !== 'preview') return;
+    const send = api.command('post', '/teams/{teamId}/schedule/publish', {
+      path, body: { drafts: screen.drafts, expectedPreviewVersion: screen.preview.previewVersion },
+    });
+    void run(async signal => {
+      const result = await send(signal);
+      if (result.teamId !== teamId) {
+        accessError(new ApiError(403));
+        return;
+      }
+      setSettings({ ...settings!, pin: result.pin });
+      setGames(old => old.filter(g => !result.gameIds.includes(g.gameId)));
+      setSelected([]);
+      show({ kind: 'schedule' }, 'Игры сохранены. Запись открыта.');
+      await afterChange(signal, 'games');
+    });
+  }
+
+  function cancel(game: Game) {
+    const send = api.command('post', '/teams/{teamId}/games/{gameId}/cancel', {
+      path: { teamId, gameId: game.gameId }, body: { expectedVersion: game.version, reason: reason.trim() },
+    });
+    void run(async signal => {
+      await send(signal);
+      setGames(old => old.filter(g => g.gameId !== game.gameId));
+      show({ kind: 'schedule' }, 'Игра отменена');
+      await afterChange(signal, 'pin');
+    });
+  }
+
+  function repair() {
+    const send = api.command('post', '/teams/{teamId}/pin/repair', { path });
+    void run(async signal => setSettings({ ...settings!, pin: await send(signal) }));
+  }
+
+  return <dialog className="captain shell" ref={dialog} aria-label="Управление расписанием"
+    onCancel={e => { e.preventDefault(); if (!busy) back(); }}>
+    <div className="shell-content cap-stack">
+      <div className="cap-top">
+        <button onClick={back} disabled={busy}>‹ {screen.kind === 'schedule' ? 'Все игры' : 'Расписание'}</button>
+        <strong>{teamName}</strong>
+      </div>
+      {notice && <p className="cap-notice">{notice}</p>}
+      {failure && <div role="alert" ref={el => { el?.scrollIntoView(); }}>
+        {failure}
+        {retry && <button className="action" onClick={retry}>Повторить запрос</button>}
+      </div>}
+      {busy && <p role="status">Загружаем…</p>}
+      <fieldset className="cap-stack" disabled={busy || !!retry}>
+        {screen.kind === 'schedule' && <>
+          <h1>Управление</h1>
+          {settings && <>
+            <small>{shortDate(weeks[0][0])} — {shortDate(weeks.at(-1)!.at(-1)!)} · {timeZone}</small>
+            <button className="cap-primary" onClick={() => edit()}>＋ Создать вручную</button>
+            <Delivery pin={settings.pin} repair={repair} refresh={() => run(refreshPin)} />
+            <div className="cap-weeks" aria-label="Недели закрепа">
+              {weeks.map((w, index) => <button key={w[0]} aria-pressed={days === w} onClick={() => setWeek(index)}>
+                {index === 0 ? 'Эта неделя' : index === 1 ? 'Следующая' : 'С ' + shortDate(w[0])}
+              </button>)}
+            </div>
+            {days.map(day => {
+              const items = games.filter(g => dayOf(g) === day).sort((a, b) => Date.parse(a.conditions.startsAt) - Date.parse(b.conditions.startsAt));
+              return <section key={day} className="cap-stack">
+                <div className="cap-date"><time dateTime={day}>
+                  {new Date(day).toLocaleDateString('ru-RU', { weekday: 'short', day: 'numeric', month: 'long', timeZone: 'UTC' })}
+                </time>{!items.length && <small>Нет игр</small>}</div>
+                {items.map(g => <article className="cap-panel cap-game" key={g.gameId}>
+                  {g.status === 'DRAFT' ? <label className="cap-check">
+                    <input type="checkbox" checked={selected.includes(g.gameId)} onChange={e =>
+                      setSelected(e.target.checked ? [...selected, g.gameId] : selected.filter(id => id !== g.gameId))} />
+                    Черновик · к публикации
+                  </label> : <strong>В расписании</strong>}
+                  <GameSummary game={g} games={games} />
+                  <div className="cap-buttons">
+                    {g.actions.canManage && <button className="action" onClick={() => edit(g)}>Изменить</button>}
+                    {g.status === 'PUBLISHED' && g.actions.canCancel && <button className="cap-error"
+                      onClick={() => { setReason(''); show({ kind: 'cancel', game: g }); }}>Отменить игру</button>}
+                  </div>
+                </article>)}
+              </section>;
+            })}
+            {drafts.length > 0 && <button className="cap-primary cap-preview" onClick={preview}>Предпросмотр · {drafts.length}</button>}
+          </>}
+          <button className="action" onClick={() => run(load)}>Обновить расписание</button>
+        </>}
+        {screen.kind === 'edit' && <GameEditor data={screen.data} save={save} serverErrors={fieldErrors} clearError={clearError} />}
+        {screen.kind === 'preview' && <SchedulePreview preview={screen.preview} drafts={screen.drafts} publish={publish} />}
+        {screen.kind === 'cancel' && <section className="cap-panel">
+          <h2>Отменить «{screen.game.conditions.title}» в «{teamName}»?</h2>
+          <p>{when(screen.game.conditions.startsAt, timeZone)} · Состав и резерв получат уведомление.</p>
+          <label>Причина отмены<input value={reason} onChange={e => setReason(e.target.value)} /></label>
+          <button className="cap-danger" disabled={!reason.trim()} onClick={() => cancel(screen.game)}>Подтвердить отмену</button>
+        </section>}
+      </fieldset>
+    </div>
+  </dialog>;
+}
