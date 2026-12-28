@@ -38,13 +38,16 @@ type Session struct {
 	ExpiresAt time.Time `json:"expiresAt"`
 }
 
-// Separate domains for session and CSRF. A retry of a signed login with the
-// same operation UUID must return the same credentials, even after restart.
-// Only the digest of the cookie is persisted. It also fingerprints the login.
-func (s Sessions) credential(purpose, input string) string {
+// Separate domains for credentials and database lookups. A bot replacement
+// or token rotation must invalidate old cookies, including on read-only paths.
+func (s Sessions) mac(purpose, input string) []byte {
 	mac := hmac.New(sha256.New, []byte(s.BotToken))
 	mac.Write([]byte("quizzy/" + purpose + "\x00" + input))
-	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	return mac.Sum(nil)
+}
+
+func (s Sessions) credential(purpose, input string) string {
+	return base64.RawURLEncoding.EncodeToString(s.mac(purpose, input))
 }
 
 func digest(value string) []byte {
@@ -60,18 +63,21 @@ func (s Sessions) Login(ctx context.Context, raw, key, target string) (Session, 
 	}
 	token := s.credential("session", key+"\x00"+target+"\x00"+raw)
 	result := Session{Token: token, CSRF: s.credential("csrf", token)}
-	hash := digest(token)
+	hash := s.mac("lookup", token)
+	launch := s.mac("launch", user.signature)
 	replay := func() (Session, error) {
-		var same, active bool
+		var sameKey, sameRequest, active bool
 		err := s.Pool.QueryRow(ctx, `
-			SELECT token_hash = $3, logout_key IS NULL AND expires_at > $4, expires_at
+			SELECT login_key = $2, token_hash = $3, logout_key IS NULL AND expires_at > $4, expires_at
 			FROM app_session s JOIN app_user u ON u.id = s.user_id
-			WHERE u.telegram_user_id = $1 AND login_key = $2`,
-			user.ID, key, hash, now).Scan(&same, &active, &result.ExpiresAt)
+			WHERE u.telegram_user_id = $1
+				AND (login_key = $2 OR (launch_hash = $5 AND logout_key IS NOT NULL))
+			ORDER BY login_key = $2 DESC LIMIT 1`,
+			user.ID, key, hash, now, launch).Scan(&sameKey, &sameRequest, &active, &result.ExpiresAt)
 		if err != nil {
 			return Session{}, err
 		}
-		if !same {
+		if sameKey && !sameRequest {
 			return Session{}, ErrConflict
 		}
 		if !active {
@@ -113,13 +119,22 @@ func (s Sessions) Login(ctx context.Context, raw, key, target string) (Session, 
 		if err != nil {
 			return err
 		}
+		// A new operation ID is not evidence of a fresh Telegram launch.
+		// Reject a spent launch in the same transaction as the profile and link.
 		return tx.QueryRow(ctx, `
-			INSERT INTO app_session(token_hash, user_id, suggested_team_id, login_key, expires_at)
-			VALUES ($1, $2, $3, $4, $5) ON CONFLICT (user_id, login_key) DO NOTHING
-			RETURNING expires_at`, hash, actor, suggestion, key, now.Add(time.Hour)).Scan(&result.ExpiresAt)
+			INSERT INTO app_session(token_hash, user_id, suggested_team_id, login_key, expires_at, launch_hash)
+			SELECT $1, $2, $3, $4, $5, $6 WHERE NOT EXISTS (
+				SELECT 1 FROM app_session WHERE user_id = $2 AND launch_hash = $6 AND logout_key IS NOT NULL
+			)
+			ON CONFLICT (user_id, login_key) DO NOTHING
+			RETURNING expires_at`, hash, actor, suggestion, key, now.Add(time.Hour), launch).Scan(&result.ExpiresAt)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return replay()
+		previous, err := replay()
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Session{}, ErrExpired
+		}
+		return previous, err
 	}
 	if err != nil {
 		return Session{}, err
@@ -131,10 +146,11 @@ func (s Sessions) Login(ctx context.Context, raw, key, target string) (Session, 
 // Actor is the verified caller. The link hint stays private until the
 // corresponding membership has been checked for the personal response.
 type Actor struct {
-	UserID   string  `json:"userId"`
-	Name     string  `json:"name"`
-	Username *string `json:"username"`
-	hint     *string
+	UserID      string  `json:"userId"`
+	Name        string  `json:"name"`
+	Username    *string `json:"username"`
+	hint        *string
+	sessionHash []byte
 }
 
 type Profile struct {
@@ -144,12 +160,15 @@ type Profile struct {
 }
 
 func (s Sessions) Authenticate(ctx context.Context, token string) (Actor, error) {
-	var actor Actor
+	if s.BotToken == "" || token == "" {
+		return Actor{}, ErrExpired
+	}
+	actor := Actor{sessionHash: s.mac("lookup", token)}
 	err := s.Pool.QueryRow(ctx, `
 		SELECT u.id, u.name, u.username, s.suggested_team_id FROM app_session s
 		JOIN app_user u ON u.id = s.user_id
 		WHERE s.token_hash = $1 AND s.logout_key IS NULL AND s.expires_at > $2`,
-		digest(token), s.Now()).Scan(&actor.UserID, &actor.Name, &actor.Username, &actor.hint)
+		actor.sessionHash, s.Now()).Scan(&actor.UserID, &actor.Name, &actor.Username, &actor.hint)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Actor{}, ErrExpired
 	}
@@ -159,9 +178,29 @@ func (s Sessions) Authenticate(ctx context.Context, token string) (Actor, error)
 	return actor, nil
 }
 
+type sessionReader interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+// RequireActive rechecks the exact session after slow membership checks.
+// In a transaction the shared lock orders the operation against logout.
+func (a Actor) RequireActive(ctx context.Context, db sessionReader, now func() time.Time) error {
+	var expires time.Time
+	err := db.QueryRow(ctx, `
+		SELECT expires_at FROM app_session WHERE token_hash = $1 AND user_id = $2
+			AND logout_key IS NULL FOR SHARE`, a.sessionHash, a.UserID).Scan(&expires)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !expires.After(now()) {
+		return ErrExpired
+	}
+	return err
+}
+
 func (s Sessions) Me(ctx context.Context, actor Actor) (Profile, error) {
 	memberships, err := s.Teams.ForUser(ctx, actor.UserID)
 	if err != nil {
+		return Profile{}, err
+	}
+	if err := actor.RequireActive(ctx, s.Pool, s.Now); err != nil {
 		return Profile{}, err
 	}
 	p := Profile{Actor: actor, Teams: memberships}
@@ -189,7 +228,7 @@ func (s Sessions) Logout(ctx context.Context, token, key, target string) error {
 		UPDATE app_session SET logout_key = $2, logout_hash = coalesce(logout_hash, $3),
 			updated_at = CASE WHEN logout_key IS NULL THEN $4 ELSE updated_at END
 		WHERE token_hash = $1 AND expires_at > $4 AND (logout_key IS NULL OR logout_key = $2)
-		RETURNING logout_hash = $3`, digest(token), key, digest(target), s.Now()).Scan(&same)
+		RETURNING logout_hash = $3`, s.mac("lookup", token), key, digest(target), s.Now()).Scan(&same)
 	var dbErr *pgconn.PgError
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):

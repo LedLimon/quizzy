@@ -106,7 +106,7 @@ func testMigrateExistingDatabase(t *testing.T, withTelegram bool) {
 			t.Fatalf("migration changed existing audit or Telegram data: %q, %q, %v", auditAction, inboxKind, err)
 		}
 	}
-	draft := createGame(t, gameService(pool), command(draftBody))
+	draft := createGame(t, gameService(t, pool), command(draftBody))
 	const insertJob = "INSERT INTO delivery_job(team_id, game_id, kind, dedupe_key) VALUES ($1, $2, 'JOB', $3)"
 	if _, err := pool.Exec(ctx, insertJob, testutil.North, draft.Game.ID, "same-team"); err != nil {
 		t.Fatal(err)

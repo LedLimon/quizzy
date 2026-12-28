@@ -16,6 +16,7 @@ type telegramUser struct {
 	LastName  string `json:"last_name"`
 	Username  string `json:"username"`
 	IsBot     bool   `json:"is_bot"`
+	signature string
 }
 
 // Validate the unmodified string. The library uses the wall clock for TTL,
@@ -42,5 +43,8 @@ func verify(raw, token string, now time.Time) (telegramUser, string, error) {
 		strings.TrimSpace(user.FirstName) == "" || strings.ContainsRune(user.FirstName+user.LastName+user.Username, 0) {
 		return telegramUser{}, "", ErrInitData
 	}
+	// Telegram's verified hash identifies this launch even if its query
+	// parameters are reordered or percent-encoded differently.
+	user.signature = values.Get("hash")
 	return user, values.Get("start_param"), nil
 }

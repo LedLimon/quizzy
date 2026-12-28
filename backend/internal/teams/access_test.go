@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/LedLimon/quizzy/backend/internal/storage"
 	"github.com/LedLimon/quizzy/backend/internal/testutil"
@@ -78,6 +79,44 @@ func TestTeamAccess(t *testing.T) {
 			t.Fatal("probed a foreign chat")
 		}
 	})
+	t.Run("membership revoked while checking a second team", func(t *testing.T) {
+		changed := a
+		changed.Members = checkFunc(func(ctx context.Context, chat, user int64) (bool, error) {
+			if chat == -1000000000002 {
+				err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+					return Depart(ctx, tx, -1000000000001, user, now.Unix())
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			return true, nil
+		})
+		defer func() {
+			if _, err := pool.Exec(ctx, "UPDATE team_member SET active=true, role='CAPTAIN', version=version+1 WHERE team_id=$1 AND user_id=$2", north, dima); err != nil {
+				t.Fatal(err)
+			}
+		}()
+		list, err := changed.ForUser(ctx, dima)
+		if err != nil || len(list) != 1 || list[0].TeamID != bridges {
+			t.Fatal("profile included a revoked membership")
+		}
+	})
+	t.Run("demotion while loading the game", func(t *testing.T) {
+		lookup := func(ctx context.Context, teamID, gameID string) (string, error) {
+			_, err := pool.Exec(ctx, "UPDATE team_member SET role='PLAYER', version=version+1 WHERE team_id=$1 AND user_id=$2", north, dima)
+			return "", err
+		}
+		defer func() {
+			if _, err := pool.Exec(ctx, "UPDATE team_member SET role='CAPTAIN', version=version+1 WHERE team_id=$1 AND user_id=$2", north, dima); err != nil {
+				t.Fatal(err)
+			}
+		}()
+		m, err := a.RequireGameAccess(ctx, north, uuid.NewString(), dima, ManageGame, lookup)
+		if err != ErrRoleRequired || m != (Membership{}) {
+			t.Fatal("granted stale captain privileges")
+		}
+	})
 	t.Run("only the assigned game, until transfer", func(t *testing.T) {
 		a2, b1, b2 := uuid.NewString(), uuid.NewString(), uuid.NewString()
 		player := check(bridges, dima, Participate, nil)
@@ -124,5 +163,16 @@ func TestTeamAccess(t *testing.T) {
 		left = false
 		check(north, dima, Participate, ErrNotFound)
 		check(bridges, dima, Participate, nil)
+	})
+	t.Run("chat migration invalidates a check in progress", func(t *testing.T) {
+		lookup := func(ctx context.Context, teamID, gameID string) (string, error) {
+			return "", pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+				return MigrateChat(ctx, tx, -1000000000002, -1000000000003)
+			})
+		}
+		m, err := a.RequireGameAccess(ctx, bridges, uuid.NewString(), eva, ManageGame, lookup)
+		if err != ErrNotFound || m != (Membership{}) {
+			t.Fatal("granted access using a check from the previous chat")
+		}
 	})
 }

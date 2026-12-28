@@ -3,16 +3,15 @@ package api_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"log"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"reflect"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -21,7 +20,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
-	initdata "github.com/telegram-mini-apps/init-data-golang"
 
 	"github.com/LedLimon/quizzy/backend/internal/api"
 	"github.com/LedLimon/quizzy/backend/internal/identity"
@@ -32,7 +30,7 @@ import (
 )
 
 const (
-	testToken  = "synthetic-bot-secret"
+	testToken  = testutil.BotToken
 	dima       = `{"id":5000000003,"first_name":"Дима"}`
 	newcomer   = `{"id":5000000099,"first_name":"Новичок","username":"newbie"}`
 	loginPath  = "/api/v1/auth/telegram"
@@ -42,9 +40,13 @@ const (
 
 type membership struct {
 	offline, newcomerAllowed bool
+	onCheck                  func(int64)
 }
 
 func (m *membership) IsMember(_ context.Context, chatID, userID int64) (bool, error) {
+	if m.onCheck != nil {
+		m.onCheck(chatID)
+	}
 	if m.offline {
 		return false, errors.New("sensitive network failure: " + testToken)
 	}
@@ -52,18 +54,7 @@ func (m *membership) IsMember(_ context.Context, chatID, userID int64) (bool, er
 }
 
 func signed(user, team string, date time.Time) string {
-	fields := map[string]string{"query_id": "synthetic-query", "chat_instance": "-1000000000002"}
-	if team != "" {
-		fields["start_param"] = team
-	}
-	if user != "" {
-		fields["user"] = user
-	}
-	values := url.Values{"auth_date": {strconv.FormatInt(date.Unix(), 10)}, "hash": {initdata.Sign(fields, testToken, date)}}
-	for k, v := range fields {
-		values.Set(k, v)
-	}
-	return values.Encode()
+	return testutil.SignedLaunch(user, team, date)
 }
 
 type client struct {
@@ -157,12 +148,26 @@ func TestAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = provider.UpTo(ctx, 4); err != nil {
+	if _, err = provider.UpTo(ctx, 9); err != nil {
 		t.Fatal(err)
 	}
 	testutil.TwoTeams(t, pool)
-	if err = storage.Migrate(ctx, pool); err != nil {
+	// A live cookie from before migration 10 must not survive the change to bot-scoped lookups.
+	const legacyCookie = "synthetic-v9-cookie"
+	legacyHash := sha256.Sum256([]byte(legacyCookie))
+	if _, err = pool.Exec(ctx, `
+		INSERT INTO app_session(token_hash, user_id, login_key, expires_at)
+		VALUES ($1, $2, gen_random_uuid(), '2026-01-05 13:00:00+00')`, legacyHash[:], testutil.Dima); err != nil {
 		t.Fatal(err)
+	}
+	for range 2 {
+		if err = storage.Migrate(ctx, pool); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var legacy bool
+	if err := pool.QueryRow(ctx, "SELECT launch_hash IS NULL FROM app_session WHERE token_hash = $1", legacyHash[:]).Scan(&legacy); err != nil || !legacy {
+		t.Fatalf("migration changed the legacy session: %v", err)
 	}
 
 	var logs bytes.Buffer
@@ -184,6 +189,8 @@ func TestAuth(t *testing.T) {
 
 	t.Run("reject invalid input before creating a session", func(t *testing.T) {
 		checkError(t, anon.call(mePath, "", ""), 401, "SESSION_EXPIRED")
+		legacy := client{Handler: mux, cookie: &http.Cookie{Name: "quizzy_session", Value: legacyCookie}}
+		checkError(t, legacy.call(mePath, "", ""), 401, "SESSION_EXPIRED")
 		checkError(t, anon.call(loginPath, "", raw), 422, "VALIDATION_ERROR")
 		checkError(t, anon.call(loginPath, "bad", raw), 422, "VALIDATION_ERROR")
 		for _, origin := range []string{"", "https://foreign.example"} {
@@ -211,11 +218,39 @@ func TestAuth(t *testing.T) {
 			checkError(t, anon.call(loginPath, key, v), 401, "INVALID_INIT_DATA")
 		}
 		var count int
-		if err := pool.QueryRow(ctx, "SELECT count(*) FROM app_session").Scan(&count); err != nil || count != 0 {
+		if err := pool.QueryRow(ctx, "SELECT count(*) FROM app_session WHERE token_hash <> $1", legacyHash[:]).Scan(&count); err != nil || count != 0 {
 			t.Fatal("session created on rejection")
 		}
 	})
 	first := anon.login(t, key, raw, expires)
+	t.Run("a different or unconfigured bot cannot read the session", func(t *testing.T) {
+		for _, token := range []string{"", "another-test-bot"} {
+			other := sessions
+			other.BotToken = token
+			handler := http.NewServeMux()
+			api.RegisterAuth(handler, other)
+			c := first
+			c.Handler = handler
+			checkError(t, c.call(mePath, "", ""), 401, "SESSION_EXPIRED")
+		}
+	})
+	t.Run("logout during membership verification suppresses the profile", func(t *testing.T) {
+		c := anon.login(t, uuid.NewString(), signed(dima, "", clock.Add(-time.Second)), expires)
+		adapter.onCheck = func(int64) {
+			adapter.onCheck = nil
+			if c.call(logoutPath, uuid.NewString(), "").Code != 204 {
+				t.Fatal("logout failed")
+			}
+		}
+		defer func() { adapter.onCheck = nil }()
+		checkError(t, c.call(mePath, "", ""), 401, "SESSION_EXPIRED")
+	})
+	t.Run("expiration during membership verification suppresses the profile", func(t *testing.T) {
+		start := clock
+		defer func() { adapter.onCheck = nil; clock = start }()
+		adapter.onCheck = func(int64) { clock = expires }
+		checkError(t, first.call(mePath, "", ""), 401, "SESSION_EXPIRED")
+	})
 	t.Run("team and role failures match the API", func(t *testing.T) {
 		// Exercise the shared guard without adding a public team endpoint.
 		mux.HandleFunc("POST /check/{team}", api.WithSession(sessions, func(w http.ResponseWriter, r *http.Request, actor identity.Actor) {
@@ -341,6 +376,25 @@ func TestAuth(t *testing.T) {
 			invalid.csrf = csrf
 			checkError(t, invalid.call(logoutPath, logout, ""), 403, "INVALID_CSRF")
 		}
+		for _, scenario := range []string{"foreign origin", "duplicate token", "duplicate cookie"} {
+			r := httptest.NewRequest("POST", logoutPath, nil)
+			r.AddCookie(first.cookie)
+			r.Header.Set("X-CSRF-Token", first.csrf)
+			r.Header.Set("Idempotency-Key", logout)
+			status, code := 403, "INVALID_CSRF"
+			switch scenario {
+			case "foreign origin":
+				r.Header.Set("Origin", "https://foreign.example")
+			case "duplicate token":
+				r.Header.Add("X-CSRF-Token", second.csrf)
+			case "duplicate cookie":
+				r.AddCookie(second.cookie)
+				status, code = 401, "SESSION_EXPIRED"
+			}
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, r)
+			checkError(t, rec, status, code)
+		}
 		if first.call(mePath, "", "").Code != 200 {
 			t.Fatal("invalid CSRF revoked session")
 		}
@@ -355,6 +409,14 @@ func TestAuth(t *testing.T) {
 		checkError(t, second.call(logoutPath, logout, ""), 409, "IDEMPOTENCY_CONFLICT")
 		checkError(t, first.call(mePath, "", ""), 401, "SESSION_EXPIRED")
 		checkError(t, anon.call(loginPath, key, raw), 401, "SESSION_EXPIRED")
+		// The original signed launch is spent even with a new operation ID
+		// and an equivalent URL encoding. An independent session stays valid.
+		adapter.offline = true
+		spent := anon.call(loginPath, uuid.NewString(), raw)
+		adapter.offline = false
+		checkError(t, spent, 401, "SESSION_EXPIRED")
+		checkError(t, anon.call(loginPath, uuid.NewString(), strings.Replace(raw, "north", "%6Eorth", 1)), 401, "SESSION_EXPIRED")
+		anon.login(t, uuid.NewString(), signed(dima, "north", clock.Add(time.Second)), expires)
 		if second.call(mePath, "", "").Code != 200 {
 			t.Fatal("other session revoked")
 		}
