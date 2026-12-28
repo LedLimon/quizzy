@@ -50,6 +50,8 @@ func Failure(id, operation string, err error) {
 		case "40P01", "40001", "55P03", "57014", "23505", "23503", "23514":
 			cause += "/" + dbErr.Code
 		}
+	} else if errors.Is(err, context.Canceled) {
+		cause = "canceled"
 	} else if errors.Is(err, context.DeadlineExceeded) {
 		cause = "timeout"
 	}

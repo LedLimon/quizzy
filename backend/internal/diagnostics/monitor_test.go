@@ -59,6 +59,16 @@ func TestLogRedaction(t *testing.T) {
 	}
 }
 
+func TestCancellationCause(t *testing.T) {
+	out := capture(t)
+	Failure("", "api", errors.Join(errors.New("private"), context.Canceled))
+	checkPrivate(t, out.String())
+	var event struct{ Cause string }
+	if err := json.Unmarshal(out.Bytes(), &event); err != nil || event.Cause != "canceled" {
+		t.Fatalf("expected a canceled operation, got %s", out)
+	}
+}
+
 func TestSignals(t *testing.T) {
 	ctx := t.Context()
 	db, game := testutil.RegistrationGame(t)
