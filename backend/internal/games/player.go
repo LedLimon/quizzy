@@ -44,9 +44,12 @@ func (s Service) GetGame(ctx context.Context, teamID, gameID string, caller iden
 				return teams.ErrNotFound
 			}
 		case "PUBLISHED":
-			if !(scheduledGame{draft: d}).end().After(now) && !a.manages(d) {
+			if !d.end().After(now) && !a.manages(d) {
 				return teams.ErrNotFound
 			}
+		case "FINISHED", "CANCELLED":
+			result, err = d.archivedDetail(ctx, tx, a)
+			return err
 		default:
 			return teams.ErrNotFound
 		}
@@ -54,18 +57,9 @@ func (s Service) GetGame(ctx context.Context, teamID, gameID string, caller iden
 			return err
 		}
 		result, err = d.managedDetail(ctx, tx, a, now)
-		if d.Frozen {
-			closeRegistration(&result.Game)
-		}
 		return err
 	})
 	return result, err
-}
-
-func closeRegistration(g *Game) {
-	g.Actions.CanJoin = false
-	g.Actions.CanLeave = false
-	g.Actions.WarnBeforeLeave = false
 }
 
 // PlayerGames reads one extra row to distinguish a full last page. Personal
@@ -156,7 +150,7 @@ func readPlayerGames(ctx context.Context, tx pgx.Tx, actors map[string]actor, f 
 			WHERE r.member_id=ANY(@members::uuid[]) AND r.status IN ('MAIN','WAITLIST')
 				AND g.status='PUBLISHED' AND coalesce(g.ends_at, g.starts_at + interval '3 hours') > @now
 		)
-		SELECT `+draftColumns+`, g.team_id, captain.display_name, g.confirmed_seats, g.roster_frozen_at IS NOT NULL,
+		SELECT `+draftColumns+`, g.team_id, captain.display_name, g.confirmed_seats,
 			CASE WHEN @mine THEN coalesce((
 				SELECT jsonb_agg(jsonb_build_object('teamId', p.team_id, 'gameId', p.game_id, 'status', p.status)
 					ORDER BY p.starts_at, p.game_id)
@@ -189,7 +183,7 @@ func readPlayerGames(ctx context.Context, tx pgx.Tx, actors map[string]actor, f 
 	entries, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (entry, error) {
 		var e entry
 		var name *string
-		if err := row.Scan(append(e.scanFields(), &e.TeamID, &name, &e.confirmedSeats, &e.Frozen, &e.conflicts)...); err != nil {
+		if err := row.Scan(append(e.scanFields(), &e.TeamID, &name, &e.confirmedSeats, &e.conflicts)...); err != nil {
 			return entry{}, err
 		}
 		if name != nil {
@@ -216,9 +210,6 @@ func readPlayerGames(ctx context.Context, tx pgx.Tx, actors map[string]actor, f 
 	items := make([]PersonalGame, len(entries))
 	for i, e := range entries {
 		game, _ := e.scheduleEntry(actors[e.TeamID], lineups[e.TeamID][e.ID], now)
-		if e.Frozen {
-			closeRegistration(&game)
-		}
 		items[i] = PersonalGame{Game: game, Overlaps: e.conflicts}
 	}
 	return items, nil

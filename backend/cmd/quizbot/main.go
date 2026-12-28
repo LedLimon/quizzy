@@ -42,6 +42,8 @@ func run(ctx context.Context, args []string) error {
 	if args[0] == "migrate" {
 		return storage.Migrate(ctx, pool)
 	}
+	stopLifecycle := app.StartLifecycle(ctx, pool, time.Now)
+	defer stopLifecycle()
 	mux := app.New(pool, cfg, time.Now)
 	stop, err := app.StartTelegram(ctx, mux, pool, cfg)
 	if err != nil {

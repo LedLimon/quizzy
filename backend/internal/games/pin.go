@@ -134,7 +134,7 @@ func (s Service) RepairPin(ctx context.Context, teamID string, caller identity.A
 }
 
 func enqueuePin(ctx context.Context, tx pgx.Tx, a actor, reason, key string) (Pin, error) {
-	if reason == "publish" || reason == "edit" {
+	if reason != "repair" {
 		if _, err := tx.Exec(ctx, `
 			UPDATE team SET schedule_revision = schedule_revision + 1, updated_at = now()
 			WHERE id = $1`, a.teamID); err != nil {

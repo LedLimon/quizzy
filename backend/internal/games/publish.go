@@ -86,6 +86,15 @@ func (s Service) Publish(ctx context.Context, teamID string, caller identity.Act
 		if tag.RowsAffected() != int64(len(batch.ids)) {
 			return Publication{}, ErrVersion
 		}
+		for _, id := range batch.ids {
+			d, err := readDraft(ctx, tx, a.teamID, id)
+			if err != nil {
+				return Publication{}, err
+			}
+			if err := d.planNotifications(ctx, tx, s.Access.Now()); err != nil {
+				return Publication{}, err
+			}
+		}
 		pin, err := enqueuePin(ctx, tx, a, "publish", cmd.Key)
 		if err != nil {
 			return Publication{}, err
@@ -288,7 +297,7 @@ func scheduleVersion(a actor, start time.Time, format telegram.PinFormat, games 
 	return hex.EncodeToString(digest.Sum(nil)), nil
 }
 
-func (g scheduledGame) end() time.Time {
+func (g draft) end() time.Time {
 	if g.EndsAt != nil {
 		return *g.EndsAt
 	}

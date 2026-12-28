@@ -9,10 +9,27 @@ import (
 )
 
 type Detail struct {
-	Game       Game            `json:"game"`
-	Lineup     Lineup          `json:"lineup"`
-	Snapshot   json.RawMessage `json:"snapshot"`
-	Management *Management     `json:"management"`
+	Game       Game        `json:"game"`
+	Lineup     *Lineup     `json:"lineup"`
+	Snapshot   *Snapshot   `json:"snapshot"`
+	Management *Management `json:"management"`
+}
+
+// Snapshot is the public part of the frozen game. LEFT registrations stay
+// in registration and never appear in either of the two public lists.
+type Snapshot struct {
+	FrozenAt time.Time `json:"frozenAt"`
+	Captain  *Person   `json:"captain"`
+	Lineup   Lineup    `json:"lineup"`
+}
+
+type gameSnapshot struct {
+	Snapshot
+	TeamName       string     `json:"teamName"`
+	Conditions     Conditions `json:"conditions"`
+	BookingStatus  string     `json:"bookingStatus"`
+	ConfirmedSeats *int       `json:"confirmedSeats"`
+	Capacity       int        `json:"capacity"`
 }
 
 type Game struct {
@@ -121,7 +138,7 @@ func (d draft) detail(a actor) Detail {
 		Estimate: EstimatePrice(d.Price, len(lineup.Main)), Note: d.Note, Version: d.Version,
 		Actions: Actions{CanManage: a.manages(d)},
 	}
-	result := Detail{Game: game, Lineup: lineup}
+	result := Detail{Game: game, Lineup: &lineup}
 	if game.Actions.CanManage {
 		result.Management = &Management{Capacity: d.Capacity, BookingDeadlineAt: d.BookingDeadlineAt, Reminders: d.Reminders}
 	}

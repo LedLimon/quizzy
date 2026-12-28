@@ -90,6 +90,7 @@ type draft struct {
 	City                                        *string
 	JoinCreatorID                               *string
 	Frozen                                      bool
+	snapshot                                    *gameSnapshot
 	ConfirmedSeats                              *int
 	Version, RosterVersion, TimingVersion       int64
 	Captain                                     *Person

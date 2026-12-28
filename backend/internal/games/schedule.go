@@ -28,9 +28,17 @@ func scheduleLineups(ctx context.Context, tx pgx.Tx, teamID string, games []sche
 		}
 		return nil, nil
 	}
-	ids := make([]string, len(games))
-	for i, g := range games {
-		ids[i] = g.ID
+	byGame := make(map[string]Lineup)
+	var ids []string
+	for _, g := range games {
+		if g.snapshot != nil {
+			byGame[g.ID] = g.snapshot.Lineup
+		} else {
+			ids = append(ids, g.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return byGame, nil
 	}
 	rows, err := tx.Query(ctx, `
 		SELECT r.game_id, r.status, r.id, r.member_id, coalesce(m.display_name, r.guest_name)
@@ -41,7 +49,6 @@ func scheduleLineups(ctx context.Context, tx pgx.Tx, teamID string, games []sche
 		return nil, err
 	}
 	defer rows.Close()
-	byGame := make(map[string]Lineup)
 	for rows.Next() {
 		var id, status string
 		var p Participant
@@ -89,6 +96,12 @@ func renderSchedule(a actor, games []scheduledGame, lineups map[string]Lineup, s
 }
 
 func (g scheduledGame) scheduleEntry(a actor, lineup Lineup, now time.Time) (Game, telegram.PinGame) {
+	// Display the historical captain without restoring any revoked rights.
+	// Authorization continues to use the current assignment in CaptainID.
+	if snap := g.snapshot; snap != nil && !snap.FrozenAt.IsZero() {
+		g.Captain, g.Conditions, a.teamName = snap.Captain, snap.Conditions, snap.TeamName
+		g.BookingStatus, g.confirmedSeats, g.Capacity = snap.BookingStatus, snap.ConfirmedSeats, snap.Capacity
+	}
 	game := g.detail(a).Game
 	game.ConfirmedSeats = g.confirmedSeats
 	if g.BookingStatus == "CONFIRMED" && g.confirmedSeats != nil {
@@ -98,11 +111,11 @@ func (g scheduledGame) scheduleEntry(a actor, lineup Lineup, now time.Time) (Gam
 	game.Roster.WaitingCount = len(lineup.Waitlist)
 	game.Estimate = EstimatePrice(g.Price, game.Roster.MainCount)
 	game.BookingAtRisk = g.BookingStatus == "NOT_REQUESTED" && g.BookingDeadlineAt != nil && !g.BookingDeadlineAt.After(now)
-	future := g.StartsAt.After(now)
+	future := !g.Frozen && g.StartsAt.After(now)
 	join := future && g.BookingStatus != "DECLINED" && (game.Roster.MainCount < game.Roster.Capacity ||
 		game.Roster.MainCount == game.Roster.Capacity && g.WaitlistEnabled)
 	if g.Status == "PUBLISHED" {
-		game.Actions.CanCancel = game.Actions.CanManage
+		game.Actions.CanCancel = game.Actions.CanManage && g.end().After(now)
 		game.Actions.CanRemind = game.Actions.CanManage && future
 		game.Actions.CanJoin = join
 	}
