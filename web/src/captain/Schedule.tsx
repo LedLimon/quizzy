@@ -94,7 +94,7 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
       // An assigned captain can manage this game without access to team settings or templates.
       const detail = await readManagedGame(gameId, signal);
       const { game, management } = detail;
-      const members = await api.get('/teams/{teamId}/members', { path }, signal);
+      const members = await api.get('/teams/{teamId}/members', { path, query: { gameId } }, signal);
       signal.throwIfAborted();
       show({ kind: 'edit', data: {
         team: { ...team, timeZone: game.timeZone }, detail, members: members.items, templates: [],

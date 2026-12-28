@@ -299,8 +299,12 @@ test('groups by the team calendar, resets filters and opens management for a cap
     if (/\/(settings|templates|manage\/games)(\?|$)/.test(req.url())) restricted.push(req.url());
   });
   const patches: unknown[] = [];
-  await page.route('**/api/v1/teams/' + north.teamId + '/members', route =>
-    route.fulfill({ json: { items: [north.captain] } }));
+  await page.route('**/api/v1/teams/' + north.teamId + '/members*', route => {
+    const id = new URL(route.request().url()).searchParams.get('gameId');
+    return id === north.gameId
+      ? route.fulfill({ json: { items: [north.captain] } })
+      : route.fulfill({ status: 403, json: { code: 'ROLE_REQUIRED' } });
+  });
   await page.route('**' + northPath, async route => {
     if (route.request().method() !== 'PATCH') return route.fallback();
     const body = route.request().postDataJSON();
