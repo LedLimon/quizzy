@@ -294,7 +294,8 @@ func TestPlayerGames(t *testing.T) {
 	})
 	t.Run("logout commits while the schedule waits for its session", func(t *testing.T) {
 		adapter.onCheck = nil
-		reader := anon.login(t, uuid.NewString(), signed(dima, "north", clock), clock.Add(time.Hour))
+		loginKey := uuid.NewString()
+		reader := anon.login(t, loginKey, signed(dima, "north", clock), clock.Add(time.Hour))
 		wait, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		logout, err := pool.Begin(wait)
@@ -303,7 +304,7 @@ func TestPlayerGames(t *testing.T) {
 		}
 		defer logout.Rollback(ctx)
 		if _, err := logout.Exec(wait, `UPDATE app_session SET logout_key=$1, logout_hash=decode(repeat('00',32),'hex')
-			WHERE user_id=$2`, uuid.NewString(), testutil.Dima); err != nil {
+			WHERE user_id=$2 AND login_key=$3`, uuid.NewString(), testutil.Dima, loginKey); err != nil {
 			t.Fatal(err)
 		}
 		result := make(chan *httptest.ResponseRecorder, 1)
