@@ -23,6 +23,7 @@ func RegisterGames(mux *http.ServeMux, sessions identity.Sessions, service games
 
 	mux.HandleFunc("POST "+team+"/schedule/preview", scheduleHandler(sessions, service.Preview))
 	mux.HandleFunc("POST "+team+"/schedule/publish", scheduleHandler(sessions, service.Publish))
+	mux.HandleFunc("PUT "+item+"/result", bookingHandler(sessions, "gameId", service.SaveResult))
 	mux.HandleFunc("POST "+item+"/cancel", bookingHandler(sessions, "gameId", service.CancelGame))
 	mux.HandleFunc("POST "+team+"/pin/repair", WithSession(sessions, func(w http.ResponseWriter, r *http.Request, actor identity.Actor) {
 		key, ok := operationKey(r)

@@ -55,7 +55,7 @@ type Game struct {
 	Version            int64           `json:"version"`
 	ArchivedAt         *time.Time      `json:"archivedAt"`
 	CancellationReason *string         `json:"cancellationReason"`
-	Result             json.RawMessage `json:"result"`
+	Result             *Result         `json:"result"`
 	CanEditResult      bool            `json:"canEditResult"`
 }
 

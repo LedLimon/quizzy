@@ -50,6 +50,14 @@ func TestMiniApp(t *testing.T) {
 	for input.Scan() {
 		command, arg, _ := strings.Cut(input.Text(), " ")
 		switch command {
+		case "finish":
+			// Only advance the start time. The running lifecycle worker
+			// freezes registrations and archives the game as in production.
+			_, err := db.Exec(t.Context(), `UPDATE game SET starts_at=now()-interval '4 hours'
+				WHERE id=$1 AND status='PUBLISHED' AND ends_at IS NULL`, arg)
+			check(t, err)
+			waitFor(t, db, "archived game", "SELECT status='FINISHED' FROM game WHERE id=$1", arg)
+			fmt.Println("e2e finished")
 		case "race":
 			race(t, db, arg)
 			fmt.Println("e2e contended")

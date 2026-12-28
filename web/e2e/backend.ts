@@ -119,6 +119,7 @@ export type Backend = {
   bot: Awaited<ReturnType<typeof telegram>>;
   webhook(data: object): Promise<void>;
   idle(): Promise<void>;
+  finish(gameId: string): Promise<void>;
   race(gameId: string, act: () => Promise<unknown>): Promise<void>;
   pendingEdit(gameId: string): Promise<void>;
   restart(): Promise<void>;
@@ -174,6 +175,7 @@ export const test = base.extend<{ backend: Backend; format: Format }, { binary: 
           expect(response.status()).toBe(200);
         },
         idle: () => command('idle', 'idle'),
+        finish: gameId => command('finish ' + gameId, 'finished'),
         async race(gameId, act) {
           await command('race ' + gameId, 'locked');
           await act();
