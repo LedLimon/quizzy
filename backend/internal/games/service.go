@@ -378,11 +378,14 @@ func (s Service) editGame(ctx context.Context, tx pgx.Tx, a actor, d draft, body
 		if _, err := s.prepareSchedule(ctx, tx, a, draftBatch{}); err != nil {
 			return Detail{}, err
 		}
-		// A member lock during transfer or preview may have taken us past
-		// the original kickoff. A move cannot reopen a started game.
+		// Target membership and schedule locks may have outlasted the
+		// original start. Roll back the edit and any promotions together.
 		now = s.Access.Now()
 		if !input.ConfirmedStartsAt.After(now) || !d.StartsAt.After(now) {
 			return Detail{}, ErrState
+		}
+		if _, err := enqueuePin(ctx, tx, a, "edit", d.ID+":"+strconv.FormatInt(d.Version, 10)); err != nil {
+			return Detail{}, err
 		}
 		if timingChanged {
 			if err := d.revokeNotifications(ctx, tx, false); err != nil {
@@ -397,9 +400,6 @@ func (s Service) editGame(ctx context.Context, tx pgx.Tx, a actor, d draft, body
 			if err := d.enqueueEvent(ctx, tx, "GAME_CHANGED", notice); err != nil {
 				return Detail{}, err
 			}
-		}
-		if _, err := enqueuePin(ctx, tx, a, "edit", d.ID+":"+strconv.FormatInt(d.Version, 10)); err != nil {
-			return Detail{}, err
 		}
 	}
 	if err := audit(ctx, tx, a, d, action, changes); err != nil {

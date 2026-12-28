@@ -167,7 +167,9 @@ func TestGameLifecycleMissedStartAndLateCancellation(t *testing.T) {
 	ctx := t.Context()
 	clock := now
 	s.Access.Now = func() time.Time { return clock }
-	first := createGame(t, s, command(strings.Replace(draftBody, `"season"`, `"endsAt":"2027-01-01T01:00:00+03:00","season"`, 1))).Game
+	captain := memberID(t, s.Pool, testutil.North, julia)
+	firstBody := strings.Replace(draftBody, `"season"`, `"endsAt":"2027-01-01T01:00:00+03:00","captainId":"`+captain+`","season"`, 1)
+	first := createGame(t, s, command(firstBody)).Game
 	late := createGame(t, s, command(draftBody)).Game.ID
 	missed := createGame(t, s, command(draftBody)).Game.ID
 	ids := []string{first.ID, late, missed}
@@ -177,6 +179,9 @@ func TestGameLifecycleMissedStartAndLateCancellation(t *testing.T) {
 	}
 	execGameSQL(t, s, "UPDATE app_session SET expires_at=$1", now.AddDate(0, 2, 0))
 	clock = *first.Conditions.EndsAt
+	// The captain left during downtime, after kickoff and before catch-up.
+	execGameSQL(t, s, `UPDATE team_member SET active=false, revoked_before=$2, revoked_version=version+1
+		WHERE id=$1`, captain, first.Conditions.StartsAt.Add(time.Minute))
 	cancel := func(id string) (games.Detail, error) {
 		return s.CancelGame(ctx, testutil.North, id, s.dima, command(`{"expectedVersion":2,"reason":null}`))
 	}
@@ -191,6 +196,7 @@ func TestGameLifecycleMissedStartAndLateCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkLifecycle(t, s, `SELECT status='FINISHED' AND roster_frozen_at=starts_at AND archived_at=ends_at
+		AND roster_snapshot->'captain'->>'displayName'='Юля'
 		AND jsonb_array_length(roster_snapshot->'lineup'->'waitlist')=2 FROM game WHERE id=$1`, first.ID)
 	execGameSQL(t, s, `UPDATE team_member SET display_name='После старта' WHERE team_id=$1`, testutil.North)
 	clock = clock.Add(time.Hour)

@@ -94,8 +94,22 @@ func (d *draft) freeze(ctx context.Context, tx pgx.Tx, a actor, at time.Time) er
 	if d.Frozen {
 		return nil
 	}
+	// A captain may have left after kickoff but before recovery. The
+	// assignment is still historical evidence, never current authority.
 	if err := d.loadCaptain(ctx, tx, false); err != nil {
 		return err
+	}
+	captain := d.Captain
+	if captain == nil && d.storedCaptainID != nil && at.Equal(d.StartsAt) {
+		var person Person
+		err := tx.QueryRow(ctx, `SELECT id, display_name FROM team_member
+			WHERE team_id=$1 AND id=$2 AND revoked_before > $3 FOR SHARE`, d.TeamID, d.storedCaptainID, at).
+			Scan(&person.MemberID, &person.DisplayName)
+		if err == nil {
+			captain = &person
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 	}
 	lineups, err := scheduleLineups(ctx, tx, a.teamID, []scheduledGame{{draft: *d}})
 	if err != nil {
@@ -109,7 +123,7 @@ func (d *draft) freeze(ctx context.Context, tx pgx.Tx, a actor, at time.Time) er
 		lineup.Waitlist = []Participant{}
 	}
 	d.snapshot = &gameSnapshot{
-		Snapshot: Snapshot{FrozenAt: at, Captain: d.Captain, Lineup: lineup},
+		Snapshot: Snapshot{FrozenAt: at, Captain: captain, Lineup: lineup},
 		TeamName: a.teamName, Conditions: d.Conditions, BookingStatus: d.BookingStatus,
 		ConfirmedSeats: d.ConfirmedSeats, Capacity: d.Capacity,
 	}
