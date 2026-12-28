@@ -396,16 +396,19 @@ func (s Service) editGame(ctx context.Context, tx pgx.Tx, a actor, d draft, body
 			return Detail{}, err
 		}
 		if timingChanged {
+			if _, err := tx.Exec(ctx, `UPDATE captain_task SET status='DISMISSED', version=version+1, updated_at=clock_timestamp()
+				WHERE team_id=$1 AND game_id=$2 AND status='OPEN' AND
+				((kind='CHECK_BOOKING' AND due_at<>$3) OR (kind='BOOKING_DEADLINE' AND due_at IS DISTINCT FROM $4))`,
+				d.TeamID, d.ID, d.StartsAt, d.BookingDeadlineAt); err != nil {
+				return Detail{}, err
+			}
 			if err := d.revokeNotifications(ctx, tx, false); err != nil {
 				return Detail{}, err
 			}
 			if err := d.planNotifications(ctx, tx, now); err != nil {
 				return Detail{}, err
 			}
-		}
-		if notice != nil {
-			notice["timingVersion"] = d.TimingVersion
-			if err := d.enqueueEvent(ctx, tx, "GAME_CHANGED", notice); err != nil {
+			if err := d.queueChanges(ctx, tx, notice, now); err != nil {
 				return Detail{}, err
 			}
 		}

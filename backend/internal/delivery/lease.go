@@ -53,7 +53,7 @@ func (w Worker) claim(ctx context.Context) (lease, error) {
 	const query = `
 		WITH candidate AS (
 			SELECT j.id, t.chat_id FROM delivery_job j JOIN team t ON t.id = j.team_id
-			WHERE j.status = 'PENDING' AND j.run_at <= now()
+			WHERE j.status = 'PENDING' AND j.run_at <= coalesce($3::timestamptz,now())
 			  AND ($1::text[] IS NULL OR j.kind = ANY($1))
 			  AND t.status = 'ACTIVE' AND NOT ` + migrationPending + `
 			  AND (
@@ -92,7 +92,11 @@ func (w Worker) claim(ctx context.Context) (lease, error) {
 	}
 	for {
 		var l lease
-		err := w.Pool.QueryRow(ctx, query, kinds, w.kinds != nil).Scan(&l.id, &l.attempt, &l.TeamID, &l.GameID,
+		var now *time.Time
+		if w.now != nil {
+			now = new(w.now())
+		}
+		err := w.Pool.QueryRow(ctx, query, kinds, w.kinds != nil, now).Scan(&l.id, &l.attempt, &l.TeamID, &l.GameID,
 			&l.Kind, &l.DedupeKey, &l.Payload, &l.RunAt, &l.ChatID, &l.claimedAt)
 		// Two snapshots may choose different rows for one team. The partial
 		// unique index arbitrates; the next snapshot skips that busy team.

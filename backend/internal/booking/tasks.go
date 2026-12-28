@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/LedLimon/quizzy/backend/internal/delivery"
 	"github.com/LedLimon/quizzy/backend/internal/teams"
 )
 
@@ -75,6 +76,7 @@ func readTask(row pgx.Row) (Task, error) {
 	var data struct {
 		MainCount, Minimum, ConfirmedSeats int
 		Message                            string
+		RuleID                             string
 		Urgent                             bool
 	}
 	err := row.Scan(&t.ID, &t.TeamID, &t.GameID, &t.AssigneeID, &t.Kind, &t.Status, &t.Version, &t.DueAt, &data, &allowed)
@@ -86,6 +88,12 @@ func readTask(row pgx.Row) (Task, error) {
 	}
 	t.Decisions = []string{}
 	switch t.Kind {
+	case "CHECK_BOOKING", "BOOKING_DEADLINE":
+		t.Message = delivery.BookingWarning(data.RuleID, data.MainCount, data.Minimum)
+		t.Urgent = t.Kind == "BOOKING_DEADLINE"
+		if t.Status == "OPEN" && !t.Urgent {
+			t.Decisions = []string{"DONE", "DISMISS"}
+		}
 	case "BOOK_NOW":
 		t.Message = fmt.Sprintf("В составе %d. Пора бронировать", data.MainCount)
 	case "SEAT_CONFLICT":

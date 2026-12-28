@@ -24,6 +24,21 @@ func RegisterGames(mux *http.ServeMux, sessions identity.Sessions, service games
 	mux.HandleFunc("POST "+team+"/schedule/preview", scheduleHandler(sessions, service.Preview))
 	mux.HandleFunc("POST "+team+"/schedule/publish", scheduleHandler(sessions, service.Publish))
 	mux.HandleFunc("POST "+item+"/cancel", bookingHandler(sessions, "gameId", service.CancelGame))
+	mux.HandleFunc("POST "+item+"/reminders", WithSession(sessions, func(w http.ResponseWriter, r *http.Request, actor identity.Actor) {
+		key, ok := operationKey(r)
+		body, err := io.ReadAll(io.LimitReader(r.Body, 1))
+		if !ok || err != nil || len(body) != 0 {
+			WriteError(w, invalid)
+			return
+		}
+		cmd := games.Command{Key: key, Target: r.URL.RequestURI()}
+		queued, err := service.SendReminder(r.Context(), r.PathValue("teamId"), r.PathValue("gameId"), actor, cmd)
+		if err != nil {
+			writeGameError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, queued)
+	}))
 	mux.HandleFunc("POST "+team+"/pin/repair", WithSession(sessions, func(w http.ResponseWriter, r *http.Request, actor identity.Actor) {
 		key, ok := operationKey(r)
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 32<<10))

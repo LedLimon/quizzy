@@ -172,7 +172,7 @@ func (d *draft) archive(ctx context.Context, tx pgx.Tx, a actor, status string, 
 			return err
 		}
 		// Recipients are the immutable main list and waitlist on this game.
-		if err := d.enqueueEvent(ctx, tx, "GAME_CANCELLED", map[string]any{
+		if err := d.enqueueEvent(ctx, tx, "GAME_CANCELLED", at, map[string]any{
 			"cancelledBy": a.memberID, "reason": reason, "version": d.Version,
 		}); err != nil {
 			return err

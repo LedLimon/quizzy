@@ -12,8 +12,9 @@ import (
 
 type Worker struct {
 	Pool  *pgxpool.Pool
-	Kind  string   // empty accepts all jobs
-	kinds []string // notification workers only claim the events they support
+	Kind  string           // empty accepts all jobs
+	kinds []string         // notification workers only claim the events they support
+	now   func() time.Time // optional application clock, never used for leases
 	// Prepare reads fresh state without sending anything. With PinMessageID
 	// set, verify the bot's post in this chat and prepare an in-place update.
 	Prepare func(context.Context, Job) (Request, error)
