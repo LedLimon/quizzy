@@ -18,20 +18,21 @@ type Command struct {
 
 // The claim, mutation, audit and saved response share one transaction. A
 // concurrent duplicate waits for the first claim to commit or roll back.
-func runCommand(ctx context.Context, tx pgx.Tx, a actor, operation string, cmd Command,
-	apply func([]byte) (Detail, error)) (Detail, error) {
+func runCommand[T any](ctx context.Context, tx pgx.Tx, a actor, operation string, cmd Command,
+	apply func([]byte) (T, error)) (T, error) {
+	var zero T
 	if !validID(cmd.Key) || !json.Valid(cmd.Body) {
-		return Detail{}, invalidField("", "Проверь ключ запроса и содержимое JSON")
+		return zero, invalidField("", "Проверь ключ запроса и содержимое JSON")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(cmd.Body))
 	decoder.UseNumber()
 	var value any
 	if err := decoder.Decode(&value); err != nil {
-		return Detail{}, err
+		return zero, err
 	}
 	body, err := json.Marshal(value)
 	if err != nil {
-		return Detail{}, err
+		return zero, err
 	}
 	fingerprint := sha256.Sum256(append([]byte(cmd.Target+"\x00"), body...))
 	tag, err := tx.Exec(ctx, `
@@ -40,26 +41,26 @@ func runCommand(ctx context.Context, tx pgx.Tx, a actor, operation string, cmd C
 		ON CONFLICT (user_id, team_id, operation, key) DO NOTHING`,
 		a.userID, a.teamID, operation, cmd.Key, fingerprint[:])
 	if err != nil {
-		return Detail{}, err
+		return zero, err
 	}
 	if tag.RowsAffected() == 0 {
 		var same bool
-		var result Detail
+		var result T
 		err := tx.QueryRow(ctx, `
 			SELECT fingerprint = $5, response FROM command_result
 			WHERE user_id = $1 AND team_id = $2 AND operation = $3 AND key = $4`,
 			a.userID, a.teamID, operation, cmd.Key, fingerprint[:]).Scan(&same, &result)
 		if err != nil {
-			return Detail{}, err
+			return zero, err
 		}
 		if !same {
-			return Detail{}, identity.ErrConflict
+			return zero, identity.ErrConflict
 		}
 		return result, nil
 	}
 	result, err := apply(body)
 	if err != nil {
-		return Detail{}, err
+		return zero, err
 	}
 	_, err = tx.Exec(ctx, `
 		UPDATE command_result SET response = $5

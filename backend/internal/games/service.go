@@ -1,4 +1,4 @@
-// Package games manages a team's manual game drafts.
+// Package games manages drafts and schedule publication for a team.
 package games
 
 import (
@@ -15,15 +15,20 @@ import (
 
 	"github.com/LedLimon/quizzy/backend/internal/identity"
 	"github.com/LedLimon/quizzy/backend/internal/teams"
+	"github.com/LedLimon/quizzy/backend/internal/telegram"
 )
 
 type Service struct {
-	Pool   *pgxpool.Pool
-	Access teams.Access
+	Pool       *pgxpool.Pool
+	Access     teams.Access
+	PinFormat  telegram.PinFormat
+	MiniAppURL string
 }
 
 type actor struct {
 	teamID, teamName, timeZone, memberID, userID string
+	publicKey                                    string
+	chatID, teamVersion                          int64
 	canManageTeam                                bool
 }
 
@@ -31,25 +36,35 @@ type actor struct {
 // the current application role and game assignment for the database operation.
 func (s Service) withActor(ctx context.Context, teamID string, caller identity.Actor, action teams.Action,
 	run func(pgx.Tx, actor) error) error {
+	return s.withActorLock(ctx, teamID, caller, action, false, run)
+}
+
+func (s Service) withActorLock(ctx context.Context, teamID string, caller identity.Actor, action teams.Action,
+	updateTeam bool, run func(pgx.Tx, actor) error) error {
 	membership, err := s.Access.RequireAccess(ctx, teamID, caller.UserID, action)
 	if err != nil {
 		return err
 	}
 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		a := actor{teamID: membership.TeamID, memberID: membership.MemberID, userID: caller.UserID}
-		var chatID int64
+		// Serialize publishers before reading the set of visible games. Upgrading
+		// a shared lock later would deadlock even for two disjoint batches.
+		lock := " FOR SHARE OF t, m"
+		if updateTeam {
+			lock = " FOR NO KEY UPDATE OF t FOR SHARE OF m"
+		}
 		err := tx.QueryRow(ctx, `
-			SELECT t.name, t.time_zone, t.chat_id, m.role IN ('CAPTAIN', 'ADMIN')
+			SELECT t.name, t.time_zone, t.chat_id, t.public_key, t.version, m.role IN ('CAPTAIN', 'ADMIN')
 			FROM team t JOIN team_member m ON m.team_id = t.id
-			WHERE t.id = $1 AND t.status = 'ACTIVE' AND m.id = $2 AND m.user_id = $3 AND m.active
-			FOR SHARE OF t, m`, a.teamID, a.memberID, a.userID).Scan(&a.teamName, &a.timeZone, &chatID, &a.canManageTeam)
+			WHERE t.id = $1 AND t.status = 'ACTIVE' AND m.id = $2 AND m.user_id = $3 AND m.active`+lock,
+			a.teamID, a.memberID, a.userID).Scan(&a.teamName, &a.timeZone, &a.chatID, &a.publicKey, &a.teamVersion, &a.canManageTeam)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return teams.ErrNotFound
 		}
 		if err != nil {
 			return err
 		}
-		if !membership.VerifiedForChat(chatID) {
+		if !membership.VerifiedForChat(a.chatID) {
 			return teams.ErrNotFound
 		}
 		if err := caller.RequireActive(ctx, tx, s.Access.Now); err != nil {
