@@ -50,6 +50,13 @@ type Membership struct {
 	CanManageTeam  bool   `json:"canManageTeam"`
 	CanChangeRoles bool   `json:"canChangeRoles"`
 	CanDisconnect  bool   `json:"canDisconnect"`
+	chatID         int64
+}
+
+func (m *Membership) setPermissions() {
+	m.CanManageTeam = m.allows(ManageTeam, false)
+	m.CanChangeRoles = m.allows(ChangeRoles, false)
+	m.CanDisconnect = m.allows(Disconnect, false)
 }
 
 func (m Membership) allows(action Action, assigned bool) bool {
@@ -103,13 +110,14 @@ func (a Access) RequireAccess(ctx context.Context, teamID, actorID string, actio
 		}
 		return Membership{}, ErrNotFound
 	}
-	var m Membership
+	m := Membership{chatID: chatID}
 	err = a.Pool.QueryRow(ctx, `
 		UPDATE team_member m SET verified_at = $4, updated_at = $4
 		FROM team t WHERE t.id = m.team_id AND t.chat_id = $1 AND t.status = 'ACTIVE'
 			AND m.id = $2 AND m.active AND m.version = $3
+			AND m.team_id = $5 AND m.user_id = $6
 		RETURNING t.id, t.name, t.time_zone, m.id, m.display_name, m.role`,
-		chatID, memberID, version, a.Now()).Scan(
+		chatID, memberID, version, a.Now(), teamID, actorID).Scan(
 		&m.TeamID, &m.TeamName, &m.TimeZone, &m.MemberID, &m.DisplayName, &m.Role)
 	if err != nil {
 		return Membership{}, lookupError(err)
@@ -117,9 +125,7 @@ func (a Access) RequireAccess(ctx context.Context, teamID, actorID string, actio
 	if !m.allows(action, false) {
 		return Membership{}, ErrRoleRequired
 	}
-	m.CanManageTeam = m.allows(ManageTeam, false)
-	m.CanChangeRoles = m.allows(ChangeRoles, false)
-	m.CanDisconnect = m.allows(Disconnect, false)
+	m.setPermissions()
 	return m, nil
 }
 
@@ -139,17 +145,28 @@ func lookupError(err error) error {
 type GameCaptain func(ctx context.Context, teamID, gameID string) (string, error)
 
 func (a Access) RequireGameAccess(ctx context.Context, teamID, gameID, actorID string, action Action, captain GameCaptain) (Membership, error) {
+	if !validID(gameID) {
+		return Membership{}, ErrNotFound
+	}
 	m, err := a.RequireAccess(ctx, teamID, actorID, Participate)
 	if err != nil {
 		return Membership{}, err
 	}
-	if !validID(gameID) {
-		return Membership{}, ErrNotFound
+	if captain == nil {
+		return Membership{}, ErrUnavailable
 	}
 	assigned, err := captain(ctx, m.TeamID, gameID)
 	if err != nil {
 		return Membership{}, lookupError(err)
 	}
+	current, err := a.current(ctx, actorID, []Membership{m})
+	if err != nil {
+		return Membership{}, err
+	}
+	if len(current) == 0 {
+		return Membership{}, ErrNotFound
+	}
+	m = current[0]
 	if !m.allows(action, assigned == m.MemberID) {
 		return Membership{}, ErrRoleRequired
 	}
@@ -178,6 +195,49 @@ func (a Access) ForUser(ctx context.Context, actorID string) ([]Membership, erro
 			return nil, err
 		}
 		list = append(list, m)
+	}
+	if len(ids) <= 1 {
+		return list, nil
+	}
+	return a.current(ctx, actorID, list)
+}
+
+// A later game lookup or check of another chat can outlive an earlier grant.
+// Read the current roles in one snapshot and only for the exact bindings
+// verified by this request. Never include a newly joined or migrated chat.
+func (a Access) current(ctx context.Context, actorID string, verified []Membership) ([]Membership, error) {
+	if len(verified) == 0 {
+		return []Membership{}, nil
+	}
+	ids := make([]string, 0, len(verified))
+	checked := make(map[string]Membership, len(verified))
+	for _, m := range verified {
+		ids = append(ids, m.MemberID)
+		checked[m.MemberID] = m
+	}
+	rows, err := a.Pool.Query(ctx, `
+		SELECT t.id, t.name, t.time_zone, t.chat_id, m.id, m.display_name, m.role
+		FROM team_member m JOIN team t ON t.id = m.team_id
+		WHERE m.user_id = $1 AND m.id = ANY($2::uuid[]) AND m.active AND t.status = 'ACTIVE'
+		ORDER BY t.id`, actorID, ids)
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	defer rows.Close()
+	list := make([]Membership, 0, len(verified))
+	for rows.Next() {
+		var m Membership
+		if err := rows.Scan(&m.TeamID, &m.TeamName, &m.TimeZone, &m.chatID, &m.MemberID, &m.DisplayName, &m.Role); err != nil {
+			return nil, ErrUnavailable
+		}
+		prior := checked[m.MemberID]
+		if m.TeamID == prior.TeamID && m.chatID == prior.chatID {
+			m.setPermissions()
+			list = append(list, m)
+		}
+	}
+	if rows.Err() != nil {
+		return nil, ErrUnavailable
 	}
 	return list, nil
 }

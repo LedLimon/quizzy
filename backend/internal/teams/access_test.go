@@ -78,6 +78,42 @@ func TestTeamAccess(t *testing.T) {
 			t.Fatal("probed a foreign chat")
 		}
 	})
+	t.Run("membership revoked while checking a second team", func(t *testing.T) {
+		changed := a
+		changed.Members = checkFunc(func(ctx context.Context, chat, user int64) (bool, error) {
+			if chat == -1000000000002 {
+				_, err := pool.Exec(ctx, "UPDATE team_member SET active=false, version=version+1 WHERE team_id=$1 AND user_id=$2", north, dima)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			return true, nil
+		})
+		defer func() {
+			if _, err := pool.Exec(ctx, "UPDATE team_member SET active=true, version=version+1 WHERE team_id=$1 AND user_id=$2", north, dima); err != nil {
+				t.Fatal(err)
+			}
+		}()
+		list, err := changed.ForUser(ctx, dima)
+		if err != nil || len(list) != 1 || list[0].TeamID != bridges {
+			t.Fatal("profile included a revoked membership")
+		}
+	})
+	t.Run("demotion while loading the game", func(t *testing.T) {
+		lookup := func(ctx context.Context, teamID, gameID string) (string, error) {
+			_, err := pool.Exec(ctx, "UPDATE team_member SET role='PLAYER', version=version+1 WHERE team_id=$1 AND user_id=$2", north, dima)
+			return "", err
+		}
+		defer func() {
+			if _, err := pool.Exec(ctx, "UPDATE team_member SET role='CAPTAIN', version=version+1 WHERE team_id=$1 AND user_id=$2", north, dima); err != nil {
+				t.Fatal(err)
+			}
+		}()
+		m, err := a.RequireGameAccess(ctx, north, uuid.NewString(), dima, ManageGame, lookup)
+		if err != ErrRoleRequired || m != (Membership{}) {
+			t.Fatal("granted stale captain privileges")
+		}
+	})
 	t.Run("only the assigned game, until transfer", func(t *testing.T) {
 		a2, b1, b2 := uuid.NewString(), uuid.NewString(), uuid.NewString()
 		player := check(bridges, dima, Participate, nil)
