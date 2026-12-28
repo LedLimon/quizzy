@@ -8,6 +8,7 @@ import { StateMessage } from '../shared/StateMessage';
 import { watchActivity } from '../telegram/session';
 import type { Session } from '../telegram/session';
 import logo from '../shared/quizzy.svg';
+import { TeamManagement } from '../captain/TeamManagement';
 
 const tabs = [
   { id: 'mine', label: 'Мои игры', icon: 'calendar' },
@@ -131,6 +132,9 @@ export function Schedule({ session, expire, logout, onManageGame }: {
                   {teams.map(t => <option key={t.teamId} value={t.teamId}>{t.teamName}</option>)}
                 </select>
                 {team && <p>{roles[team.role]}{team.canManageTeam && ' · Управление командой'}</p>}
+                {team?.canManageTeam && <TeamManagement.Consumer>
+                  {render => render(team, accessError)}
+                </TeamManagement.Consumer>}
               </>
             )}
           </header>

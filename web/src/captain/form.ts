@@ -1,0 +1,140 @@
+import type { Schema } from '../api/client';
+import { localTime, toInstant } from './time';
+
+export type EditorData = {
+  team: Schema['Membership'];
+  defaults: Schema['Defaults'];
+  members: Schema['Member'][];
+  templates: Schema['Template'][];
+  detail?: Schema['GameDetail'];
+};
+
+function rubles(value?: number | null) {
+  return value == null ? '' : String(value / 100);
+}
+
+export function initialForm({ team, defaults, detail }: EditorData, template?: Schema['Template']) {
+  const d = template?.defaults ?? defaults;
+  const game = detail?.game;
+  const c = game?.conditions;
+  const m = detail?.management;
+  const reminders = m?.reminders ?? d.reminders;
+  const price = c?.price;
+  const extra = price?.extra;
+  const local = (time?: string | null) => time ? localTime(time, team.timeZone) : '';
+  return {
+    templateKey: template?.key ?? '', title: c?.title ?? '',
+    organizer: c?.organizer ?? template?.organizer ?? '', series: c?.series ?? template?.series ?? '',
+    league: c?.league ?? template?.league ?? '', number: c?.number ?? '', season: c?.season ?? '',
+    startsAt: local(c?.startsAt), endsAt: local(c?.endsAt), bookingDeadlineAt: local(m?.bookingDeadlineAt),
+    format: c?.format ?? 'OFFLINE', venue: c?.venue ?? '', address: c?.address ?? '',
+    instructions: c?.instructions ?? '', organizerUrl: c?.organizerUrl ?? '',
+    unit: price?.unit ?? 'UNKNOWN', amount: rubles(price?.amountKopecks), sourceText: price?.sourceText ?? '',
+    kind: extra?.kind ?? '' as const, extraUnit: extra?.unit ?? 'PER_PERSON',
+    extraAmount: rubles(extra?.amountKopecks), description: extra?.description ?? '',
+    minToBook: String(game?.minToBook ?? d.minToBook), capacity: String(m?.capacity ?? d.capacity),
+    organizerLimit: String(c?.organizerLimit ?? ''), limitCorrectionReason: '',
+    captainId: game ? game.captain?.memberId ?? '' : template?.captainId ?? team.memberId,
+    joinCreator: false, waitlistEnabled: game?.waitlistEnabled ?? d.waitlistEnabled,
+    localTime: reminders.localTime ?? '', dayBefore: reminders.dayBefore,
+    twoHoursBefore: reminders.twoHoursBefore, note: game?.note ?? '',
+  };
+}
+
+export type Form = ReturnType<typeof initialForm>;
+export type Errors = Record<string, string>;
+
+export function domain(url: string) {
+  if (!url.startsWith('https://')) return;
+  try {
+    const link = new URL(url);
+    if (!link.username && !link.password) return link.hostname;
+  } catch { return; }
+}
+
+export function readForm(f: Form, data: EditorData) {
+  const { team, detail, members } = data;
+  const errors: Errors = {};
+  const old = detail?.game.conditions;
+  const text = (value: string) => value.trim() || null;
+  function money(value: string, key: string) {
+    const amount = Math.round(Number(value.replace(',', '.')) * 100);
+    if (!/^\d+([.,]\d{1,2})?$/.test(value) || !Number.isSafeInteger(amount)) {
+      errors[key] = 'Укажите сумму в рублях, до двух знаков после запятой';
+    }
+    return amount;
+  }
+
+  if (!text(f.title)) errors.title = 'Введите название';
+  const instant = (value: string, previous?: string | null) =>
+    previous && value === localTime(previous, team.timeZone) ? previous : toInstant(value, team.timeZone);
+  const startsAt = instant(f.startsAt, old?.startsAt);
+  const endsAt = instant(f.endsAt, old?.endsAt);
+  const bookingDeadlineAt = instant(f.bookingDeadlineAt, detail?.management?.bookingDeadlineAt);
+  if (!startsAt || Date.parse(startsAt) <= Date.now()) errors.startsAt = 'Укажите будущие дату и время';
+  if (f.endsAt && (!endsAt || (startsAt && Date.parse(endsAt) <= Date.parse(startsAt)))) {
+    errors.endsAt = 'Окончание должно быть позже начала';
+  }
+  if (f.bookingDeadlineAt && (!bookingDeadlineAt || (startsAt && Date.parse(bookingDeadlineAt) >= Date.parse(startsAt)))) {
+    errors.bookingDeadlineAt = 'Срок подачи заявки должен быть раньше начала';
+  }
+  const offline = f.format === 'OFFLINE';
+  if (f.format === 'UNKNOWN') errors.format = 'Выберите формат';
+  if (offline && !text(f.venue)) errors.venue = 'Укажите площадку';
+  if (offline && !text(f.address)) errors.address = 'Укажите адрес';
+  if (!offline && !text(f.instructions)) errors.instructions = 'Укажите, как подключиться';
+  if (text(f.organizerUrl) && !domain(f.organizerUrl.trim())) errors.organizerUrl = 'Нужна ссылка HTTPS без логина и пароля';
+  if (!members.some(m => m.memberId === f.captainId)) errors.captainId = 'Выберите действующего участника';
+
+  const minToBook = Number(f.minToBook);
+  const capacity = Number(f.capacity);
+  const organizerLimit = f.organizerLimit ? Number(f.organizerLimit) : null;
+  const validCount = (n: number) => Number.isSafeInteger(n) && n >= 1;
+  if (!validCount(minToBook)) errors.minToBook = 'Минимум — целое число от 1';
+  if (!validCount(capacity) || capacity < minToBook) errors.capacity = 'Лимит должен быть целым и не меньше минимума';
+  if (organizerLimit !== null && !validCount(organizerLimit)) errors.organizerLimit = 'Нужно целое число от 1';
+  if (organizerLimit && capacity > organizerLimit) errors.capacity = 'Превышен лимит организатора';
+  if (detail && capacity < detail.game.roster.mainCount) errors.capacity = 'Лимит меньше текущего состава';
+  if (detail?.game.roster.waitingCount && !f.waitlistEnabled) errors.waitlistEnabled = 'В резерве есть игроки';
+  const correction = old?.organizerLimit != null && organizerLimit !== old.organizerLimit;
+  if (correction && !text(f.limitCorrectionReason)) errors.limitCorrectionReason = 'Объясните изменение лимита';
+
+  const price: Schema['Price'] = {
+    unit: f.unit, sourceText: text(f.sourceText),
+    amountKopecks: f.unit === 'UNKNOWN' ? null : f.unit === 'FREE' ? 0 : money(f.amount, 'amount'),
+    extra: f.kind ? {
+      kind: f.kind, unit: f.extraUnit, description: f.description.trim(),
+      amountKopecks: f.extraAmount ? money(f.extraAmount, 'extraAmount') : null,
+    } : null,
+  };
+  if (price.extra && !price.extra.description) errors.description = 'Поясните доплату';
+  const fields: Schema['GameFields'] = {
+    title: f.title.trim(), organizer: text(f.organizer), series: text(f.series), league: text(f.league),
+    number: text(f.number), season: text(f.season), startsAt: startsAt ?? undefined, endsAt,
+    format: offline ? 'OFFLINE' : 'ONLINE', venue: offline ? text(f.venue) : null,
+    address: offline ? text(f.address) : null, instructions: offline ? null : text(f.instructions),
+    organizerUrl: text(f.organizerUrl), price, captainId: f.captainId, minToBook, capacity, organizerLimit,
+    ...(correction && { limitCorrectionReason: f.limitCorrectionReason.trim() }),
+    bookingDeadlineAt, waitlistEnabled: f.waitlistEnabled, note: text(f.note),
+    reminders: { localTime: text(f.localTime), dayBefore: f.dayBefore, twoHoursBefore: f.twoHoursBefore },
+  };
+  return { fields, errors };
+}
+
+export function changedFields(fields: Schema['GameFields'], initial: Schema['GameFields']): Schema['GameFields'] {
+  return Object.fromEntries(Object.entries(fields).filter(([key, value]) =>
+    JSON.stringify(value) !== JSON.stringify(initial[key as keyof typeof initial])));
+}
+
+export function priceText(price: Schema['Price']) {
+  const amount = (kopecks: number | null, unit: string) => {
+    if (unit === 'FREE') return 'Бесплатно';
+    if (kopecks === null) return 'Уточняется';
+    return (kopecks / 100).toLocaleString('ru-RU') + ' ₽' +
+      (unit === 'PER_TEAM' ? ' за команду' : unit === 'PER_PERSON' ? ' с человека' : '');
+  };
+  const { extra } = price;
+  return [amount(price.amountKopecks, price.unit),
+    extra && extra.description + ' · ' + amount(extra.amountKopecks, extra.unit)]
+    .filter(Boolean).join(' · ');
+}

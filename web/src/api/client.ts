@@ -7,7 +7,7 @@ type Route<M extends Method> = {
 }[keyof paths];
 type Operation<M extends Method, P extends Route<M>> = NonNullable<paths[P][M]>;
 type Json<T> = T extends { content: { 'application/json': infer Data } } ? Data : void;
-type Result<T> = T extends { responses: infer R } ? Json<R[keyof R & (200 | 201 | 204)]> : never;
+type Result<T> = T extends { responses: infer R } ? Json<R[keyof R & (200 | 201 | 202 | 204)]> : never;
 type Input<T> = T extends { parameters: infer Params }
   ? Omit<Params, 'header' | 'cookie'> & (T extends { requestBody: infer B } ? { body: Json<B> } : { body?: never })
   : never;
