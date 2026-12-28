@@ -55,8 +55,10 @@ type Addition struct {
 
 type LeaveCommand struct {
 	Command
-	RegistrationID string
-	Reason         string // empty only for self-service
+	RegistrationID          string
+	Reason                  string // empty only for self-service
+	ExpectedStatus          string `json:",omitempty"`
+	ExpectedWarnBeforeLeave bool   `json:",omitempty"`
 }
 
 type LimitsCommand struct {
@@ -185,6 +187,12 @@ func (s Service) Leave(ctx context.Context, cmd LeaveCommand) (RosterResult, err
 	op := "leaveGame"
 	switch cmd.Reason {
 	case "":
+		// The Mini App always sends both expectations. A direct bot callback
+		// without a card can still target a registration by ID alone.
+		directCallback := cmd.Caller.session == nil && cmd.ExpectedStatus == "" && !cmd.ExpectedWarnBeforeLeave
+		if !directCallback && cmd.ExpectedStatus != "MAIN" && cmd.ExpectedStatus != "WAITLIST" {
+			return RosterResult{}, ErrInvalid
+		}
 	case "BY_REQUEST", "SEAT_CONFLICT", "DUPLICATE", "OTHER":
 		op = "removeRegistration"
 	default:
@@ -202,6 +210,12 @@ func (s Service) Leave(ctx context.Context, cmd LeaveCommand) (RosterResult, err
 		}
 		if status == "LEFT" {
 			return ErrStale
+		}
+		if !manual && cmd.ExpectedStatus != "" {
+			warn := status == "MAIN" && g.BookingStatus == "CONFIRMED"
+			if status != cmd.ExpectedStatus || warn != cmd.ExpectedWarnBeforeLeave {
+				return ErrStale
+			}
 		}
 		g.Registration = &Registration{Status: "LEFT"}
 		g.action, g.reason = "REGISTRATION_LEFT", cmd.Reason

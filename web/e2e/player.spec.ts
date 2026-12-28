@@ -223,6 +223,145 @@ test('does not automatically remove a replacement registration after a stale lea
   expect(sent).toEqual([left.registration.registrationId]);
 });
 
+for (const initial of ['WAITLIST', 'MAIN'] as const) {
+  test(`requires new consent when a timed-out ${initial} exit becomes a booked seat`, async ({ page }) => {
+    const { north } = await serveSchedule(page, { northJoined: true });
+    const registrationId = north.myRegistration!.registrationId;
+    north.bookingStatus = 'REQUESTED';
+    north.confirmedSeats = null;
+    north.actions.warnBeforeLeave = false;
+    if (initial === 'WAITLIST') {
+      north.myRegistration = { registrationId, status: 'WAITLIST', position: 1 };
+      north.roster = { mainCount: 4, capacity: 4, waitingCount: 3 };
+      north.rosterVersion--;
+      north.estimate = { gamePerPersonKopecks: 52500, minimumPerPersonKopecks: 102500 };
+    }
+    const requests: { key: string; query: Record<string, string> }[] = [];
+    await page.route('**' + registrationPath + '?*', route => {
+      const request = route.request();
+      expect(request.method()).toBe('DELETE');
+      requests.push({
+        key: request.headers()['idempotency-key'],
+        query: Object.fromEntries(new URL(request.url()).searchParams),
+      });
+      if (requests.length === 1) return route.abort('timedout');
+      change(north, left as Schema['RegistrationChange']);
+      return route.fulfill({ json: left });
+    });
+    await page.goto('/');
+    await page.getByRole('button', { name: initial === 'WAITLIST' ? 'Выйти из резерва' : 'Выписаться' }).tap();
+    const retry = page.getByRole('button', { name: 'Повторить запрос' });
+    await expect(retry).toBeVisible();
+    if (initial === 'WAITLIST') {
+      await expect(page.getByText('Ориентировочно на человека · 525 ₽ за игру, минимум 1 025 ₽ за вечер')).toBeVisible();
+      north.roster = gameExample.game.roster;
+      north.rosterVersion++;
+      north.estimate = gameExample.game.estimate;
+    }
+    north.myRegistration = { registrationId, status: 'MAIN', position: null };
+    north.bookingStatus = 'CONFIRMED';
+    north.confirmedSeats = 6;
+    north.actions.warnBeforeLeave = true;
+    await retry.tap();
+    await expect(page.getByRole('alert')).toContainText('Запись изменилась');
+    await expect(page.getByText('Ориентировочно на человека · 350 ₽ за игру, минимум 850 ₽ за вечер')).toBeVisible();
+    await expect(retry).toHaveCount(0);
+    await page.getByRole('button', { name: 'Выписаться' }).tap();
+    await expect(page.getByText(/подтверждённое место может перейти/)).toBeVisible();
+    expect(requests).toHaveLength(1);
+    expect(requests[0].query).toEqual({ registrationId, expectedStatus: initial, expectedWarnBeforeLeave: 'false' });
+    await page.getByRole('button', { name: 'Подтвердить выход' }).tap();
+    await expect(page.getByText('У вас пока нет записей')).toBeVisible();
+    expect(requests).toHaveLength(2);
+    expect(requests[1].key).not.toBe(requests[0].key);
+    expect(requests[1].query).toEqual({ registrationId, expectedStatus: 'MAIN', expectedWarnBeforeLeave: 'true' });
+  });
+}
+
+for (const outcome of ['applied', 'unchanged', 'rejoined']) {
+  test(`reconciles an interrupted DELETE when the registration is ${outcome}`, async ({ page }) => {
+    const { north } = await serveSchedule(page, { northJoined: true });
+    const keys: string[] = [];
+    await page.route('**' + registrationPath + '?*', route => {
+      keys.push(route.request().headers()['idempotency-key']);
+      if (keys.length === 1) {
+        if (outcome === 'applied') change(north, left as Schema['RegistrationChange']);
+        if (outcome === 'rejoined') north.myRegistration!.registrationId = lastSeat.registration.registrationId;
+        return route.abort('timedout');
+      }
+      change(north, left as Schema['RegistrationChange']);
+      return route.fulfill({ json: left });
+    });
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Выписаться' }).tap();
+    await page.getByRole('button', { name: 'Подтвердить выход' }).tap();
+    const retry = page.getByRole('button', { name: 'Повторить запрос' });
+    if (outcome === 'unchanged') await retry.tap();
+    if (outcome === 'rejoined') {
+      await expect(page.getByRole('alert')).toContainText('Запись изменилась');
+      await expect(page.getByRole('button', { name: 'Выписаться' })).toBeVisible();
+    } else {
+      await expect(page.getByText('У вас пока нет записей')).toBeVisible();
+    }
+    await expect(retry).toHaveCount(0);
+    expect(keys).toEqual(outcome === 'unchanged' ? [keys[0], keys[0]] : [keys[0]]);
+  });
+}
+
+test('allows leaving a declined game without offering signup on a failed refresh', async ({ page }) => {
+  const { north } = await serveSchedule(page, { northJoined: true });
+  north.bookingStatus = 'DECLINED';
+  north.confirmedSeats = null;
+  north.actions.warnBeforeLeave = false;
+  north.roster = { mainCount: 4, capacity: 6, waitingCount: 0 };
+  await page.goto('/');
+  await nav(page, 'Все игры').tap();
+  const available = page.getByRole('button', { name: 'Есть места' });
+  await expect(page.getByRole('button', { name: 'Выписаться' })).toBeVisible();
+  await available.tap();
+  await expect(page.getByRole('article')).toHaveCount(0);
+  await available.tap();
+  await page.route('**/api/v1/games?*', route => route.fulfill({ status: 500, json: { code: 'INTERNAL_ERROR' } }));
+  await page.route('**' + registrationPath + '?*', route => route.fulfill({ json: {
+    ...left, bookingStatus: 'DECLINED', roster: { ...north.roster, mainCount: 3 }, message: 'Вы выписались',
+  } }));
+  await page.getByRole('button', { name: 'Выписаться' }).tap();
+  await expect(page.getByRole('alert')).toContainText('Не удалось загрузить игры');
+  await expect(page.getByRole('article')).toContainText('Отказ в брони');
+  await expect(page.getByRole('article')).not.toContainText('Ориентировочно');
+  await expect(page.getByRole('button', { name: /Записаться|Встать в резерв|Выписаться/ })).toHaveCount(0);
+  await expect(page.getByRole('navigation')).toBeVisible();
+});
+
+test('explains SIGNUP_CLOSED and keeps the schedule available', async ({ page }) => {
+  await serveSchedule(page);
+  await page.route('**' + registrationPath, route => route.fulfill({ status: 409, json: {
+    ...staleLeave, code: 'SIGNUP_CLOSED',
+  } }));
+  await page.goto('/');
+  await nav(page, 'Все игры').tap();
+  await page.getByRole('button', { name: 'Записаться' }).tap();
+  await expect(page.getByRole('alert')).toContainText('Запись закрыта');
+  await expect(page.getByRole('navigation')).toBeVisible();
+});
+
+test('retries plain route errors locally but clears the schedule on membership failure', async ({ page }) => {
+  const { north } = await serveSchedule(page, { northJoined: true });
+  await page.route('**/api/v1/me/games', route => route.fulfill({ status: 404, body: '404 page not found' }), { times: 1 });
+  await page.goto('/');
+  await expect(page.getByRole('alert')).toContainText('Не удалось загрузить игры');
+  await expect(page.getByRole('navigation')).toBeVisible();
+  await page.getByRole('button', { name: 'Повторить' }).tap();
+  await page.route('**' + northPath, route => route.fulfill({ status: 404, body: '404 page not found' }), { times: 1 });
+  await page.getByRole('button', { name: north.conditions.title }).tap();
+  await expect(page.getByRole('alert')).toContainText('Не удалось обновить карточку игры');
+  await page.route('**' + northPath, route => route.fulfill({ status: 503, json: { code: 'MEMBERSHIP_UNAVAILABLE' } }));
+  await page.getByRole('button', { name: 'Повторить' }).tap();
+  await expect(page.getByRole('alert')).toContainText('проверить членство');
+  await expect(page.getByRole('navigation')).toHaveCount(0);
+  await expect(page.getByText(north.teamName)).toHaveCount(0);
+});
+
 test('refreshes only the cancelled game when two games of one team are on the same day', async ({ page }) => {
   await page.clock.install({ time: monday });
   await page.clock.pauseAt(new Date(monday.getTime() + 1000));
@@ -285,11 +424,11 @@ test('groups by the team calendar, resets filters and opens management for a cap
   await card(page, 'Север').getByRole('button', { name: '60 секунд' }).tap();
   await expect(page.getByText('Капитан · Дима')).toBeVisible();
   await expect(page.getByText('Бронь подтверждена', { exact: true })).toBeVisible();
-  await expect(page.getByText('2 100 ₽ с команды', { exact: false })).toBeVisible();
+  await expect(page.getByText('2 100 ₽ за команду · Минимальный заказ 500 ₽ с человека')).toBeVisible();
   const map = page.getByRole('link', { name: 'Маршрут' });
   const mapUrl = new URL((await map.getAttribute('href'))!);
   expect(mapUrl.searchParams.get('rtext')).toBe('~' + north.conditions.address);
-  await expect(page.getByRole('link', { name: 'Страница организатора' })).toHaveAttribute('href', north.conditions.organizerUrl!);
+  await expect(page.getByRole('link', { name: 'Страница организатора · example.org' })).toHaveAttribute('href', north.conditions.organizerUrl!);
   const manage = page.getByRole('button', { name: 'Управлять игрой' });
   await expect(manage).toBeVisible();
   expect((await manage.boundingBox())!.height).toBeGreaterThanOrEqual(44);

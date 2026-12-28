@@ -288,14 +288,26 @@ paths:
       operationId: leaveGame
       summary: Снять конкретную собственную регистрацию
       description: >-
-        До старта опубликованной игры, включая отказ и конфликт мест. Сравнить registrationId с
-        активной записью под блокировкой. Уже снятая своя запись с новым ключом даёт 409
-        STALE_REGISTRATION, даже после повторного входа. Чужой ID даёт 404. Обновить карточку,
-        автоматически не повторять с другим ID.
+        До старта опубликованной игры, включая отказ и конфликт мест. Под блокировкой игры и записи
+        сверить registrationId, статус и необходимость предупреждения (MAIN при CONFIRMED).
+        При несовпадении или уже снятой своей записи с новым ключом вернуть 409 STALE_REGISTRATION.
+        Чужой ID даёт 404. После обрыва связи перечитать карточку. Повтор с исходным ключом допустим
+        только при тех же ожиданиях. При изменениях нужно новое действие игрока с новым ключом,
+        при warnBeforeLeave также явное подтверждение выхода.
       parameters:
         - {$ref: '#/components/parameters/IdempotencyKey'}
         - {$ref: '#/components/parameters/CsrfToken'}
         - {$ref: '#/components/parameters/RegistrationId'}
+        - in: query
+          name: expectedStatus
+          required: true
+          description: Статус личной записи, которую видел игрок при выходе
+          schema: {type: string, enum: [MAIN, WAITLIST]}
+        - in: query
+          name: expectedWarnBeforeLeave
+          required: true
+          description: Значение actions.warnBeforeLeave при выходе. При true игрок подтвердил предупреждение
+          schema: {type: boolean}
       responses:
         '200':
           description: Успешный ответ
@@ -1245,7 +1257,8 @@ components:
         message: {type: string, minLength: 1}
     Actions:
       description: >-
-        canJoin включает резерв. До старта при CONFIRMED предупреждать основного участника о
+        canJoin включает резерв и всегда false при DECLINED и превышении рабочего предела.
+        До старта при CONFIRMED предупреждать основного участника о
         последствиях выхода. Поля вычисляет сервер с учётом времени, состояний и
         прав.
       type: object
@@ -1316,6 +1329,10 @@ components:
         teamId: {$ref: '#/components/schemas/Id'}
         teamName: {type: string, minLength: 1}
         gameId: {$ref: '#/components/schemas/Id'}
+        city:
+          type: string
+          minLength: 1
+          description: Город площадки для маршрута, если адрес указан без города
         timeZone: {type: string, minLength: 1}
         status: {$ref: '#/components/schemas/GameStatus'}
         conditions: {$ref: '#/components/schemas/Conditions'}

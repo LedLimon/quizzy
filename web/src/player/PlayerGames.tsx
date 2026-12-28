@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { ApiError } from '../api/client';
 import type { Schema } from '../api/client';
-import { activeRegistration, gameKey, loadGame, loadGames } from '../api/games';
+import { activeRegistration, canJoin, gameKey, isNotFound, loadGame, loadGames } from '../api/games';
 import type { ScheduleItem } from '../api/games';
 import { ManagedGame } from '../captain/Schedule';
 import { GameCard } from '../shared/GameCard';
@@ -114,16 +113,12 @@ export function PlayerGames({ session, profile, tab, filter, opened, open, close
     loadGame(session.api, opened, signal).then(
       value => {
         if (signal.aborted || revision !== latest.current) return;
-        if (gameKey(value.game) !== requestKey) {
-          accessError(new ApiError(403));
-          return;
-        }
         if (!value.game.actions.canManage || !value.management) setManaging(undefined);
         setDetail({ key: requestKey, value });
       },
       error => {
         if (signal.aborted || revision !== latest.current) return;
-        if (error instanceof ApiError && error.status === 404) {
+        if (isNotFound(error)) {
           setDetail({ key: requestKey, error: 'Игра больше недоступна' });
         } else if (!accessError(error)) {
           setDetail(current => ({
@@ -150,7 +145,7 @@ export function PlayerGames({ session, profile, tab, filter, opened, open, close
 
   function renderAction(game: Game) {
     const state = registration.actions[gameKey(game)];
-    if (game.actions.canJoin || game.actions.canLeave || state?.notice || state?.pending) {
+    if (canJoin(game) || game.actions.canLeave || state?.notice || state?.pending) {
       return <GameActions game={game} registration={registration} />;
     }
   }
