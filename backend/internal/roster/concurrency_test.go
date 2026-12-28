@@ -250,6 +250,49 @@ func leave(t *testing.T, svc roster.Service, cmd roster.LeaveCommand) roster.Ros
 	return got
 }
 
+// An exclusive team operation must be able to update membership
+// while an HTTP signup is waiting for the team key.
+func TestRosterConcurrencyTeamLockOrder(t *testing.T) {
+	pool, svc := database(t)
+	id := game(t, pool, 6)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	callback, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer callback.Rollback(t.Context())
+	if _, err := callback.Exec(ctx, "SELECT id FROM team WHERE id=$1 FOR UPDATE", testutil.North); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() {
+		_, err := svc.Join(ctx, roster.JoinCommand{Command: command(id, julia)})
+		result <- err
+	}()
+	for {
+		var blocked bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))`,
+			callback.Conn().PgConn().PID()).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		if blocked {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := callback.Exec(ctx, `SELECT id FROM team_member
+		WHERE team_id=$1 AND user_id=$2 FOR NO KEY UPDATE NOWAIT`, testutil.North, julia); err != nil {
+		t.Fatalf("signup holds membership while waiting for team: %v", err)
+	}
+	if err := callback.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+}
+
 // An unrelated game must stay writable while a registration waits for the
 // first game's row. Move kickoff past the writer's transaction start to catch
 // stale snapshots of either the game settings or the clock.

@@ -179,7 +179,15 @@ func TestInbox(t *testing.T) {
 			t.Fatalf("offset=%d err=%v", next, err)
 		}
 		check(`SELECT count(*)=3 FROM telegram_inbox`)
-		check(`SELECT status='DONE' AND attempts=1 FROM telegram_inbox WHERE update_id=11`)
+		// Redelivery of an inaccessible button queues only the saved reply.
+		// The failed batch and its retry must not queue two more attempts.
+		check(`SELECT status='PENDING' AND attempts=1 AND payload ? 'Answer'
+			AND NOT payload ? 'Data' AND payload::text NOT LIKE '%private%' FROM telegram_inbox WHERE update_id=11`)
+		answered = ""
+		if ok, err := (Updates{Pool: pool, Client: client}).ProcessOne(ctx); !ok || err != nil || answered != "q" {
+			t.Fatalf("replayed callback: %v %v %q", ok, err, answered)
+		}
+		check(`SELECT status='DONE' AND attempts=2 AND payload IS NULL FROM telegram_inbox WHERE update_id=11`)
 		offset = "13"
 		if _, err := s.pollOnce(ctx, 13); err != nil {
 			t.Fatal(err)

@@ -1,0 +1,54 @@
+package roster
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/LedLimon/quizzy/backend/internal/teams"
+)
+
+var ErrNotRegistered = errors.New("no active registration")
+
+type CallbackChange struct {
+	RosterResult
+	JoinedMain bool
+}
+
+// ApplyCallback shares the inbox transaction. Its unique update ID and lease
+// replace the HTTP command key. The caller has already checked the pin and
+// Telegram membership, so there is no network I/O under the game lock.
+func (s Service) ApplyCallback(ctx context.Context, tx pgx.Tx, m teams.Membership, userID, gameID string,
+	leave bool, received time.Time) (CallbackChange, error) {
+	cmd := Command{Caller: Callback(userID), TeamID: m.TeamID, GameID: gameID}
+	g, err := s.lock(ctx, tx, cmd, m, false)
+	if err != nil {
+		return CallbackChange{}, err
+	}
+	err = g.mutate(ctx, tx, userID, m, false, func(tx pgx.Tx, g *game) error {
+		if !leave {
+			return g.join(ctx, tx, nil, false)
+		}
+		// A delayed leave from a shared button must never remove a subsequent signup.
+		var id string
+		var current bool
+		err := tx.QueryRow(ctx, `
+			SELECT id,joined_at <= $4 FROM registration WHERE team_id=$1 AND game_id=$2 AND member_id=$3
+			AND status IN ('MAIN','WAITLIST')`,
+			g.TeamID, g.GameID, g.memberID, received).Scan(&id, &current)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotRegistered
+		}
+		if err != nil {
+			return err
+		}
+		if !current {
+			return ErrStale
+		}
+		return g.leave(ctx, tx, LeaveCommand{RegistrationID: id})
+	})
+	return CallbackChange{RosterResult: g.RosterResult,
+		JoinedMain: err == nil && g.action == "REGISTRATION_JOINED" && g.Registration.Status == "MAIN"}, err
+}
