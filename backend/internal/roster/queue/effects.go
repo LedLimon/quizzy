@@ -184,16 +184,19 @@ func (g *Game) Threshold(ctx context.Context, tx pgx.Tx, before, previousMinimum
 	if before == after && previousMinimum == g.Minimum {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, `UPDATE captain_task SET
+	updated, err := tx.Exec(ctx, `UPDATE captain_task SET
 		data=data || jsonb_build_object('mainCount',$3::int,'minimum',$4::int),
 		status=CASE WHEN $5 AND $3 >= $4 THEN 'DONE' ELSE status END,
 		version=version+1,updated_at=clock_timestamp()
 		WHERE team_id=$1 AND game_id=$2 AND kind IN ('CHECK_BOOKING','BOOKING_DEADLINE') AND status='OPEN'`,
-		g.TeamID, g.GameID, after, min(g.Minimum, g.Roster.Capacity), g.BookingStatus == "CONFIRMED"); err != nil {
+		g.TeamID, g.GameID, after, min(g.Minimum, g.Roster.Capacity), g.BookingStatus == "CONFIRMED")
+	if err != nil {
 		return err
 	}
 	if g.BookingStatus != "NOT_REQUESTED" {
-		return g.BookingTasks(ctx, tx, g.Minimum-after > previousMinimum-before)
+		// An open prebooking check already shows the new count.
+		warn := g.Minimum-after > previousMinimum-before && (!g.Prebooked || updated.RowsAffected() == 0)
+		return g.BookingTasks(ctx, tx, warn)
 	}
 	switch {
 	case before < previousMinimum && after >= g.Minimum:

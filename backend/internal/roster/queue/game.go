@@ -36,6 +36,8 @@ type Game struct {
 	Status            string
 	StartsAt          time.Time
 	Frozen, Waitlist  bool
+	Prebooked         bool
+	PrebookingChecked bool
 	Minimum, Capacity int
 	Seats             *int
 	OrganizerLimit    *int
@@ -64,11 +66,11 @@ func Lock(ctx context.Context, tx pgx.Tx, teamID, gameID string) (Game, error) {
 	var g Game
 	err := tx.QueryRow(ctx, `
 		SELECT team_id, id, status, starts_at, roster_frozen_at IS NOT NULL,
-			booking_status, confirmed_seats, min_to_book,
+			booking_status, prebooked, prebooking_checked, confirmed_seats, min_to_book,
 			capacity, organizer_limit, waitlist_enabled, next_seq, version, roster_version
 		FROM game WHERE team_id=$1 AND id=$2 FOR UPDATE`, teamID, gameID).
 		Scan(&g.TeamID, &g.GameID, &g.Status, &g.StartsAt, &g.Frozen,
-			&g.BookingStatus, &g.Seats, &g.Minimum, &g.Capacity, &g.OrganizerLimit,
+			&g.BookingStatus, &g.Prebooked, &g.PrebookingChecked, &g.Seats, &g.Minimum, &g.Capacity, &g.OrganizerLimit,
 			&g.Waitlist, &g.NextSeq, &g.Version, &g.RosterVersion)
 	if err != nil {
 		return Game{}, err

@@ -153,7 +153,9 @@ func (n *notification) render(ctx context.Context, tx pgx.Tx, j Job) error {
 				OR (c.kind IN ('CHECK_BOOKING','BOOKING_DEADLINE') AND g.captain_id IS NULL AND m.active AND m.role='ADMIN'))
 			JOIN app_user u ON u.id=m.user_id
 			WHERE c.team_id=$1 AND c.game_id=$2 AND c.id=$3 AND c.kind=$4 AND c.reason_key=$5
-			  AND c.status='OPEN' FOR SHARE OF c,m,u`,
+			  AND c.status='OPEN' AND (c.kind<>'CHECK_BOOKING' OR c.due_at=g.starts_at)
+			  AND (c.kind<>'LOW_ROSTER' OR NOT g.prebooked OR g.prebooking_checked)
+			  FOR SHARE OF c,m,u`,
 			j.TeamID, j.GameID, n.eventID, j.Kind, j.DedupeKey).Scan(&user, &name, &dm, &n.dmVersion)
 	}
 	if err != nil {
