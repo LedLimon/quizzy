@@ -20,8 +20,7 @@ type Pin = delivery.Pin
 var ErrPinUnknown = errors.New("check the previous Telegram message before retrying")
 
 // RenderPin reads the published games and both lists from one snapshot.
-// As in preview, the period follows the team but a game's time zone and
-// display options are those saved at publication.
+// Keep rescheduled games even beyond the initial selection window.
 func (s Service) RenderPin(ctx context.Context, teamID string, publicationID *string) (telegram.PinPayload, error) {
 	var payload telegram.PinPayload
 	err := pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
@@ -48,7 +47,7 @@ func (s Service) renderPublication(ctx context.Context, tx pgx.Tx, teamID string
 	}
 	now := s.Access.Now().In(zone)
 	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, zone)
-	games, err := readSchedule(ctx, tx, teamID, nil, publicationID, now, start.AddDate(0, 0, 14))
+	games, err := readSchedule(ctx, tx, teamID, nil, publicationID, now)
 	if err != nil {
 		return telegram.PinPayload{}, err
 	}
@@ -172,7 +171,7 @@ func repairLegacyPin(ctx context.Context, tx pgx.Tx, a actor, key string) (Pin, 
 	if pin.Review != nil {
 		return Pin{}, ErrPinUnknown
 	}
-	// An edit already in flight may have skipped pinChatMessage. Only
+	// An edit already in flight may have skipped unchanged content. Only
 	// coalesce with a job we can still lock before a worker claims it.
 	if _, err := tx.Exec(ctx, "UPDATE team SET pin_repair_id=gen_random_uuid() WHERE id=$1", a.teamID); err != nil {
 		return Pin{}, err

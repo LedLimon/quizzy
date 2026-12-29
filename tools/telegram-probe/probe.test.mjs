@@ -107,7 +107,7 @@ for (const count of gameCounts) {
       await click(7, reserve, leave);
       assert.ok(firstLine().includes("5/6"));
       assert.equal(mock.messages.get(key).message_id, message.message_id);
-      assert.equal(mock.pins.size, 0);
+      assert.ok(mock.calls.every(({ method }) => !/^(un)?pin/.test(method)));
       assert.equal(mock.messages.size, 1);
       const edits = mock.calls.filter(call => call.method === "editMessageText").map(call => call.body);
       assert.equal(edits.length, 4);
@@ -162,7 +162,7 @@ test("имитация для проверки клиентов запрещае
   for (const method of ["pinChatMessage", "unpinChatMessage", "unpinAllChatMessages"]) {
     assert.equal((await post(mock, method, { chat_id: chatId, message_id: message.message_id })).error_code, 403);
   }
-  assert.equal(mock.pins.size, 0);
+  assert.deepEqual([...mock.messages.values()], [message]);
   assert.equal((await post(mock, "sendMessage", { chat_id: fixtureUsers.player.id, text: "ЛС" })).error_code, 403);
 });
 

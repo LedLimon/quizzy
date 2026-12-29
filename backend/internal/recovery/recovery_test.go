@@ -127,7 +127,7 @@ func boot(t *testing.T, db *postgres.PostgresContainer, bot *botAPI, at time.Tim
 func source(t *testing.T) (*fixture, *postgres.PostgresContainer) {
 	t.Helper()
 	db := database(t)
-	f := boot(t, db, &botAPI{t: t, posts: map[int64]*post{}}, time.Now().UTC().Truncate(time.Second))
+	f := boot(t, db, &botAPI{t: t, posts: map[address]*post{}}, time.Now().UTC().Truncate(time.Second))
 	check(t, storage.Migrate(t.Context(), f.Pool))
 	testutil.TwoTeams(t, f.Pool)
 	return f, db
@@ -159,18 +159,35 @@ func command(body string) games.Command {
 
 func (f *fixture) publish(team string, actor identity.Actor, capacity int) string {
 	f.Helper()
+	_, ids := f.publishBatch(team, actor, capacity, "Кино")
+	return ids[0]
+}
+
+func (f *fixture) publishBatch(team string, actor identity.Actor, capacity int, titles ...string) (string, []string) {
+	f.Helper()
 	ctx := f.Context()
-	draft, err := f.CreateDraft(ctx, team, actor, command(fmt.Sprintf(`{"fields":{"title":"Кино","startsAt":%q,
+	var ids, drafts []string
+	for i, title := range titles {
+		draft, err := f.CreateDraft(ctx, team, actor, command(fmt.Sprintf(`{"fields":{"title":%[3]q,"startsAt":%[1]q,
         "format":"OFFLINE","venue":"Кафе","address":"Улица, 1","capacity":%[2]d,"minToBook":%[2]d,
         "reminders":{"dayBefore":true,"twoHoursBefore":true,"localTime":null}},"joinCreator":false}`,
-		f.now.Add(48*time.Hour).Format(time.RFC3339), capacity)))
-	check(f.T, err)
-	batch := fmt.Sprintf(`"drafts":[{"gameId":%q,"expectedVersion":1}]`, draft.Game.ID)
+			f.now.Add(time.Duration(48+i)*time.Hour).Format(time.RFC3339), capacity, title)))
+		check(f.T, err)
+		ids = append(ids, draft.Game.ID)
+		drafts = append(drafts, fmt.Sprintf(`{"gameId":%q,"expectedVersion":1}`, draft.Game.ID))
+	}
+	batch := `"drafts":[` + strings.Join(drafts, ",") + `]`
 	preview, err := f.Preview(ctx, team, actor, command("{"+batch+"}"))
 	check(f.T, err)
-	_, err = f.Publish(ctx, team, actor, command(fmt.Sprintf(`{%s,"expectedPreviewVersion":%q}`, batch, preview.PreviewVersion)))
+	cmd := command(fmt.Sprintf(`{%s,"expectedPreviewVersion":%q}`, batch, preview.PreviewVersion))
+	pub, err := f.Publish(ctx, team, actor, cmd)
 	check(f.T, err)
-	return draft.Game.ID
+	replay, err := f.Publish(ctx, team, actor, cmd)
+	check(f.T, err)
+	if replay.ID != pub.ID {
+		f.Fatal("duplicate publication on replay")
+	}
+	return pub.ID, ids
 }
 
 func (f *fixture) drain(w delivery.Worker) {
@@ -218,12 +235,21 @@ func (f *fixture) current(team string, chat int64) *post {
 	}
 	var publicationID string
 	check(f.T, f.Pool.QueryRow(f.Context(), "SELECT id FROM publication WHERE team_id=$1", team).Scan(&publicationID))
+	return f.delivered(team, chat, publicationID)
+}
+
+func (f *fixture) delivered(team string, chat int64, publicationID string) *post {
+	f.Helper()
+	var id int
+	check(f.T, f.Pool.QueryRow(f.Context(), `SELECT message_id FROM publication_delivery
+		WHERE team_id=$1 AND id=$2 AND chat_id=$3 AND status='DELIVERED'
+			AND rendered_revision=revision AND can_send`, team, publicationID, chat).Scan(&id))
 	want, err := f.RenderPin(f.Context(), team, &publicationID)
 	check(f.T, err)
 	payload, err := json.Marshal(want.RichMessage)
 	check(f.T, err)
-	got := f.bot.posts[chat]
-	if got == nil || !got.pinned || got.payload != string(payload) {
+	got := f.bot.posts[address{chat, id}]
+	if got == nil || got.payload != string(payload) {
 		f.Fatal("expected current schedule in this chat")
 	}
 	return got
@@ -241,19 +267,24 @@ func (f *fixture) found(actor identity.Actor, p delivery.Pin, id int) error {
 
 // In-memory HTTP transport. Requests never fall through to a network client.
 // The posts outlive each backend instance, including a lost send response.
+type address struct {
+	chat int64
+	id   int
+}
+
 type post struct {
 	id      int
 	payload string
-	pinned  bool
+	edits   int
 }
 
 type botAPI struct {
-	t                  *testing.T
-	posts              map[int64]*post
-	sends, edits, pins int
-	answers, notices   []string
-	interrupt          context.CancelFunc
-	loseSend           bool
+	t                *testing.T
+	posts            map[address]*post
+	sends, edits     int
+	answers, notices []string
+	interrupt        context.CancelFunc
+	loseSend         bool
 }
 
 func (b *botAPI) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -266,7 +297,7 @@ func (b *botAPI) RoundTrip(req *http.Request) (*http.Response, error) {
 	case "getChatMember":
 		user := req.PostFormValue("user_id")
 		if user == "42" {
-			result = `{"user":{"id":42,"is_bot":true},"status":"administrator","can_pin_messages":true}`
+			result = `{"user":{"id":42,"is_bot":true},"status":"administrator","can_pin_messages":false}`
 		} else {
 			role := "member"
 			if user == "5000000008" {
@@ -291,34 +322,21 @@ func (b *botAPI) RoundTrip(req *http.Request) (*http.Response, error) {
 		b.notices = append(b.notices, req.PostFormValue("text"))
 		id = 500 + len(b.notices)
 	case "sendRichMessage":
-		if b.posts[chat] != nil {
-			b.t.Error("duplicate schedule post")
-		}
 		b.sends++
 		id = 100 + b.sends
-		b.posts[chat] = &post{id: id, payload: req.PostFormValue("rich_message")}
+		b.posts[address{chat, id}] = &post{id: id, payload: req.PostFormValue("rich_message")}
 		if b.loseSend {
 			b.loseSend = false
 			return nil, io.ErrUnexpectedEOF
 		}
 	case "editMessageText":
 		b.edits++
-		p := b.posts[chat]
+		p := b.posts[address{chat, id}]
 		if p == nil {
 			return reply(`{"ok":false,"error_code":400,"description":"Bad Request: message to edit not found"}`), nil
 		}
-		if p.id != id {
-			b.t.Error("edited wrong message")
-		}
+		p.edits++
 		p.payload = req.PostFormValue("rich_message")
-	case "pinChatMessage":
-		b.pins++
-		p := b.posts[chat]
-		if p == nil || p.id != id {
-			b.t.Fatal("pinned wrong message")
-		}
-		p.pinned = true
-		result = "true"
 	default:
 		b.t.Fatalf("unexpected Bot API method %q", method)
 	}
@@ -363,6 +381,121 @@ func (f *fixture) depart(update int, user int64) {
 	f.Helper()
 	f.process(fmt.Sprintf(`{"update_id":%d,"chat_member":{"chat":{"id":%d,"type":"group"},"date":%d,
         "new_chat_member":{"status":"left","user":{"id":%d}}}}`, update, chatA, f.now.Unix()+1, user))
+}
+
+func TestRecoveryPublications(t *testing.T) {
+	ctx := t.Context()
+	f, db := source(t)
+	captain, bot := f.login(dima), f.bot
+	first, ids := f.publishBatch(north, captain, 4, "Кино", "Музыка", "Спорт")
+	second, _ := f.publishBatch(north, captain, 4, "История")
+	f.drain(f.pins)
+	post := f.delivered(north, chatA, first)
+	other := *f.delivered(north, chatA, second)
+	if post.id == other.id || bot.sends != 2 || bot.edits != 0 || len(bot.notices) != 0 ||
+		strings.Count(post.payload, "j:") != 3 || strings.Contains(post.payload, "История") ||
+		strings.Count(other.payload, "j:") != 1 || !strings.Contains(other.payload, "История") {
+		t.Fatal("expected exactly two independent publications")
+	}
+	f.process(callback(1, chatA, post.id, ids[1]))
+	f.drain(f.pins)
+	var registrationID string
+	check(t, f.Pool.QueryRow(ctx, "SELECT id FROM registration WHERE game_id=$1 AND status='MAIN'", ids[1]).Scan(&registrationID))
+	if f.delivered(north, chatA, first) != post || !strings.Contains(post.payload, "1/4 · Дима") || post.edits != 1 {
+		t.Fatal("join did not update the first post in place")
+	}
+	f.leave(captain, ids[1], registrationID)
+	f.drain(f.pins)
+	if f.delivered(north, chatA, first) != post || strings.Contains(post.payload, "1/4") || post.edits != 2 {
+		t.Fatal("leave did not update the first post in place")
+	}
+
+	// A repair during preparation must survive even if the worker has
+	// already decided to skip an unchanged render.
+	player := f.login(julia)
+	f.leave(player, ids[1], f.join(player, ids[1], nil))
+	worker := f.pins
+	worker.Prepare = func(ctx context.Context, job delivery.Job) (delivery.Request, error) {
+		req, err := f.pins.Prepare(ctx, job)
+		check(t, err)
+		_, err = f.RepairPublication(ctx, north, first, captain, command(""))
+		return req, err
+	}
+	worked, err := worker.RunOnce(ctx)
+	check(t, err)
+	if !worked || bot.edits != 2 {
+		t.Fatal("unchanged roster should not cause an edit")
+	}
+	f.drain(f.pins)
+	if bot.edits != 3 || post.edits != 3 {
+		t.Fatal("lost the concurrent repair")
+	}
+
+	// A pending, coalesced roster update can itself probe the deleted ID.
+	delete(bot.posts, address{chatA, post.id})
+	f.leave(player, ids[1], f.join(player, ids[1], nil))
+	repair := command("")
+	_, err = f.RepairPublication(ctx, north, first, captain, repair)
+	check(t, err)
+	worked, err = f.pins.RunOnce(ctx)
+	check(t, err)
+	if !worked || bot.edits != 4 || bot.sends != 2 {
+		t.Fatal("expected a failed edit before replacement")
+	}
+	f.require("SELECT message_id IS NULL AND rendered_revision IS NULL FROM publication WHERE id=$1", first)
+	f.Pool.Close()
+	f = boot(t, db, bot, f.now)
+	_, err = f.RepairPublication(ctx, north, first, captain, repair)
+	check(t, err)
+	f.join(player, ids[1], nil)
+	f.tick()
+	f.tick()
+	replacement := f.delivered(north, chatA, first)
+	if replacement.id == post.id || bot.sends != 3 || bot.edits != 4 || !strings.Contains(replacement.payload, "1/4 · Юля") {
+		t.Fatal("expected exactly one replacement with the latest lineup")
+	}
+
+	_, err = f.SetBooking(ctx, north, ids[1], captain, command(`{"expectedVersion":2,"status":"REQUESTED","confirmedSeats":null}`))
+	check(t, err)
+	f.drain(f.pins)
+	if !strings.Contains(replacement.payload, "Ждём ответ") {
+		t.Fatal("booking not visible")
+	}
+	var newCaptain string
+	check(t, f.Pool.QueryRow(ctx, `SELECT m.id FROM team_member m JOIN app_user u ON u.id=m.user_id
+		WHERE m.team_id=$1 AND u.telegram_user_id=$2`, north, julia).Scan(&newCaptain))
+	movedTo := f.now.Add(21 * 24 * time.Hour)
+	_, err = f.EditGame(ctx, north, ids[2], captain, command(fmt.Sprintf(`{"expectedVersion":2,
+		"confirmedStartsAt":%q,"fields":{"captainId":%q,"startsAt":%q,"venue":"Новый зал"}}`,
+		f.now.Add(50*time.Hour).Format(time.RFC3339), newCaptain, movedTo.Format(time.RFC3339))))
+	check(t, err)
+	f.drain(f.pins)
+	if !strings.Contains(replacement.payload, "Капитан Юля") || !strings.Contains(replacement.payload, "Новый зал") {
+		t.Fatal("rescheduled game disappeared beyond the draft selection window")
+	}
+	for i, version := range []int{2, 3, 3} {
+		_, err = f.CancelGame(ctx, north, ids[i], captain, command(fmt.Sprintf(`{"expectedVersion":%d,"reason":"Отмена"}`, version)))
+		check(t, err)
+		f.drain(f.pins)
+		if f.delivered(north, chatA, first) != replacement || strings.Count(replacement.payload, "j:") != 2-i ||
+			strings.Contains(replacement.payload, strings.ReplaceAll(ids[i], "-", "")) {
+			t.Fatal("wrong buttons after cancellation")
+		}
+	}
+	if !strings.Contains(replacement.payload, "Запись закрыта") || !strings.Contains(replacement.payload, "?startapp=north") ||
+		strings.Contains(replacement.payload, "callback_data") {
+		t.Fatal("expected only the closing text and the app link")
+	}
+	delete(bot.posts, address{chatA, replacement.id})
+	_, err = f.RepairPublication(ctx, north, first, captain, command(""))
+	check(t, err)
+	f.drain(f.pins)
+	check(t, f.pins.Refresh(ctx, ""))
+	f.drain(f.pins)
+	if bot.sends != 3 || len(bot.posts) != 1 || *f.delivered(north, chatA, second) != other {
+		t.Fatal("closed post recreated or second publication changed")
+	}
+	f.require("SELECT NOT EXISTS(SELECT FROM delivery_job WHERE kind='REFRESH_PIN' AND status IN ('PENDING','LEASED','SENDING'))")
 }
 
 func TestRecoveryRestart(t *testing.T) {
@@ -415,11 +548,11 @@ func TestRecoveryRestart(t *testing.T) {
 	f.require(`SELECT count(*)=1 AND min(status)='MAIN' AND min(queue_seq)=1 FROM registration WHERE game_id=$1`, a)
 	if len(bot.answers) != 2 || bot.answers[0] != bot.answers[1] || !strings.Contains(bot.answers[0], "Ты в составе") ||
 		bot.sends != 2 || bot.edits != 1 || !strings.Contains(original.payload, "Дима") {
-		t.Fatal("callback replay changed the roster or duplicated the pin")
+		t.Fatal("callback replay changed the roster or duplicated the post")
 	}
 	t.Log("restart: one registration, same post, original callback answer replayed")
 
-	delete(bot.posts, chatA)
+	delete(bot.posts, address{chatA, original.id})
 	rights := func(update int, allowed bool) {
 		f.process(fmt.Sprintf(`{"update_id":%d,"my_chat_member":{"chat":{"id":%d,"type":"group"},"date":%d,
             "new_chat_member":{"user":{"id":42,"is_bot":true},"status":"administrator","can_send_messages":%t}}}`,
@@ -438,15 +571,15 @@ func TestRecoveryRestart(t *testing.T) {
 	f.tick()
 	f.current(bridges, chatB)
 	f.require(`SELECT count(*)=1 FROM registration WHERE game_id=$1 AND status='MAIN'`, b)
-	if !strings.Contains(other.payload, "Дима") || bot.posts[chatA] != nil || bot.edits != 2 {
+	if !strings.Contains(other.payload, "Дима") || len(bot.posts) != 1 || bot.edits != 2 {
 		t.Fatal("permission loss blocked the second chat or allowed an edit")
 	}
 	rights(4, true)
 	bot.loseSend = true
 	f.drain(f.pins)
 	old := f.pin(north, "UNKNOWN")
-	recovered := bot.posts[chatA]
-	if recovered == nil || recovered.pinned || bot.sends != 3 || bot.edits != 3 {
+	recovered := bot.posts[address{chatA, 100 + bot.sends}]
+	if recovered == nil || bot.sends != 3 || bot.edits != 3 {
 		t.Fatal("lost response was not isolated")
 	}
 	// A new revision cannot bypass UNKNOWN, even when its own job is ready.
@@ -454,9 +587,9 @@ func TestRecoveryRestart(t *testing.T) {
 	f.tick()
 	f.process(fmt.Sprintf(`{"update_id":5,"message":{"chat":{"id":%d,"type":"group"},"migrate_to_chat_id":%d}}`, chatA, moved))
 	// The operator locates the accepted replacement under a new number.
-	delete(bot.posts, chatA)
+	delete(bot.posts, address{chatA, recovered.id})
 	recovered.id = 405
-	bot.posts[moved] = recovered
+	bot.posts[address{moved, recovered.id}] = recovered
 	f.tick()
 	current := f.pin(north, "UNKNOWN")
 	if current.ScheduleRevision <= old.ScheduleRevision {
@@ -465,7 +598,7 @@ func TestRecoveryRestart(t *testing.T) {
 	if err := f.found(captain, old, recovered.id); !errors.Is(err, games.ErrPinUnknown) {
 		t.Fatalf("stale decision: %v", err)
 	}
-	if bot.sends != 3 || bot.edits != 3 || bot.pins != 2 {
+	if bot.sends != 3 || bot.edits != 3 {
 		t.Fatal("unreviewed post retried")
 	}
 	check(t, f.found(captain, current, recovered.id))
@@ -474,7 +607,7 @@ func TestRecoveryRestart(t *testing.T) {
 	f.current(north, moved)
 	f.current(bridges, chatB)
 	f.require(`SELECT chat_id=$2 AND migrated_from_chat_id=$3 AND (SELECT count(*) FROM registration WHERE game_id=$4)=2 FROM team WHERE id=$1`, north, moved, chatA, a)
-	if !strings.Contains(recovered.payload, "Юля") || bot.sends != 3 || bot.edits != 4 || bot.pins != 3 || len(bot.notices) != 0 {
+	if !strings.Contains(recovered.payload, "Юля") || bot.sends != 3 || bot.edits != 4 || len(bot.notices) != 0 {
 		t.Fatal("reconciliation did not preserve a single schedule per chat")
 	}
 	t.Log("rights restored, second chat served, UNKNOWN reviewed in migrated chat, no duplicate posts")
@@ -604,17 +737,17 @@ func TestRecoveryArchive(t *testing.T) {
 	f.tick()
 	review := f.pin(north, "UNKNOWN")
 	if f.bot.edits != 0 || f.bot.sends != 1 {
-		t.Fatal("unreviewed restored pin delivered")
+		t.Fatal("unreviewed restored post delivered")
 	}
 	captain = f.login(dima)
 	check(t, f.found(captain, review, post.id))
 	f.tick()
 	f.tick()
 	f.current(north, chatA)
-	if !strings.Contains(post.payload, "игр нет") || strings.Contains(post.payload, "Кино") ||
-		f.bot.sends != 1 || f.bot.edits != 1 || f.bot.pins != 2 || len(f.bot.notices) != 1 ||
+	if !strings.Contains(post.payload, "Запись закрыта") || strings.Contains(post.payload, "Кино") ||
+		f.bot.sends != 1 || f.bot.edits != 1 || len(f.bot.notices) != 1 ||
 		!strings.Contains(f.bot.notices[0], f.MiniAppURL+"?startapp=north") {
-		t.Fatal("restored pin stale, duplicated or old messages sent")
+		t.Fatal("restored post stale, duplicated or old messages sent")
 	}
 	f.require(`SELECT NOT EXISTS(SELECT FROM delivery_job WHERE status NOT IN ('SENT','SUPERSEDED'))`)
 	after, err := f.GetGame(ctx, north, id, captain)
@@ -652,7 +785,7 @@ func TestRecoveryArchive(t *testing.T) {
 		t.Fatal("restore or replay changed history or roles")
 	}
 	t.Log("pg_dump → pg_restore → quarantine → +1 month: 1 finished game, 8 main, 2 waiting, 2 LEFT, 8 attended, 48.5 points, place 3/25, roles preserved")
-	t.Log("1 current pin, 0 reminder or notification sends")
+	t.Log("1 closed post, 0 reminder or notification sends")
 }
 
 func TestRecoveryCancellation(t *testing.T) {
@@ -691,7 +824,7 @@ func TestRecoveryCancellation(t *testing.T) {
 	check(t, err)
 	f.tick()
 	f.current(north, chatA)
-	if f.bot.edits != 1 || !strings.Contains(post.payload, "игр нет") || len(f.bot.notices) != 1 ||
+	if f.bot.edits != 1 || !strings.Contains(post.payload, "Запись закрыта") || len(f.bot.notices) != 1 ||
 		!strings.Contains(f.bot.notices[0], "Площадка закрыта") || !strings.Contains(f.bot.notices[0], "Резерв") {
 		t.Fatal("expected only the cancellation notice and an in-place schedule edit")
 	}
@@ -719,7 +852,7 @@ func TestRecoveryCancellation(t *testing.T) {
         (SELECT status FROM registration WHERE id=$1)='MAIN' AND (SELECT status FROM registration WHERE id=$2)='WAITLIST'
         AND NOT EXISTS(SELECT FROM delivery_job WHERE kind='PROMOTED')
         AND (SELECT count(*) FROM delivery_job WHERE kind='REMINDER' AND status='SUPERSEDED')=2`, main, reserve)
-	if f.bot.sends != 1 || f.bot.edits != 2 || f.bot.pins != 2 || len(f.bot.notices) != 1 {
+	if f.bot.sends != 1 || f.bot.edits != 2 || len(f.bot.notices) != 1 {
 		t.Fatal("duplicate cancellation or schedule after restoring a delivered revision")
 	}
 	t.Log("cancellation: lineup and reason intact, one notice, no promotion or reminders")
@@ -764,7 +897,7 @@ func TestRecoveryReminders(t *testing.T) {
 	f.tick()
 	f.current(north, chatA)
 	if f.bot.sends != 1 || f.bot.edits != 1 {
-		t.Fatal("failed to fill the missing pin revision exactly once")
+		t.Fatal("failed to fill the missing publication revision exactly once")
 	}
 	if len(f.bot.notices) != 2 {
 		t.Fatalf("want one reminder and one booking check, got %d notices", len(f.bot.notices))

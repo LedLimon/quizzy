@@ -33,13 +33,12 @@ const (
 )
 
 var (
-	ErrPinOverflow = errors.New("расписание не помещается в закреп даже в компактном виде")
+	ErrPinOverflow = errors.New("подборка не помещается в сообщение даже в компактном виде")
 	pinAppLink     = regexp.MustCompile(`^https://t\.me/\w+/\w+\?startapp=[\w-]+$`)
 )
 
-// PinSchedule is the snapshot of visible games for 14 calendar days beginning
-// on PeriodStart's date in the team's location. Supply the configured Mini App
-// direct link as MyGamesURL.
+// PinSchedule uses the team's calendar for the heading. Only selecting
+// drafts is limited to 14 days. A later move may extend the displayed range.
 type PinSchedule struct {
 	PeriodStart time.Time
 	MyGamesURL  string
@@ -75,6 +74,7 @@ type PinSize struct {
 // PinPayload provides the same visible text to the preview and to Telegram.
 // Its JSON fields can be embedded directly in a send or edit request.
 type PinPayload struct {
+	Closed      bool            `json:"-"`
 	Size        PinSize         `json:"-"`
 	PreviewText string          `json:"-"`
 	Compact     bool            `json:"-"`
@@ -111,21 +111,20 @@ type pinEntry struct {
 	buttons                             []PinButton
 }
 
-// Render builds a pin without changing the snapshot. Any error returns an
-// empty payload so the caller can keep the current pin and reject publication.
+// Render builds one message without changing the snapshot. Any error returns
+// an empty payload so the caller can keep the current post intact.
 func Render(schedule PinSchedule, format PinFormat) (PinPayload, error) {
 	if format != PinText && format != PinRich {
-		return PinPayload{}, fmt.Errorf("неизвестный формат закрепа %q", format)
+		return PinPayload{}, fmt.Errorf("неизвестный формат сообщения %q", format)
 	}
 	if schedule.PeriodStart.IsZero() || !pinAppLink.MatchString(schedule.MyGamesURL) {
-		return PinPayload{}, errors.New("для закрепа нужны начало периода и прямая ссылка на Mini App")
+		return PinPayload{}, errors.New("для сообщения нужны начало периода и прямая ссылка на Mini App")
 	}
 
 	year, month, day := schedule.PeriodStart.Date()
 	location := schedule.PeriodStart.Location()
 	start := time.Date(year, month, day, 0, 0, 0, 0, location)
-	end := start.AddDate(0, 0, pinDays)
-	header := fmt.Sprintf("Квизы · %s–%s", start.Format("02.01.2006"), start.AddDate(0, 0, pinDays-1).Format("02.01.2006"))
+	last := start.AddDate(0, 0, pinDays-1)
 	games := slices.Clone(schedule.Games)
 	slices.SortFunc(games, func(a, b PinGame) int {
 		return cmp.Or(a.StartsAt.Compare(b.StartsAt), strings.Compare(a.ID, b.ID))
@@ -144,8 +143,11 @@ func Render(schedule PinSchedule, format PinFormat) (PinPayload, error) {
 		}
 		seen[id] = true
 		when := game.StartsAt.In(location)
-		if game.StartsAt.IsZero() || (when.Before(start) && !game.EndsAt.After(start)) || !when.Before(end) {
-			return PinPayload{}, fmt.Errorf("игра %q за пределами периода закрепа", id)
+		if game.StartsAt.IsZero() || (when.Before(start) && !game.EndsAt.After(start)) {
+			return PinPayload{}, fmt.Errorf("игра %q за пределами периода сообщения", id)
+		}
+		if when.After(last) {
+			last = when
 		}
 		title, status := pinDisplayText(game.Title), pinDisplayText(game.Status)
 		if title == "" || status == "" || game.Capacity < 1 {
@@ -175,6 +177,7 @@ func Render(schedule PinSchedule, format PinFormat) (PinPayload, error) {
 		entry.buttons = pinActions(game, id, entry, format)
 		entries = append(entries, entry)
 	}
+	header := fmt.Sprintf("Квизы · %s–%s", start.Format("02.01.2006"), last.Format("02.01.2006"))
 	if mixedZones {
 		header += " · " + location.String()
 	}
@@ -223,7 +226,7 @@ func renderPin(header string, entries []pinEntry, appButton PinButton, format Pi
 		}
 	}
 	rows = append(rows, []PinButton{appButton})
-	paragraphCount := 1 + max(1, len(entries))
+	paragraphCount := 1 + len(entries)
 	if format == PinText && buttonCount > pinInlineLimit || format == PinRich && paragraphCount+len(rows) > pinRichBlockLimit {
 		return PinPayload{}, ErrPinOverflow
 	}
@@ -248,7 +251,7 @@ func renderPin(header string, entries []pinEntry, appButton PinButton, format Pi
 		if size.Used > size.Limit {
 			continue
 		}
-		payload := PinPayload{PreviewText: preview, Compact: !fields.details, Size: size}
+		payload := PinPayload{Closed: len(entries) == 0, PreviewText: preview, Compact: !fields.details, Size: size}
 		if format == PinText {
 			payload.Text = html.EscapeString(preview)
 			payload.ParseMode = "HTML"
@@ -273,7 +276,7 @@ func renderPin(header string, entries []pinEntry, appButton PinButton, format Pi
 func pinParagraphs(header string, entries []pinEntry, details, names, shortTitles bool) []string {
 	paragraphs := []string{header}
 	if len(entries) == 0 {
-		return append(paragraphs, "В этом периоде игр нет.")
+		return []string{"Запись закрыта"}
 	}
 	for _, entry := range entries {
 		title := entry.title

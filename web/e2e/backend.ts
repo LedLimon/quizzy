@@ -65,7 +65,7 @@ async function telegram() {
           if (!user) return { ok: true, result: { user: { id: body.user_id }, status: 'left' } };
           const status = statuses.get(team.id + ':' + user.id) ??
             (user === bot || user === team.admin ? 'administrator' : 'member');
-          return { ok: true, result: { user, status, can_pin_messages: user === bot && status === 'administrator' } };
+          return { ok: true, result: { user, status, can_pin_messages: false } };
         }
         case 'editMessageText':
           if (outage && team === north) {
@@ -83,19 +83,22 @@ async function telegram() {
     setStatus(chat: number, user: number, status: string) {
       statuses.set(chat + ':' + user, status);
     },
-    deletePin(chat: number) {
-      expect(mock.messages.delete(chat + ':' + mock.pins.get(chat))).toBe(true);
-      mock.pins.delete(chat);
+    deletePost(message: Message) {
+      expect(mock.messages.delete(message.chat.id + ':' + message.message_id)).toBe(true);
     },
     failEdits() { outage = true; },
     get failures() { return failures; },
     message(chat: number, id: number): Message | undefined {
       return mock.messages.get(`${chat}:${id}`);
     },
-    pin(chat: number) {
-      const id = mock.pins.get(chat);
-      const message: Message = mock.messages.get(`${chat}:${id}`);
-      expect(message, `pin for ${chat}`).toBeDefined();
+    post(chat: number, id?: number) {
+      // Only a publication has a Mini App button. Setup replies and
+      // notifications can arrive in the same chat at any time.
+      const posts: Message[] = [...mock.messages.values()];
+      const message = posts.findLast(m => m.chat.id === chat && (id === undefined || m.message_id === id) &&
+        (m.rich_message?.blocks.some(b => b.buttons?.some(button => button.url)) ||
+          m.reply_markup?.inline_keyboard.flat().some(button => button.url)));
+      if (!message) throw new Error(`Missing publication in chat ${chat}, message ${id ?? 'latest'}`);
       const blocks = message.rich_message?.blocks;
       const text = message.text ?? blocks!.map(b => b.text).join('\n');
       const buttons = message.reply_markup?.inline_keyboard.flat() ?? blocks!.flatMap(b => b.buttons ?? []);
@@ -212,6 +215,7 @@ export const test = base.extend<{ backend: Backend; format: Format }, { binary: 
       const [code] = await closed;
       bot.server.close();
       expect(code).toBe(0);
+      expect(bot.calls.filter(c => /^(un)?pin/.test(c.method))).toEqual([]);
     }
   }, { timeout: 120_000 }],
 });

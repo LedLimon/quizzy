@@ -23,11 +23,8 @@ type Worker struct {
 type Request struct {
 	// Set Edit only for an idempotent edit of a known message. Send must
 	// honor the context and must never fall back to creating another post.
-	// Pin runs after the new message ID is durable. Omit it for edits
-	// of a confirmed pin or adapters that already guarantee pinning.
 	Edit    bool
 	Send    func(context.Context) (messageID int64, err error)
-	Pin     func(context.Context, int64) error
 	PinHash []byte
 	notice  *notification
 }
@@ -35,10 +32,11 @@ type Request struct {
 // The adapter may report a definite rejection. All other errors after
 // starting a new message are ambiguous, including transport timeouts.
 var (
-	ErrAccessDenied = errors.New("delivery access denied")
-	ErrPermanent    = errors.New("permanent delivery failure")
-	ErrNotSent      = errors.New("temporary failure before delivery")
-	ErrPinDeleted   = errors.New("pin message no longer exists")
+	ErrAccessDenied      = errors.New("delivery access denied")
+	ErrPermanent         = errors.New("permanent delivery failure")
+	ErrNotSent           = errors.New("temporary failure before delivery")
+	ErrPinDeleted        = errors.New("publication message no longer exists")
+	ErrPublicationClosed = errors.New("no active games to publish")
 )
 
 // RateLimit represents a confirmed Telegram 429 with its retry_after.
@@ -97,17 +95,20 @@ func (w Worker) RunOnce(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	if l.checkChat {
-		return true, w.finish(ctx, l, outcome{status: "UNKNOWN", reason: "check pin in current chat"})
+		return true, w.finish(ctx, l, outcome{status: "UNKNOWN", reason: "check message in current chat"})
 	}
 	if w.Prepare == nil {
 		return true, w.finish(ctx, l, failure(ErrNotSent, true, l.attempt))
 	}
 	req, err := w.Prepare(ctx, l.Job)
+	if errors.Is(err, ErrPublicationClosed) {
+		return true, w.finish(ctx, l, outcome{status: "SUPERSEDED"})
+	}
 	if err != nil {
 		return true, w.finish(ctx, l, l.failure(err, true))
 	}
 	if l.PinMessageID > 0 && !req.Edit {
-		return true, w.finish(ctx, l, outcome{status: "FAILED", reason: "existing pin requires edit"})
+		return true, w.finish(ctx, l, outcome{status: "FAILED", reason: "existing message requires edit"})
 	}
 	if req.Send == nil {
 		return true, w.finish(ctx, l, failure(ErrNotSent, true, l.attempt))
@@ -129,32 +130,15 @@ func (w Worker) RunOnce(ctx context.Context) (bool, error) {
 		if errors.Is(err, ErrPinDeleted) && l.PinMessageID > 0 && !l.manualPin {
 			// A fresh claim checks the current revision, rights and chat
 			// before crossing the non-idempotent send boundary again.
-			return true, w.observePin(ctx, l, 0)
+			return true, w.recordDeletion(ctx, l)
 		}
 		result = l.failure(err, req.Edit)
 	} else if l.PinMessageID > 0 && id != 0 && id != l.PinMessageID {
-		result = outcome{status: "FAILED", reason: "unexpected pin message ID"}
+		result = outcome{status: "FAILED", reason: "unexpected message ID"}
 	} else if l.PinMessageID > 0 {
 		result.messageID = l.PinMessageID
 	} else if id <= 0 && (!req.Edit || l.Kind == "REFRESH_PIN") {
 		result = outcome{status: "UNKNOWN", reason: "missing message ID"}
-	}
-	if result.status == "SENT" && req.Pin != nil {
-		if !req.Edit {
-			if err := w.observePin(ctx, l, id); err != nil {
-				return true, err
-			}
-		}
-		// The first HTTP call may have raced a migration or a newer
-		// schedule. Revalidate before issuing a second external request.
-		if err := w.start(ctx, l, true); errors.Is(err, errSkipped) {
-			return true, nil
-		} else if err != nil {
-			return true, err
-		}
-		if err := req.Pin(ctx, result.messageID); err != nil {
-			result = l.failure(err, true)
-		}
 	}
 	return true, w.finish(ctx, l, result)
 }
@@ -177,7 +161,7 @@ func (l lease) failure(err error, safeToRepeat bool) outcome {
 		err = ErrPermanent
 	}
 	if l.manualPin && l.PinMessageID > 0 && errors.Is(err, ErrPermanent) {
-		return outcome{status: "UNKNOWN", reason: "check rejected pin number"}
+		return outcome{status: "UNKNOWN", reason: "check rejected message number"}
 	}
 	return failure(err, safeToRepeat, l.attempt)
 }

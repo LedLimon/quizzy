@@ -27,7 +27,7 @@ for (const format of ['rich', 'text'] as const) {
   test.describe(format, () => {
     test.use({ format });
 
-    test('последнее место через закреп и Mini App', async ({ backend, browser, page }) => {
+    test('последнее место через сообщение и Mini App', async ({ backend, browser, page }) => {
       const { bot, webhook, idle, url } = backend;
       const { a, b, a2, b1, b2 } = await test.step('Два чата, публикация и пять записей', () => week(backend));
       const detail = () => a.api<Schema['GameDetail']>(a2);
@@ -41,33 +41,33 @@ for (const format of ['rich', 'text'] as const) {
         teamId: b.teamId, captain: { displayName: 'Таня' }, conditions: initial.game.conditions,
         roster: { mainCount: 1, capacity: 8, waitingCount: 0 },
       } });
-      const pin = bot.pin(north.id);
-      const otherPin = bot.pin(bridges.id);
-      expect(pin.text).toContain('5/6');
-      expect(pin.text).not.toContain('Кино');
-      expect(otherPin.text).toContain('1/8');
-      expect(otherPin.text).not.toContain('Свояк');
-      expect(pin.key).not.toBe(otherPin.key);
-      for (const { message, buttons } of [pin, otherPin]) {
+      const post = bot.post(north.id);
+      const otherPost = bot.post(bridges.id);
+      expect(post.text).toContain('5/6');
+      expect(post.text).not.toContain('Кино');
+      expect(otherPost.text).toContain('1/8');
+      expect(otherPost.text).not.toContain('Свояк');
+      expect(post.key).not.toBe(otherPost.key);
+      for (const { message, buttons } of [post, otherPost]) {
         expect(!!message.rich_message).toBe(format === 'rich');
         expect(!!message.reply_markup).toBe(format === 'text');
         expect(buttons.filter(b => b.callback_data)).toHaveLength(4);
       }
       const start = bot.calls.length;
       const registration = '/api/v1' + a2 + '/registrations/me';
-      const button = pin.buttons.find(b => b.callback_data === 'j:' + game.replaceAll('-', ''));
+      const button = post.buttons.find(b => b.callback_data === 'j:' + game.replaceAll('-', ''));
       expect(button).toBeDefined();
-      const update = callbackUpdate(30, pin.message, yulia, button!.callback_data);
+      const update = callbackUpdate(30, post.message, yulia, button!.callback_data);
       const answers = () => bot.calls.filter(c => c.method === 'answerCallbackQuery' &&
         c.body.callback_query_id === update.callback_query.id).map(c => c.body.text);
       const callback = await browser.newPage();
       const captain = await browser.newPage();
-      await openApp(captain, url, dima, pin.key);
+      await openApp(captain, url, dima, post.key);
       await expect(captain.getByRole('article')).toHaveCount(2);
       await expect(card(captain).getByText('В составе', { exact: true })).toBeVisible();
       await expect(card(captain, bridges).getByText('В составе', { exact: true })).toBeVisible();
       await expect(captain.getByText(/пересечение по времени/i)).toHaveCount(0);
-      await openApp(page, url, petya, pin.key);
+      await openApp(page, url, petya, post.key);
       await tab(page, 'Все игры');
       const join = card(page).getByRole('button', { name: 'Записаться' });
       await expect(join).toBeVisible();
@@ -103,15 +103,15 @@ for (const format of ['rich', 'text'] as const) {
         await idle();
         expect(answers()).toEqual([original, original]);
         for (const id of [31, 32]) {
-          await webhook(callbackUpdate(id, pin.message, yulia, button!.callback_data));
+          await webhook(callbackUpdate(id, post.message, yulia, button!.callback_data));
           await idle();
           const reply = bot.calls.find(c => c.method === 'answerCallbackQuery' && c.body.callback_query_id === String(id));
           expect(reply?.body.text).toContain(appWon ? 'уже в резерве №1' : 'уже в составе');
         }
         expect(await detail()).toEqual(raceResult);
         expect(bot.calls.slice(start).filter(c => c.method.startsWith('send'))).toHaveLength(0);
-        expect(bot.pin(north.id).text).toContain('Резерв · 1 · ' + promoted.first_name);
-        await openApp(callback, url, yulia, pin.key);
+        expect(bot.post(north.id).text).toContain('Резерв · 1 · ' + promoted.first_name);
+        await openApp(callback, url, yulia, post.key);
         await tab(page, 'Мои игры');
         await expect(card(winner).getByText('В составе')).toBeVisible();
         await expect(card(reserve).getByText('№1')).toBeVisible();
@@ -127,7 +127,7 @@ for (const format of ['rich', 'text'] as const) {
         await expect(winner.getByText('У вас пока нет записей')).toBeVisible();
         await backend.pendingEdit(game);
         expect(bot.failures).toBeGreaterThan(0);
-        expect(bot.pin(north.id).text).toContain('Резерв · 1 · ' + promoted.first_name);
+        expect(bot.post(north.id).text).toContain('Резерв · 1 · ' + promoted.first_name);
         await backend.restart();
         return response;
       });
@@ -150,8 +150,8 @@ for (const format of ['rich', 'text'] as const) {
         expect(messages[0].body.chat_id).toBe(north.id);
         expect(messages[0].body.text).toContain('освободилось место');
         expect(messages[0].body.text.match(/tg:\/\/user\?id=\d+/g)).toEqual(['tg://user?id=' + promoted.id]);
-        const final = bot.pin(north.id);
-        expect(final.message.message_id).toBe(pin.message.message_id);
+        const final = bot.post(north.id);
+        expect(final.message.message_id).toBe(post.message.message_id);
         expect(final.text).toContain('6/6');
         expect(final.text).toContain(promoted.first_name);
         expect(final.text).not.toContain(leaving.first_name);
@@ -201,20 +201,18 @@ for (const format of ['rich', 'text'] as const) {
         await expect(card(captain, bridges).getByText('В составе', { exact: true })).toBeVisible();
 
         await idle();
-        expect(bot.pin(north.id).text).toContain('5/6');
+        expect(bot.post(north.id).text).toContain('5/6');
         expect(await otherTeam()).toEqual(before);
-        expect(bot.pin(bridges.id)).toEqual(otherPin);
-        const writes = bot.calls.slice(start).filter(c => /^(edit|send|pin)/.test(c.method));
+        expect(bot.post(bridges.id)).toEqual(otherPost);
+        const writes = bot.calls.slice(start).filter(c => /^(edit|send|pin|unpin)/.test(c.method));
         expect(writes.every(c => c.body.chat_id === north.id)).toBe(true);
-        for (const source of [pin, otherPin]) {
+        for (const source of [post, otherPost]) {
           const calls = bot.calls.filter(c => c.body.chat_id === source.message.chat.id);
           const posts = calls.filter(c => c.method === 'sendRichMessage' ||
             (c.method === 'sendMessage' && 'reply_markup' in c.body));
           const send = format === 'rich' ? 'sendRichMessage' : 'sendMessage';
           expect(posts.map(c => c.method)).toEqual([send]);
-          const pins = calls.filter(c => c.method === 'pinChatMessage');
-          expect(pins).toHaveLength(1);
-          expect(pins[0].body.message_id).toBe(source.message.message_id);
+          expect(calls.filter(c => /^(un)?pin/.test(c.method))).toHaveLength(0);
           const edits = calls.filter(c => c.method === 'editMessageText');
           expect(edits.length).toBeGreaterThan(0);
           expect(edits.every(c => c.body.message_id === source.message.message_id)).toBe(true);
@@ -233,7 +231,7 @@ test('A05 · после выхода первого из трёх ожидающ
   const start = bot.calls.length;
   let update = 40;
   async function press(user: typeof yulia, action: 'j' | 'l') {
-    const { message, buttons } = bot.pin(north.id);
+    const { message, buttons } = bot.post(north.id);
     const button = buttons.find(b => b.callback_data === action + ':' + game);
     expect(button).toBeDefined();
     await webhook(callbackUpdate(update++, message, user, button!.callback_data));
@@ -259,7 +257,7 @@ test('Права двух команд, передача задачи, уход 
   const { a, b, a2, b1 } = await week(backend);
   const { url, webhook, bot, idle } = backend;
   const before = await b.api(b1);
-  const pin = bot.pin(bridges.id);
+  const post = bot.post(bridges.id);
   const start = bot.calls.length;
   const guest = { guestName: 'Чужой гость' };
   await a.api(b1 + '/registrations', 'POST', guest, 403);
@@ -322,10 +320,10 @@ test('Права двух команд, передача задачи, уход 
   await expect(recovered.getByLabel('Роль · Юля')).toBeDisabled();
   await expect(recovered.getByLabel('Роль · Петя')).toBeEnabled();
 
-  const original = bot.pin(id);
+  const original = bot.post(id);
   await tap(page, '‹ Все игры');
   await tap(page, 'Управление');
-  bot.deletePin(id);
+  bot.deletePost(original.message);
   await membership(backend, north, 52, botUser, 'member');
   await tap(page, 'Проверить доставку');
   await expect(page.getByRole('dialog')).toContainText('Боту нужны права');
@@ -337,14 +335,14 @@ test('Права двух команд, передача задачи, уход 
   await idle();
   await tap(page, 'Проверить доставку');
   await expect(page.getByRole('dialog')).toContainText('Сообщение в чате');
-  const current = bot.pin(id);
+  const current = bot.post(id);
   expect(current.message.message_id).not.toBe(original.message.message_id);
   expect(current.text).toBe(original.text);
-  const writes = bot.calls.slice(start).filter(c => /^(edit|send|pin)/.test(c.method));
+  const writes = bot.calls.slice(start).filter(c => /^(edit|send|pin|unpin)/.test(c.method));
   expect(writes.every(c => c.body.chat_id === id)).toBe(true);
   expect(writes.filter(c => c.method === 'sendRichMessage')).toHaveLength(1);
-  expect(writes.filter(c => c.method === 'pinChatMessage')).toHaveLength(1);
-  expect(bot.pin(bridges.id)).toEqual(pin);
+  expect(writes.filter(c => /^(un)?pin/.test(c.method))).toHaveLength(0);
+  expect(bot.post(bridges.id)).toEqual(post);
   expect(await b.api(b1)).toEqual(before);
   await Promise.all([a.close(), b.close(), oldAdmin.close(), julia.close(), recovered.close()]);
 });
@@ -405,8 +403,8 @@ test('Расширение состава, два архива и поздняя
   await backend.finish(game.gameId);
   for (const path of [b1, b2]) await backend.finish((await b.api<Schema['GameDetail']>(path)).game.gameId);
   await idle();
-  expect(bot.pin(north.id).text).not.toContain('60 секунд');
-  expect(bot.pin(north.id).text).toContain('Свояк');
+  expect(bot.post(north.id).text).not.toContain('60 секунд');
+  expect(bot.post(north.id).text).toContain('Свояк');
   await backend.restart();
   await page.reload();
   await tap('Архив');
