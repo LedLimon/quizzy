@@ -1,0 +1,108 @@
+.captain:has(.schedule-list .cap-preview) { scroll-padding-bottom: calc(74px + var(--safe-bottom)); }
+.captain > .schedule-list { padding-top: calc(4px + var(--safe-top)); gap: 4px; }
+.schedule-list > fieldset { gap: 12px; }
+.schedule-top, .schedule-heading, .schedule-meta, .schedule-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.schedule-top button, .schedule-tools button, .schedule-count, .cap-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+.schedule-top button, .schedule-tools button {
+  padding: 4px;
+  color: var(--brand);
+  font-size: .9rem;
+  font-weight: 600;
+}
+.schedule-top button:first-child { margin-right: auto; padding-left: 0; text-align: left; }
+.schedule-top button:not(:first-child) { flex: none; }
+.cap-badge.urgent, .schedule-body .booking-deadline,
+.schedule-list button.cap-task:has(.cap-urgent) {
+  color: var(--wait);
+  background: light-dark(#fff0db, #443223);
+}
+.schedule-heading h1 { font-size: 1.65rem; }
+.schedule-heading button { padding: 8px 14px; }
+.schedule-list .cap-tasks:empty { display: none; }
+.schedule-list button.cap-task {
+  padding: 10px 28px 10px 44px;
+  font-size: .92rem;
+  line-height: 1.35;
+}
+.schedule-list button.cap-task svg { position: absolute; top: 50%; left: 13px; transform: translateY(-50%); }
+.schedule-list button.cap-task::after { color: inherit; }
+.schedule-list button.cap-task small { font-size: .8rem; color: inherit; }
+.schedule-list .cap-tasks > button[aria-expanded] { color: var(--brand); }
+.schedule-source { padding: 8px 14px; border-radius: 14px; background: var(--tint); font-size: .92rem; }
+.schedule-source summary { min-height: 44px; cursor: pointer; }
+.schedule-source strong { display: block; }
+.schedule-source .cap-stack { margin-top: 10px; }
+.schedule-source .action { background: var(--paper); }
+.schedule-empty, .schedule-zone { text-align: center; color: var(--muted); }
+.schedule-card {
+  position: relative;
+  background: var(--paper);
+  border-radius: 18px;
+  padding: 13px 14px;
+  box-shadow: 0 2px 5px #19192406;
+  font-size: .94rem;
+}
+.schedule-card[data-expanded=true] { box-shadow: inset 0 0 0 2px var(--brand); }
+.schedule-toggle[aria-expanded=false]::after { content: ''; position: absolute; inset: 0; }
+.schedule-meta .cap-check { position: relative; }
+.schedule-toggle {
+  display: flex;
+  width: 100%;
+  gap: 10px;
+  align-items: center;
+  padding: 0;
+  text-align: left;
+  font-size: 1.06rem;
+  line-height: 1.3;
+}
+.schedule-toggle small { display: block; font-size: .82rem; font-weight: 400; margin-top: 4px; }
+.schedule-toggle svg { color: var(--brand); margin-left: auto; }
+.schedule-toggle[aria-expanded=true] svg { transform: rotate(180deg); }
+.schedule-meta { margin-top: 9px; flex-wrap: wrap; }
+.schedule-count { color: var(--muted); font-weight: 600; font-size: .9rem; }
+.cap-badge {
+  padding: 4px 8px;
+  border-radius: 8px;
+  font-size: .82rem;
+  font-weight: 600;
+  color: var(--brand);
+  background: var(--tint);
+}
+.cap-badge.booked { color: var(--good); background: light-dark(#e2f6ee, #1d3932); }
+.cap-badge.declined { color: var(--danger); background: light-dark(#ffebee, #472731); }
+.cap-badge.waiting { color: light-dark(#1556a1, #a5ccff); background: light-dark(#e5f0ff, #203450); }
+.schedule-body { margin-top: 8px; gap: 10px; }
+.schedule-body .cap-weeks { background: var(--base); gap: 2px; }
+.schedule-body .cap-panel { padding: 0; border: 0; }
+.schedule-body .cap-booking { gap: 9px; }
+.schedule-body .booking-deadline { padding: 8px 10px; border-radius: 10px; font-size: .88rem; }
+.schedule-body a.cap-primary {
+  display: block;
+  color: var(--paper);
+  text-align: center;
+  text-decoration: none;
+  border-radius: 14px;
+}
+.schedule-tools { border-top: 1px solid var(--line); }
+.schedule-avatar::before {
+  content: attr(data-initial);
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin-right: 7px;
+  background: var(--tint);
+  color: var(--brand);
+  border-radius: 50%;
+  font-size: .85rem;
+}

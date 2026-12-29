@@ -188,6 +188,7 @@ test('uses fresh permissions for the result entry and offers a way back from an 
   await expect(schedule).toHaveAttribute('aria-pressed', 'true');
   await expect(schedule).toBeFocused();
   await all(page).tap();
+  await page.getByRole('button', { name: 'Фильтры' }).tap();
   await expect(page.getByRole('button', { name: 'Есть места' })).toBeVisible();
 });
 

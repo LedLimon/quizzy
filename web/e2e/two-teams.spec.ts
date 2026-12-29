@@ -467,6 +467,7 @@ test('Права двух команд, передача задачи, уход 
   const tap = (p: Page, name: string | RegExp) => p.getByRole('button', { name, exact: typeof name === 'string' }).tap();
   async function transfer(p: Page, captain: typeof yulia) {
     await tap(p, /Пора бронировать/);
+    if (p === page) await tap(p, 'Условия');
     await tap(p, 'Условия, лимиты и капитан');
     await p.getByLabel('Капитан', { exact: true }).selectOption({ label: captain.first_name });
     await tap(p, 'Проверить изменения');
@@ -524,7 +525,8 @@ test('Права двух команд, передача задачи, уход 
 
   const original = bot.post(id);
   await tap(page, '‹ Все игры');
-  await tap(page, 'Управление');
+  await tap(page, 'Настройки');
+  await tap(page, 'Сообщения в чате');
   bot.deletePost(original.message);
   await membership(backend, north, 52, botUser, 'member');
   await tap(page, 'Проверить доставку');
@@ -576,9 +578,11 @@ test('Расширение состава, два архива и поздняя
   await openApp(page, backend.url, dima, a.key);
   await tab(page, 'Все игры');
   await tap('Управление');
-  await tap('Следующая');
+  await page.getByRole('group', { name: 'Недели расписания' }).getByRole('button').nth(1).tap();
   const dialog = page.getByRole('dialog');
-  await dialog.getByRole('article').filter({ hasText: '60 секунд' }).getByRole('button', { name: 'Изменить' }).tap();
+  await dialog.getByRole('article').filter({ hasText: '60 секунд' }).locator('.schedule-toggle').tap();
+  await tap('Ещё');
+  await dialog.getByRole('article').filter({ hasText: '60 секунд' }).getByRole('button', { name: 'Изменить', exact: true }).tap();
   const enabled = dialog.getByLabel('Вести резерв');
   await enabled.uncheck();
   await tap('Проверить изменения');

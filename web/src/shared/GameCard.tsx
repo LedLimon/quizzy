@@ -63,10 +63,12 @@ export function organizerLink(value: string | null) {
   if (url.protocol === 'https:' && !url.username && !url.password) return url;
 }
 
-export function GameCard({ game, featured, onOpen, details, manage, action }: {
+export function GameCard({ game, featured, compact, onOpen, onManage, details, manage, action }: {
   game: Schema['Game'];
   featured?: boolean;
+  compact?: boolean;
   onOpen?: () => void;
+  onManage?: () => void;
   details?: Schema['GameDetail'];
   manage?: ReactNode;
   action?: ReactNode;
@@ -81,16 +83,20 @@ export function GameCard({ game, featured, onOpen, details, manage, action }: {
   const route = address && 'https://yandex.ru/maps/?mode=routes&rtext=~' + encodeURIComponent(address);
   const estimate = estimateText(game);
   const position = game.status === 'PUBLISHED' && game.myRegistration?.status === 'WAITLIST' ? game.myRegistration.position : null;
-  const managementNotice = game.actions.canManage && !!onOpen;
+  const managementNotice = !compact && game.actions.canManage && !!onOpen;
+  const team = <p className="team"><Icon name="star" size={14} />{game.teamName}</p>;
 
   return (
     <article className={featured ? 'ticket ticket-featured' : 'ticket'}>
       <div className="ticket-main">
-        <time dateTime={conditions.startsAt}>{date} · {time} · {timeZone}</time>
+        {!compact && <time dateTime={conditions.startsAt}>{date} · {time} · {timeZone}</time>}
         <div className="ticket-heading">
           <div>
             <h3>{onOpen ? <button className="game-title" type="button" onClick={onOpen}>{conditions.title}</button> : conditions.title}</h3>
-            <p className="team"><Icon name="star" size={14} />{game.teamName}</p>
+            {compact ? <div className="ticket-meta">
+              <time dateTime={conditions.startsAt}>{time} · {timeZone === 'Europe/Moscow' ? 'МСК' : timeZone}</time>
+              {team}
+            </div> : team}
           </div>
           <GameArt conditions={conditions} city={game.city} />
         </div>
@@ -104,9 +110,10 @@ export function GameCard({ game, featured, onOpen, details, manage, action }: {
         </p>
         <p className="booking-status">{booking[game.bookingStatus]}</p>
       </div>
-      {managementNotice && (
+      {(managementNotice || onManage) && (
         <div className="game-card-notices">
-          <p className="team">Доступно управление игрой</p>
+          {onManage ? <button className="game-text-action" type="button" onClick={onManage}>Управлять</button>
+            : <p className="team">Доступно управление игрой</p>}
         </div>
       )}
       {details && <GameDetails details={details} route={route} />}
