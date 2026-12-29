@@ -18,6 +18,7 @@ type Venue struct {
 type SeriesGame struct {
 	Title           string          `json:"title"`
 	Organizer       string          `json:"organizer"`
+	Icon            *string         `json:"icon,omitempty"`
 	Series          string          `json:"series"`
 	League          string          `json:"league"`
 	Season          string          `json:"season"`
@@ -49,7 +50,7 @@ func (list *TemplateList) loadHistory(ctx context.Context, tx pgx.Tx, teamID str
 	// ahead. Old games may predate the publication audit or the city column.
 	rows, err := tx.Query(ctx, `
 		SELECT g.title, coalesce(g.details->>'number',''), coalesce(g.details->>'organizer',''), coalesce(g.details->>'series',''),
-			coalesce(g.details->>'league',''), coalesce(g.details->>'season',''),
+			coalesce(g.details->>'league',''), coalesce(g.details->>'season',''), g.details->>'icon',
 			to_char(g.starts_at AT TIME ZONE g.time_zone,'HH24:MI'),
 			round(extract(epoch FROM g.ends_at-g.starts_at)/60)::int,
 			g.details->>'venue', g.details->>'address', g.details->'price',
@@ -75,7 +76,7 @@ func (list *TemplateList) loadHistory(ctx context.Context, tx pgx.Tx, teamID str
 		var game SeriesGame
 		var number string
 		d := &game.Defaults
-		if err := rows.Scan(&game.Title, &number, &game.Organizer, &game.Series, &game.League, &game.Season,
+		if err := rows.Scan(&game.Title, &number, &game.Organizer, &game.Series, &game.League, &game.Season, &game.Icon,
 			&game.StartTime, &game.DurationMinutes, &game.Venue.Name, &game.Venue.Address, &game.Price,
 			&game.OrganizerLimit, &game.CaptainID, &d.MinToBook, &d.Capacity, &d.WaitlistEnabled,
 			&d.DeadlineMinutesBeforeStart, &d.Reminders, &d.ShowPrice, &d.ShowAddress); err != nil {

@@ -121,6 +121,10 @@ test('первая игра из петербургского шаблона, с
   await select.selectOption({ label: 'Квиз, плиз! · Классика' });
   await expect(field(page, 'Площадка')).toHaveValue('Зодчий');
   await select.selectOption({ label: 'Jack Quiz · Визуальный Свояк' });
+  await expect(button(page, 'Логотип Jack Quiz')).toHaveAttribute('aria-pressed', 'true');
+  await button(page, 'Книги').tap();
+  await expect(button(page, 'Книги')).toHaveAttribute('aria-pressed', 'true');
+  await button(page, 'Логотип Jack Quiz').tap();
   await expect(field(page, 'Номер')).toHaveValue('');
   await expect(field(page, 'Дата игры')).toHaveValue('');
   await expect(field(page, 'Время начала')).toHaveValue('19:30');
@@ -142,7 +146,7 @@ test('первая игра из петербургского шаблона, с
   expect(writes[0].body).toMatchObject({ joinCreator: false, fields: {
     organizer: 'Jack Quiz', series: 'Визуальный Свояк', number: '50', venue: 'ФаСоль',
     startsAt: '2026-12-27T16:30:00.000Z', bookingDeadlineAt: '2026-12-27T15:30:00.000Z',
-    capacity: 6, minToBook: 3, organizerUrl: null,
+    capacity: 6, minToBook: 3, organizerUrl: null, icon: null,
   } });
 });
 
@@ -240,6 +244,10 @@ test('ручная игра, шаблон, локальное время, адр
   await expect(field(page, 'Лимит мест')).toHaveValue('8');
   await expect(field(page, 'Я тоже играю')).not.toBeChecked();
   await field(page, 'Шаблон').selectOption('films');
+  const icons = dialog(page).getByRole('group', { name: 'Иконка игры' });
+  await expect(icons.getByRole('button')).toHaveCount(6);
+  await expect(icons.getByRole('button', { pressed: true })).toHaveCount(1);
+  await button(page, 'Хлопушка').tap();
   await expect(field(page, 'Капитан')).toHaveValue(me.userId);
   await expect(field(page, 'Лимит мест')).toHaveValue('6');
   await expect(field(page, 'Вести резерв')).not.toBeChecked();
@@ -253,6 +261,7 @@ test('ручная игра, шаблон, локальное время, адр
     await expect(field(page, label)).toHaveAttribute('aria-invalid', 'true');
   }
   expect(writes).toEqual([]);
+  await expect(button(page, 'Хлопушка')).toHaveAttribute('aria-pressed', 'true');
   await field(page, 'Начало').fill('2026-12-24T20:00');
   await field(page, 'Окончание').fill('');
   await field(page, 'Адрес').fill(manual.fields.address);
@@ -267,7 +276,7 @@ test('ручная игра, шаблон, локальное время, адр
   expect(writes[0].body).toMatchObject({
     ...manual, templateKey: 'films', fields: {
       ...manual.fields, startsAt: '2026-12-24T17:00:00.000Z', bookingDeadlineAt: '2026-12-24T16:00:00.000Z',
-      capacity: 5, minToBook: 4, captainId: me.userId, waitlistEnabled: false,
+      capacity: 5, minToBook: 4, captainId: me.userId, waitlistEnabled: false, icon: 'film',
     },
   });
   expect(writes[0].body).not.toHaveProperty('fields.bookingStatus');
@@ -277,7 +286,7 @@ test('ручной черновик сохраняет бронь, число м
   const { preview, draft } = await setup(page);
   preview.games.length = 0;
   const game = structuredClone(draft);
-  const management = { ...detail.management };
+  const management = { ...detail.management, catalogEventId: null };
   const changes: unknown[] = [];
   await page.route(url => url.pathname === root + '/games' || url.pathname === root + '/games/' + game.gameId, async route => {
     const request = route.request();
@@ -310,6 +319,8 @@ test('ручной черновик сохраняет бронь, число м
   await button(page, /Создать вручную/).tap();
   await expect(booking).not.toBeChecked();
   await expect(seats).toHaveCount(0);
+  const selectedIcon = dialog(page).getByRole('group', { name: 'Иконка игры' }).getByRole('button', { pressed: true });
+  const suggested = await selectedIcon.innerText();
   await field(page, 'Название').fill(prebooked.fields.title);
   await field(page, 'Начало').fill('2026-12-24T20:00');
   await field(page, 'Площадка').fill(prebooked.fields.venue);
@@ -321,6 +332,7 @@ test('ручной черновик сохраняет бронь, число м
   expect(changes[0]).toMatchObject({ ...prebooked.fields, startsAt: '2026-12-24T17:00:00.000Z' });
 
   await edit();
+  await expect(selectedIcon).toHaveText(suggested);
   await expect(booking).toBeChecked();
   await expect(seats).toHaveValue('6');
   await expect(field(page, 'Минимум для брони')).toHaveValue('4');

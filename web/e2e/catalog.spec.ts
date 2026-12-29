@@ -50,6 +50,7 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     await page.getByRole('button', { name: 'Управление', exact: true }).tap();
     await tap('Найти игры');
     await expect(cards).toHaveCount(5);
+    await expect(cards.getByRole('img', { name: '60 секунд' })).toHaveCount(5);
     const monday = await field(page, 'Дата с').inputValue();
     const saturday = new Date(Date.parse(monday) + 5 * 86400_000).toISOString().slice(0, 10);
     for (const choice of await cards.getByRole('checkbox', { name: /^Выбрать/ }).all()) await choice.check();
@@ -58,6 +59,7 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     await expect(modal).toContainText('Черновики добавлены · 5');
     await selected.getByRole('button', { name: 'Изменить' }).tap();
     await expect(field(page, 'Лимит мест')).toHaveValue('8');
+    await expect(modal.getByRole('group', { name: 'Иконка игры' })).toHaveCount(0);
     await field(page, 'Минимум для брони').fill('2');
     await field(page, 'Лимит мест').fill('2');
     await field(page, 'Вести резерв').check();
@@ -65,6 +67,8 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     await tap('Сохранить черновик');
     await tap(/Создать вручную/);
     await field(page, 'Шаблон').selectOption({ label: 'Jack Quiz · Блиц' });
+    await expect(button(page, 'Логотип Jack Quiz')).toHaveAttribute('aria-pressed', 'true');
+    await tap('Микрофон');
     await expect(field(page, 'Время начала')).toHaveValue('19:30');
     await expect(field(page, 'Площадка')).toHaveValue('Токио-City');
     await expect(field(page, 'Стоимость, ₽')).toHaveValue('700');
@@ -107,6 +111,7 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     expect(post.text).toContain(jack);
     const manualGame = published.find(g => g.conditions.title === jack)!;
     expect(manualGame.conditions).toMatchObject({
+      icon: 'microphone',
       organizer: 'Jack Quiz', series: 'Блиц', number: '14', venue: 'ФаСоль', address: 'Невский проспект, 46',
       price: { unit: 'PER_PERSON', amountKopecks: 75000 },
     });

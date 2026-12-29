@@ -3,7 +3,7 @@ import type { Schema } from '../api/client';
 import { canJoin } from '../api/games';
 import { Icon } from './Icon';
 import { ParticipantName } from './ParticipantName';
-import bulb from './quiz-bulb.svg';
+import { GameArt } from './GameArt';
 
 export const booking = {
   CONFIRMED: 'Бронь подтверждена',
@@ -92,7 +92,7 @@ export function GameCard({ game, featured, onOpen, details, manage, action }: {
             <h3>{onOpen ? <button className="game-title" type="button" onClick={onOpen}>{conditions.title}</button> : conditions.title}</h3>
             <p className="team"><Icon name="star" size={14} />{game.teamName}</p>
           </div>
-          {featured && <img src={bulb} width="82" height="82" alt="" />}
+          <GameArt conditions={conditions} city={game.city} />
         </div>
         {location && <p className="ticket-detail"><Icon name="map" />{location}</p>}
         <p className="ticket-detail"><Icon name="ticket" />{priceText(conditions.price)}</p>

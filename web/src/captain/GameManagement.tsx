@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { Client, Schema } from '../api/client';
+import { GameArt } from '../shared/GameArt';
 import { Booking } from './Booking';
 import { Roster } from './Roster';
 import { when } from './time';
@@ -35,7 +36,10 @@ export function GameManagement({
   return <>
     <div className="cap-overview">
       <small>{when(conditions.startsAt, timeZone)} · {timeZone}</small>
-      <h1>{conditions.title}</h1>
+      <div className="game-heading">
+        <GameArt conditions={conditions} city={game.city} />
+        <h1>{conditions.title}</h1>
+      </div>
       <p>Капитан · {game.captain?.displayName ?? 'Не назначен'}</p>
       <div className="cap-stats">
         <span><b>{roster.mainCount} из {roster.capacity}</b>Состав</span>

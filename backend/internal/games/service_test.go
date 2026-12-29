@@ -107,6 +107,40 @@ func memberID(t *testing.T, pool *pgxpool.Pool, teamID, userID string) string {
 	return id
 }
 
+func TestGameIcon(t *testing.T) {
+	s := setupGames(t)
+	ctx := t.Context()
+	withIcon := func(icon string) games.Command {
+		return command(strings.Replace(draftBody, `"title":`, `"icon":"`+icon+`","title":`, 1))
+	}
+	for _, invalid := range []string{"", "jackquiz", "https://example.org/logo.svg"} {
+		_, err := s.CreateDraft(ctx, testutil.North, s.dima, withIcon(invalid))
+		var validation *games.ValidationError
+		if !errors.As(err, &validation) || validation.Field != "fields.icon" {
+			t.Fatalf("icon %q: %v", invalid, err)
+		}
+	}
+	game := createGame(t, s, withIcon("film")).Game
+	check := func(want string) {
+		t.Helper()
+		var stored string
+		if err := s.Pool.QueryRow(ctx, "SELECT coalesce(details->>'icon','') FROM game WHERE id=$1", game.ID).Scan(&stored); err != nil || stored != want {
+			t.Fatalf("stored icon %q, want %q: %v", stored, want, err)
+		}
+	}
+	check("film")
+	for _, edit := range []struct{ body, want string }{
+		{`{"expectedVersion":1,"fields":{"title":"Игра"}}`, "film"},
+		{`{"expectedVersion":2,"fields":{"icon":"books"}}`, "books"},
+		{`{"expectedVersion":3,"fields":{"icon":null}}`, ""},
+	} {
+		if _, err := s.EditGame(ctx, testutil.North, game.ID, s.dima, command(edit.body)); err != nil {
+			t.Fatal(err)
+		}
+		check(edit.want)
+	}
+}
+
 func TestGameServiceNewYearAndIndependentDrafts(t *testing.T) {
 	s := setupGames(t)
 	ctx := t.Context()

@@ -487,6 +487,10 @@ func fieldValues(f draftFields) map[string]json.RawMessage {
 	data, _ := json.Marshal(f)
 	var fields map[string]json.RawMessage
 	_ = json.Unmarshal(data, &fields)
+	// Clearing an optional icon must still participate in the edit comparison.
+	if f.Icon == nil {
+		fields["icon"] = json.RawMessage("null")
+	}
 	return fields
 }
 

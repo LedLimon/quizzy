@@ -65,6 +65,32 @@ dialog.captain {
 .cap-preview { position: sticky; bottom: calc(10px + var(--safe-bottom)); box-shadow: 0 3px 14px #19192433; }
 .captain label { display: grid; gap: 5px; font-weight: 600; font-size: .9rem; }
 .captain label small { color: var(--brand); }
+.cap-icons legend { padding: 0; margin-bottom: 6px; font-size: .9rem; font-weight: 600; }
+.cap-illustrations { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.cap-icons button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 7px 2px;
+  background: var(--base);
+  font-size: .75rem;
+  font-weight: 600;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.cap-illustrations button { flex-direction: column; }
+.cap-icons .cap-logo { width: 100%; gap: 10px; padding: 6px 10px; font-size: .875rem; margin-bottom: 6px; }
+.cap-icons button[aria-pressed=true] {
+  color: var(--brand);
+  background: var(--tint);
+  box-shadow: inset 0 0 0 2px var(--brand);
+}
+.cap-icons img { width: 48px; height: 44px; object-fit: contain; }
+.cap-logo img { padding: 4px; background: #fff; border-radius: 11px; }
+@media (min-width: 580px) {
+  .cap-illustrations { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
 .cap-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .captain :is(input:not([type=checkbox]), select) {
   min-width: 0;

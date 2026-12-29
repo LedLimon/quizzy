@@ -3,10 +3,31 @@ import { expect, test } from 'vitest';
 import type { Schema } from '../api/client';
 import example from '../../../contracts/examples/game.json';
 import { GameCard } from './GameCard';
+import { ArchiveCard } from './ArchiveCard';
+import club60 from './organizers/club60.svg';
+import bulb from './quiz-bulb.svg';
+import microphone from './quiz-microphone.svg';
 
 function card() {
   return structuredClone(example) as Schema['GameDetail'];
 }
+
+test('uses the same organizer or chosen illustration on tickets and archived games', () => {
+  const { game } = card();
+  game.conditions.organizer = '60 секунд';
+  const { container, rerender } = render(<GameCard game={game} />);
+  const image = () => container.querySelector('img');
+  expect(image()).toHaveAttribute('src', club60);
+  game.conditions.icon = 'microphone';
+  rerender(<GameCard game={game} featured />);
+  expect(image()).toHaveAttribute('src', microphone);
+  rerender(<ArchiveCard game={game} personal />);
+  expect(image()).toHaveAttribute('src', microphone);
+  game.conditions.icon = null;
+  game.conditions.organizer = null;
+  rerender(<GameCard game={game} />);
+  expect(image()).toHaveAttribute('src', bulb);
+});
 
 test('shows corrected terms and the current per-person estimate independently of the source', () => {
   const detail = card();
