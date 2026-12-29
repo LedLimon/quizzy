@@ -423,6 +423,8 @@ test('A25 · после выхода капитана игра и открыта
   const before = await b.api(b1);
   const other = backend.bot.post(bridges.id);
   const { game, lineup } = await a.api<Schema['GameDetail']>(a2);
+  const { items } = await a.api<Schema['Members']>(a.path + '/members');
+  const adminId = items.find(m => m.role === 'ADMIN')!.memberId;
   const [task] = (await a.api<Schema['Tasks']>(a.path + '/tasks')).items.filter(t => t.gameId === game.gameId);
   expect(task).toMatchObject({ kind: 'BOOK_NOW', status: 'OPEN', assigneeId: game.captain!.memberId });
   await membership(backend, north, 95, dima, 'left');
@@ -438,9 +440,17 @@ test('A25 · после выхода капитана игра и открыта
   })]);
   expect((await next.api<Schema['GameDetail']>(a1)).game.actions.canManage).toBe(false);
   await next.api(a.path + '/members', 'GET', undefined, 403);
+  const admin = await login(backend.url, north.admin, a.key);
+  const vacant = await admin.api<Schema['GameDetail']>(a1);
+  expect(vacant.game.captain).toBeNull();
+  const allTasks = await admin.api<Schema['Tasks']>(a.path + '/tasks');
+  expect(allTasks.items.filter(t => t.gameId === vacant.game.gameId)).toEqual([
+    expect.objectContaining({ kind: 'NO_CAPTAIN', assigneeId: adminId, status: 'OPEN' }),
+  ]);
+  expect(backend.bot.post(north.id).text).toContain('Капитан ' + current.game.captain!.displayName);
   expect(backend.bot.post(bridges.id)).toEqual(other);
   expect(await b.api(b1)).toEqual(before);
-  await Promise.all([a.close(), b.close(), next.close()]);
+  await Promise.all([a.close(), b.close(), next.close(), admin.close()]);
 });
 
 test('Права двух команд, передача задачи, уход администратора и восстановление публикации', async ({ backend, page, browser }) => {
