@@ -40,7 +40,8 @@ export function TeamSettings(props: Props) {
     {props.team.canChangeRoles && <button className="action settings-captains" onClick={() => setInitial('captains')}>
       <Icon name="star" />{titles.captains}{props.fromMine && ' · ' + props.team.teamName}
     </button>}
-    {initial && createPortal(<SettingsDialog {...props} initial={initial} close={() => setInitial(undefined)} />, document.body)}
+    {initial && createPortal(<SettingsDialog key={props.team.teamId} {...props} initial={initial}
+      close={() => setInitial(undefined)} />, document.body)}
   </>;
 }
 
@@ -52,13 +53,60 @@ function SettingsDialog({ api, team, accessError, refreshProfile, fromMine, init
   const [settings, setSettings] = useState<Schema['Settings']>();
   const [templates, setTemplates] = useState<Schema['Template'][]>([]);
   const [templateKey, setTemplateKey] = useState('');
-  const [members, setMembers] = useState<Schema['Member'][]>([]);
+  const [members, setMembers] = useState<Schema['Member'][]>();
+  const memberPage = page === 'roles' || page === 'captains';
+  const memberRequest = useRef<AbortController | null>(null);
+  const [memberRevision, setMemberRevision] = useState(0);
+  const [memberError, setMemberError] = useState('');
+  const [savedList, setSavedList] = useState(0);
   const [games, setGames] = useState<Schema['Game'][]>([]);
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState<Task>();
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [completed, setCompleted] = useState<string[]>([]);
+
+  function refreshMembers() {
+    setMemberRevision(n => n + 1);
+  }
+
+  // GET returns a snapshot, including players discovered since the last read.
+  // Never block navigation or editing while waiting for the next snapshot.
+  useEffect(() => {
+    if (!memberPage || retry) return;
+    async function readMembers() {
+      if (request.current || memberRequest.current) return;
+      const controller = new AbortController();
+      memberRequest.current = controller;
+      const { signal } = controller;
+      try {
+        const people = await service.members(signal);
+        if (signal.aborted) return;
+        const self = people.find(m => m.memberId === team.memberId);
+        if (self && self.role !== team.role) {
+          refreshProfile(true);
+          return;
+        }
+        // A connected team includes at least the caller. An empty response
+        // cannot establish that previously listed members have left.
+        setMembers(previous => people.length ? people : previous ?? []);
+        setMemberError('');
+      } catch (failure) {
+        if (!signal.aborted && !accessError(failure)) setMemberError('Не удалось обновить список участников.');
+      } finally {
+        if (memberRequest.current === controller) memberRequest.current = null;
+      }
+    }
+    void readMembers();
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void readMembers();
+    }, 10000);
+    return () => {
+      window.clearInterval(timer);
+      memberRequest.current?.abort();
+      memberRequest.current = null;
+    };
+  }, [page, memberRevision, retry, api, team.teamId, team.memberId, team.role, accessError]);
 
   function show(next: Page, message = '') {
     setPage(next);
@@ -72,19 +120,21 @@ function SettingsDialog({ api, team, accessError, refreshProfile, fromMine, init
   async function load(next: Page, signal: AbortSignal) {
     const [config, people, series, published] = await Promise.all([
       service.read(signal),
-      next === 'templates' || next === 'roles' || next === 'captains' ? service.members(signal) : undefined,
+      next === 'templates' ? service.members(signal) : undefined,
       next === 'templates' ? service.templates(signal) : undefined,
       next === 'published' ? service.published(signal) : undefined,
     ]);
     signal.throwIfAborted();
     setSettings(config);
-    setMembers(people?.items ?? []);
+    setMembers(people);
     setTemplates(series?.items ?? []);
     setGames(published ?? []);
   }
 
   async function run(task: Task) {
     if (request.current) return;
+    memberRequest.current?.abort();
+    memberRequest.current = null;
     const controller = new AbortController();
     request.current = controller;
     const { signal } = controller;
@@ -109,6 +159,12 @@ function SettingsDialog({ api, team, accessError, refreshProfile, fromMine, init
           : page === 'captains' ? 'Список изменился. Ваши изменения не применены. Проверьте роли и повторите выбор.'
           : 'Данные изменились. Проверьте актуальные значения и подтвердите изменения заново.';
         // Discard the stale version and selected dates before allowing a new intent.
+        if (memberPage) {
+          setMembers(undefined);
+          setError(message);
+          refreshMembers();
+          return;
+        }
         const next = page === 'disconnect' ? 'home' : page;
         setSettings(undefined);
         setPage(next);
@@ -141,6 +197,8 @@ function SettingsDialog({ api, team, accessError, refreshProfile, fromMine, init
     show(next);
     setTemplateKey('');
     setSettings(undefined);
+    setMemberError('');
+    if (next === 'roles' || next === 'captains') return;
     void run(signal => load(next, signal));
   }
   const parent = page === initial ? undefined : page === 'captains' ? 'roles' : 'home';
@@ -186,7 +244,7 @@ function SettingsDialog({ api, team, accessError, refreshProfile, fromMine, init
         refreshProfile(true);
         return;
       }
-      setMembers(members.map(m => m.memberId === id ? updated : m));
+      setMembers(previous => previous?.map(m => m.memberId === id ? updated : m));
       show('roles', 'Роль изменена');
     });
   }
@@ -197,7 +255,8 @@ function SettingsDialog({ api, team, accessError, refreshProfile, fromMine, init
       const { items } = await send(signal);
       signal.throwIfAborted();
       const updated = new Map(items.map(m => [m.memberId, m]));
-      setMembers(members.map(m => updated.get(m.memberId) ?? m));
+      setMembers(previous => previous?.map(m => updated.get(m.memberId) ?? m));
+      setSavedList(n => n + 1);
       show('captains', 'Список капитанов сохранён');
     });
   }
@@ -252,6 +311,21 @@ function SettingsDialog({ api, team, accessError, refreshProfile, fromMine, init
         {retry && <button className="action" onClick={() => run(retry)}>Повторить запрос</button>}
       </div>}
       {completed.length > 0 && <p>Уже обновлены · {completed.join(' • ')}</p>}
+      {memberPage && <fieldset className="cap-stack" disabled={busy || !!retry}>
+        <small>Telegram может показать не всех участников чата.</small>
+        {memberError && <p role="status">{memberError}</p>}
+        {!members && <>
+          {!memberError && <p role="status">Загружаем участников…</p>}
+          <button className="action" onClick={refreshMembers}>Обновить список</button>
+        </>}
+        {members && page === 'roles' && <>
+          {team.canChangeRoles && <button className="cap-primary" onClick={() => go('captains')}>{titles.captains}</button>}
+          <TeamRoles team={team} members={members} save={changeRole} />
+          <button className="action" onClick={refreshMembers}>Обновить список</button>
+        </>}
+        {members && page === 'captains' && team.canChangeRoles && <CaptainPicker key={savedList}
+          members={members} refresh={refreshMembers} save={saveCaptains} />}
+      </fieldset>}
       {settings && <fieldset className="cap-stack" disabled={busy || !!retry}>
         {page === 'home' && <>
           <p className="settings-context">{roles[team.role]} · {settings.city} · {settings.timeZone}</p>
@@ -264,14 +338,8 @@ function SettingsDialog({ api, team, accessError, refreshProfile, fromMine, init
           {team.canDisconnect && <button className="cap-error" onClick={() => show('disconnect')}>Отключить чат</button>}
         </>}
         {page === 'preferences' && <Preferences settings={settings} save={save} />}
-        {page === 'templates' && <Templates templates={templates} members={members} initialKey={templateKey}
+        {page === 'templates' && <Templates templates={templates} members={members ?? []} initialKey={templateKey}
           defaults={settings.defaults} save={saveTemplate} />}
-        {page === 'roles' && <>
-          {team.canChangeRoles && <button className="cap-primary" onClick={() => go('captains')}>{titles.captains}</button>}
-          <TeamRoles team={team} members={members} save={changeRole} />
-        </>}
-        {page === 'captains' && team.canChangeRoles && <CaptainPicker key={members.map(m => m.version).join(',')}
-          members={members} refresh={() => go('captains')} save={saveCaptains} />}
         {page === 'published' && <PublishedSettings defaults={settings.defaults} games={games} apply={apply} />}
         {page === 'disconnect' && team.canDisconnect && <section className="cap-panel">
           <h2>Отключить «{team.teamName}»?</h2>
