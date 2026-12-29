@@ -18,6 +18,7 @@ import (
 	"github.com/LedLimon/quizzy/backend/internal/catalog"
 	"github.com/LedLimon/quizzy/backend/internal/identity"
 	"github.com/LedLimon/quizzy/backend/internal/roster"
+	"github.com/LedLimon/quizzy/backend/internal/roster/queue"
 	"github.com/LedLimon/quizzy/backend/internal/teams"
 	"github.com/LedLimon/quizzy/backend/internal/telegram"
 )
@@ -410,15 +411,7 @@ func (s Service) applyEdit(ctx context.Context, tx pgx.Tx, a actor, d draft, fie
 		}
 	}
 	if assignedAt != nil {
-		// Open tasks may have been routed to an administrator during a
-		// vacancy. Assign the whole game and retire its vacancy warning.
-		if _, err := tx.Exec(ctx, `
-			UPDATE captain_task SET
-				assignee_id = CASE WHEN kind='NO_CAPTAIN' THEN assignee_id ELSE $3 END,
-				status = CASE WHEN kind='NO_CAPTAIN' THEN 'DONE' ELSE 'OPEN' END,
-				updated_at = clock_timestamp(), version = version + 1
-			WHERE team_id = $1 AND game_id = $2 AND status = 'OPEN'`,
-			d.TeamID, d.ID, d.CaptainID); err != nil {
+		if err := queue.AssignCaptainTasks(ctx, tx, d.TeamID, d.ID, *d.CaptainID); err != nil {
 			return Detail{}, err
 		}
 	}

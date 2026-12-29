@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/LedLimon/quizzy/backend/internal/app"
@@ -398,6 +399,83 @@ func TestManagementDeparture(t *testing.T) {
 	}
 }
 
+func TestCaptainDeparturePerGame(t *testing.T) {
+	f := managementAPI(t)
+	ctx := t.Context()
+	f.exec(t, "UPDATE team_member SET display_name='Юля' WHERE id=$1", f.juliaID)
+	f.exec(t, "UPDATE team_member SET display_name='Петя' WHERE id=$1", f.peterID)
+	// A grant must still work for a player who left and rejoined before signup.
+	f.exec(t, "UPDATE team_member SET version=4,revoked_version=3,revoked_before=now()-interval '1 day' WHERE id=$1", f.peterID)
+	first := f.publish(t, f.captain, north, f.captainID, 4, false)
+	second := f.publish(t, f.captain, north, f.captainID, 3, false)
+	signup := func(path string, c client) {
+		t.Helper()
+		request[roster.RosterResult](t, c, "PUT", path+"/registrations/me", "")
+	}
+	signup(first, f.julia)
+	signup(first, f.captain)
+	request[roster.RosterResult](t, f.admin, "POST", first+"/registrations", `{"guestName":"Гость"}`)
+	signup(first, f.peter)
+	signup(second, f.julia)
+	signup(second, f.peter)
+	signup(second, f.captain)
+	// The captain is last. The promoted reserve must not jump ahead of Julia.
+	signup(second, f.admin)
+	type list struct{ Items []booking.Task }
+	before := request[list](t, f.captain, "GET", north+"/tasks", "").Items
+	if len(before) != 2 {
+		t.Fatal(before)
+	}
+	for range 2 {
+		if err := pgx.BeginFunc(ctx, f.pool, func(tx pgx.Tx) error {
+			return teams.MembershipChange(ctx, tx, -1000000000001, testutil.DimaTelegram, f.now.Unix(), 42, false)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	renderer := games.Service{Pool: f.pool, Access: teams.Access{Now: time.Now}}
+	for _, tc := range []struct {
+		path, member, name string
+		successor, other   client
+	}{
+		{first, f.peterID, "Петя", f.peter, f.julia},
+		{second, f.juliaID, "Юля", f.julia, f.peter},
+	} {
+		d := request[games.Detail](t, tc.successor, "GET", tc.path, "")
+		g := d.Game
+		if g.Captain == nil || g.Captain.MemberID != tc.member || g.Version != 3 || g.RosterVersion != 5 ||
+			g.Roster.MainCount != 3 || g.Roster.WaitingCount != 0 || !g.Actions.CanManage || d.Management == nil {
+			t.Fatalf("incorrect succession: %+v", g)
+		}
+		if request[games.Detail](t, tc.other, "GET", tc.path, "").Management != nil {
+			t.Fatal("successor controls another game")
+		}
+		tasks := request[list](t, tc.successor, "GET", north+"/tasks", "").Items
+		if len(tasks) != 1 || tasks[0].Kind != "BOOK_NOW" || tasks[0].GameID == nil || *tasks[0].GameID != g.ID ||
+			tasks[0].AssigneeID == nil || *tasks[0].AssigneeID != tc.member ||
+			(tasks[0].ID != before[0].ID && tasks[0].ID != before[1].ID) {
+			t.Fatalf("booking task not transferred: %+v", tasks)
+		}
+		var publication string
+		err := f.pool.QueryRow(ctx, `SELECT publication_id FROM delivery_job WHERE game_id=$1
+			AND kind='REFRESH_PIN' AND payload->>'reason'='CAPTAIN_LEFT'`, g.ID).Scan(&publication)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pin, err := renderer.RenderPin(ctx, testutil.North, &publication)
+		if err != nil || !strings.Contains(pin.PreviewText, "Капитан "+tc.name) {
+			t.Fatalf("publication after departure: %s (%v)", pin.PreviewText, err)
+		}
+		f.check(t, `SELECT role='PLAYER' AND current_captain(g,m) AND g.captain_member_version=m.version
+			AND g.captain_assigned_at IS NOT NULL AND g.next_seq=5
+			FROM game g JOIN team_member m ON m.team_id=g.team_id AND m.id=$2 WHERE g.id=$1`, g.ID, tc.member)
+	}
+	f.check(t, `SELECT count(*)=2 FROM delivery_job WHERE kind='REFRESH_PIN' AND payload->>'reason'='CAPTAIN_LEFT'`)
+	f.check(t, `SELECT count(*)=2 FROM audit_log a JOIN game g ON g.id=a.entity_id
+		WHERE a.action='CAPTAIN_LEFT' AND a.changes->>'previousCaptainId'=$1
+		AND a.changes->>'captainId'=g.captain_id::text`, f.captainID)
+}
+
 func TestManagementConcurrentEditors(t *testing.T) {
 	f := managementAPI(t)
 	path := f.publish(t, f.captain, north, f.juliaID, 1, false)
@@ -520,22 +598,47 @@ func TestManagementAdminRecovery(t *testing.T) {
 	f := managementAPI(t)
 	path := f.publish(t, f.captain, north, f.adminID, 1, false)
 	request[roster.RosterResult](t, f.captain, "POST", path+"/registrations", memberBody(f.peterID))
+	vacant := f.publish(t, f.captain, north, f.adminID, 1, false)
+	request[roster.RosterResult](t, f.captain, "POST", vacant+"/registrations", `{"guestName":"Гость"}`)
 	// /setup discovers the missed departure of a non-playing captain.
 	connector := teams.Connector{Pool: f.pool, Telegram: recoveryProbe{}, Now: time.Now}
-	if _, err := connector.Setup(t.Context(), -1000000000001, 5000000007); err != nil {
+	plan, err := connector.PrepareSetup(t.Context(), -1000000000001, 5000000007)
+	if err != nil {
 		t.Fatal(err)
 	}
 	checkError(t, gameCall(f.admin, "GET", path, "", ""), 404, "NOT_FOUND")
-	d := request[games.Detail](t, f.julia, "GET", path, "")
+	d := request[games.Detail](t, f.peter, "GET", path, "")
+	if d.Game.Captain == nil || d.Game.Captain.MemberID != f.peterID || d.Management == nil || d.Game.RosterVersion != 1 {
+		t.Fatalf("non-playing captain's game did not pass to the first player: %+v", d.Game)
+	}
+	f.check(t, `SELECT count(*)=2 AND bool_and(assignee_id IS NULL) FROM captain_task
+		WHERE status='OPEN' AND game_id<>$1`, d.Game.ID)
+	if request[games.Detail](t, f.captain, "GET", path, "").Management == nil {
+		t.Fatal("team captain lost access after succession")
+	}
+	if err := pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
+		_, err := plan.Apply(t.Context(), tx)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	d = request[games.Detail](t, f.julia, "GET", vacant, "")
 	if d.Game.Captain != nil || d.Management == nil || d.Game.RosterVersion != 1 || d.Game.Roster.MainCount != 1 {
 		t.Fatal(d)
 	}
 	tasks := request[struct{ Items []booking.Task }](t, f.julia, "GET", north+"/tasks", "").Items
-	if len(tasks) != 2 {
+	if len(tasks) != 3 {
 		t.Fatal(tasks)
 	}
 	for _, task := range tasks {
-		if task.AssigneeID == nil || *task.AssigneeID != f.juliaID {
+		if task.GameID == nil {
+			t.Fatal(task)
+		}
+		want := f.juliaID
+		if *task.GameID != d.Game.ID {
+			want = f.peterID
+		}
+		if task.AssigneeID == nil || *task.AssigneeID != want {
 			t.Fatal(task)
 		}
 	}

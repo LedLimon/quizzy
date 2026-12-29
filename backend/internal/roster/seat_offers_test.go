@@ -4,6 +4,9 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/LedLimon/quizzy/backend/internal/roster"
 	"github.com/LedLimon/quizzy/backend/internal/teams"
@@ -128,6 +131,41 @@ func TestOfferDeclineLeaveAndAccept(t *testing.T) {
 	}
 	if _, err := svc.Leave(ctx, roster.LeaveCommand{Command: command(id, julia), RegistrationID: rejoined}); !errors.Is(err, roster.ErrLeaveRequiresCaptain) {
 		t.Fatalf("accepted seat not protected in last hour: %v", err)
+	}
+}
+
+func TestGuestOfferAfterCaptainDeparture(t *testing.T) {
+	pool, svc := database(t)
+	ctx := t.Context()
+	id := game(t, pool, 2)
+	exec(t, pool, "UPDATE game SET starts_at=clock_timestamp()+interval '3 hours' WHERE id=$1", id)
+	captain := join(t, svc, roster.JoinCommand{Command: command(id, testutil.Dima)})
+	join(t, svc, roster.JoinCommand{Command: command(id, peter)})
+	guest := join(t, svc, roster.JoinCommand{Command: command(id, testutil.Dima), Add: &roster.Addition{GuestName: "Саша"}})
+	leave(t, svc, roster.LeaveCommand{Command: command(id, testutil.Dima), RegistrationID: captain.Registration.ID})
+
+	// Leaving the lineup alone keeps the captain and the right to answer.
+	offer := offers(t, pool, id)[guest.Registration.ID]
+	check := func(user string) {
+		t.Helper()
+		items, err := svc.SeatOffers(ctx, command(id, user))
+		if err != nil || len(items) != 1 || items[0].OfferID != offer || !items[0].CanAccept ||
+			items[0].ResponsibleID == nil || *items[0].ResponsibleID != member(t, pool, testutil.North, user) {
+			t.Fatalf("guest offer: %+v %v", items, err)
+		}
+	}
+	check(testutil.Dima)
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		return teams.Depart(ctx, tx, -1000000000001, testutil.DimaTelegram, time.Now().Unix())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check(peter)
+	if _, err := svc.AnswerOffer(ctx, answer(id, testutil.Dima, offer, "ACCEPT")); !errors.Is(err, teams.ErrNotFound) {
+		t.Fatalf("former captain could answer: %v", err)
+	}
+	if _, err := svc.AnswerOffer(ctx, answer(id, peter, offer, "ACCEPT")); err != nil {
+		t.Fatal(err)
 	}
 }
 
