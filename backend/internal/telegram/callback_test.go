@@ -109,12 +109,12 @@ func TestCallback(t *testing.T) {
 		{`"date":123`, `"date":0`}, {`"id":8`, `"id":9`}, {"supergroup", "channel"},
 		{"j:" + id, "j:bad"}, {"j:" + id, ""}, {"j:" + id, strings.Repeat("x", 65)},
 	} {
-		press(strings.Replace(button(10+i, 99, "j:"+id), change[0], change[1], 1), "закреп")
+		press(strings.Replace(button(10+i, 99, "j:"+id), change[0], change[1], 1), "Кнопка больше не действует")
 	}
 	onCheck = func() {
 		exec(`UPDATE delivery_job SET message_id=43 WHERE kind='REFRESH_PIN' AND status='SENT'`)
 	}
-	press(button(20, 99, "j:"+id), "закреп")
+	press(button(20, 99, "j:"+id), "Кнопка больше не действует")
 	onCheck = nil
 	exec(`UPDATE delivery_job SET message_id=42 WHERE kind='REFRESH_PIN' AND status='SENT'`)
 	status = "unrecognized"
@@ -191,10 +191,10 @@ func TestCallback(t *testing.T) {
 	})
 	t.Run("inaccessible message replay answers only the original callback", func(t *testing.T) {
 		body := strings.Replace(button(35, 99, "j:"+id), `"date":123`, `"date":0`, 1)
-		press(body, "закреп")
+		press(body, "Кнопка больше не действует")
 		send(strings.Replace(body, "j:"+id, "l:"+id, 1))
 		check(`SELECT status='DONE' FROM telegram_inbox WHERE update_id=35`)
-		press(body, "закреп")
+		press(body, "Кнопка больше не действует")
 		check(`SELECT count(*)=1 FROM registration WHERE status='WAITLIST'`)
 	})
 	t.Run("rate limited answer respects retry_after", func(t *testing.T) {
@@ -262,11 +262,11 @@ func TestCallback(t *testing.T) {
 			INSERT INTO delivery_attempt(job_id,attempt,chat_id,pin_observed_at)
 			SELECT id,1,-1000000000001,clock_timestamp() FROM replacement`, testutil.North)
 		}
-		press(button(38, 5000000003, "l:"+id), "закреп")
+		press(button(38, 5000000003, "l:"+id), "Кнопка больше не действует")
 		onCheck = nil
 		exec(`UPDATE delivery_attempt SET pin_message_id=43, pin_observed_at=clock_timestamp()
 			WHERE job_id=(SELECT id FROM delivery_job WHERE dedupe_key='replacement')`)
-		press(button(39, 5000000003, "l:"+id), "закреп")
+		press(button(39, 5000000003, "l:"+id), "Кнопка больше не действует")
 		check(`SELECT count(*)=1 FROM registration WHERE status='MAIN' AND queue_seq=2`)
 		exec(`UPDATE delivery_job SET status='SENT', message_id=43, updated_at=clock_timestamp()
 			WHERE dedupe_key='replacement'`)
@@ -274,7 +274,7 @@ func TestCallback(t *testing.T) {
 	})
 	t.Run("operator invalidated old pin", func(t *testing.T) {
 		exec(`UPDATE delivery_attempt SET checked_at=clock_timestamp(), checked_chat_id=chat_id`)
-		press(strings.Replace(button(40, 5000000003, "l:"+id), `"message_id":42`, `"message_id":43`, 1), "закреп")
+		press(strings.Replace(button(40, 5000000003, "l:"+id), `"message_id":42`, `"message_id":43`, 1), "Кнопка больше не действует")
 		check(`SELECT count(*)=1 FROM registration WHERE status='MAIN' AND queue_seq=2`)
 	})
 	check(`SELECT count(*)=0 FROM telegram_inbox WHERE status<>'DONE' OR payload IS NOT NULL`)

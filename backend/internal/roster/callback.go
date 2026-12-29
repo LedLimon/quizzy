@@ -18,8 +18,9 @@ type CallbackChange struct {
 }
 
 // ApplyCallback shares the inbox transaction. Its unique update ID and lease
-// replace the HTTP command key. The caller has already checked the pin and
-// Telegram membership, so there is no network I/O under the game lock.
+// replace the HTTP command key. The caller has matched the locked game to
+// the current message and verified Telegram membership. lock still enforces
+// active membership in this team and the verified chat binding.
 func (s Service) ApplyCallback(ctx context.Context, tx pgx.Tx, m teams.Membership, userID, gameID string,
 	leave bool, received time.Time) (CallbackChange, error) {
 	cmd := Command{Caller: Callback(userID), TeamID: m.TeamID, GameID: gameID}
