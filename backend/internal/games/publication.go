@@ -27,7 +27,7 @@ type PublicationDelivery struct {
 
 func publications(ctx context.Context, tx pgx.Tx, a actor, id string) ([]Publication, error) {
 	rows, err := tx.Query(ctx, `
-		SELECT p.id, p.format, p.status, p.can_send, t.bot_can_deliver,
+		SELECT p.id, p.format, p.status, p.can_send AND t.bot_can_deliver, t.bot_can_deliver,
 			CASE WHEN p.chat_id=t.chat_id THEN p.message_id END,
 			p.revision, p.rendered_revision, p.last_success_at,
 			coalesce(p.review_job_id::text,''), coalesce(p.review_attempt,0), p.attempted_chat_id,
@@ -130,8 +130,25 @@ func repairPublication(ctx context.Context, tx pgx.Tx, a actor, id string, d pin
 	} else if p.Delivery.Review != nil {
 		return Publication{}, ErrPinUnknown
 	}
+	// Invalidate only this post's cached render. Even if a newer roster
+	// change supersedes the repair job, it must still probe the known ID.
+	if p.Delivery.MessageID != nil {
+		if _, err := tx.Exec(ctx, "UPDATE publication SET content_hash=NULL WHERE team_id=$1 AND id=$2", a.teamID, id); err != nil {
+			return Publication{}, err
+		}
+	}
 	if p.Delivery.Status == "PENDING" {
-		return p, nil
+		if p.Delivery.MessageID == nil {
+			return p, nil // never race a creation
+		}
+		// Only a job still waiting for its lease is guaranteed to see
+		// the invalidation. An in-flight render may already be a no-op.
+		waiting, err := tx.Exec(ctx, `SELECT id FROM delivery_job WHERE team_id=$1 AND publication_id=$2
+			AND kind='REFRESH_PIN' AND status='PENDING' AND payload->>'revision'=$3::bigint::text FOR UPDATE`,
+			a.teamID, id, p.Delivery.Revision)
+		if err != nil || waiting.RowsAffected() > 0 {
+			return p, err
+		}
 	}
 	return queuePublication(ctx, tx, a, id, p.Delivery.Revision, "repair", key)
 }

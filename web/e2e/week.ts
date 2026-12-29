@@ -15,7 +15,7 @@ export async function membership(backend: Backend, team: typeof north, update_id
   backend.bot.setStatus(id, user.id, status);
   await backend.webhook({ update_id, [user.is_bot ? 'my_chat_member' : 'chat_member']: {
     chat: { id, title, type }, date: Math.floor(Date.now() / 1000),
-    new_chat_member: { user, status, can_pin_messages: status === 'administrator' },
+    new_chat_member: { user, status, can_pin_messages: false },
   } });
   await backend.idle();
 }

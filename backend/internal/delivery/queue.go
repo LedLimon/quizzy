@@ -21,10 +21,9 @@ type Job struct {
 	Payload       json.RawMessage
 	RunAt         time.Time // zero means immediately
 
-	// Filled at claim time. A known pin must be edited in place.
+	// Filled at claim time. A known message must be edited in place.
 	ChatID       int64
 	PinMessageID int64
-	PinConfirmed bool // a previous attempt also completed pinChatMessage
 	PinHash      []byte
 }
 
@@ -39,7 +38,7 @@ func (Queue) Enqueue(ctx context.Context, tx pgx.Tx, job Job) error {
 	if !job.RunAt.IsZero() {
 		runAt = &job.RunAt
 	}
-	if job.Kind == "REFRESH_PIN" && job.GameID != nil {
+	if job.Kind == "REFRESH_PIN" && job.GameID != nil && job.PublicationID == nil {
 		if err := tx.QueryRow(ctx, "SELECT publication_id FROM game WHERE team_id=$1 AND id=$2",
 			job.TeamID, job.GameID).Scan(&job.PublicationID); err != nil {
 			return err
@@ -64,7 +63,7 @@ func (Queue) Enqueue(ctx context.Context, tx pgx.Tx, job Job) error {
 					return err
 				}
 			}
-			return supersedePins(ctx, tx, job.TeamID)
+			return supersedePins(ctx, tx, job.TeamID, job.PublicationID)
 		}
 		return nil
 	}
@@ -198,7 +197,7 @@ func (r Review) resolve(ctx context.Context, tx pgx.Tx, messageID *int64) error 
 			message_id = $2, last_error = NULL, updated_at = clock_timestamp(), run_at = now()
 		WHERE id = $1`, id, messageID)
 	if err == nil && kind == "REFRESH_PIN" {
-		return supersedePins(ctx, tx, r.TeamID)
+		return supersedePins(ctx, tx, r.TeamID, publicationID)
 	}
 	return err
 }

@@ -147,15 +147,25 @@ func (g *Game) SaveRoster(ctx context.Context, tx pgx.Tx, userID string, before 
 }
 
 func (g *Game) RefreshPin(ctx context.Context, tx pgx.Tx, chatID int64) error {
+	// Allocate the revision under the team lock and route it to this
+	// game's publication, even if another batch was published later.
 	var revision int64
+	var publicationID *string
 	err := tx.QueryRow(ctx, `
-		UPDATE team SET schedule_revision=schedule_revision+1, updated_at=clock_timestamp()
-		WHERE id=$1 AND chat_id=$2 AND status='ACTIVE' RETURNING schedule_revision`, g.TeamID, chatID).Scan(&revision)
+		UPDATE team t SET schedule_revision=t.schedule_revision+1, updated_at=clock_timestamp()
+		FROM game g WHERE t.id=$1 AND t.chat_id=$2 AND t.status='ACTIVE' AND g.team_id=t.id AND g.id=$3
+		RETURNING t.schedule_revision, g.publication_id`, g.TeamID, chatID, g.GameID).Scan(&revision, &publicationID)
 	if err != nil {
 		return err
 	}
-	return g.enqueue(ctx, tx, "REFRESH_PIN", fmt.Sprintf("pin:%s:%d", g.TeamID, revision),
-		map[string]any{"revision": revision, "reason": g.Action})
+	data, err := json.Marshal(map[string]any{"revision": revision, "reason": g.Action})
+	if err != nil {
+		return err
+	}
+	return (delivery.Queue{}).Enqueue(ctx, tx, delivery.Job{
+		TeamID: g.TeamID, GameID: &g.GameID, PublicationID: publicationID, Kind: "REFRESH_PIN",
+		DedupeKey: fmt.Sprintf("pin:%s:%d", g.TeamID, revision), Payload: data,
+	})
 }
 
 func (g *Game) enqueue(ctx context.Context, tx pgx.Tx, kind, key string, payload any) error {

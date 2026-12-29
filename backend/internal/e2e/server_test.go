@@ -113,7 +113,7 @@ func TestMiniApp(t *testing.T) {
 		case "pending":
 			// Don't stop during a send. Observe the persisted retry and the
 			// completed notification before disconnecting the old process.
-			waitFor(t, db, "failed pin edit and promotion", `
+			waitFor(t, db, "failed publication edit and promotion", `
 				SELECT EXISTS (SELECT FROM delivery_job WHERE kind='REFRESH_PIN' AND game_id=$1
 					AND status='PENDING' AND last_error='temporary failure' AND attempts>0)
 				   AND EXISTS (SELECT FROM delivery_job WHERE kind='PROMOTED' AND game_id=$1 AND status='SENT')`, arg)
@@ -126,9 +126,9 @@ func TestMiniApp(t *testing.T) {
 			check(t, db.QueryRow(t.Context(), `
 				SELECT (SELECT sum(promotion_number) FROM registration)=1
 				   AND (SELECT count(*) FROM delivery_job WHERE kind='PROMOTED')=1
-				   AND EXISTS (SELECT FROM delivery_job j JOIN team t ON t.id=j.team_id
+				   AND EXISTS (SELECT FROM delivery_job j JOIN publication p ON p.team_id=j.team_id AND p.id=j.publication_id
 					WHERE j.kind='REFRESH_PIN' AND j.game_id=$1 AND j.status='SENT'
-					AND j.payload->>'revision'=t.schedule_revision::text AND j.attempts>1)
+					AND j.payload->>'revision'=p.revision::text AND j.message_id=p.message_id AND j.attempts>1)
 				   AND (SELECT count(*) FROM registration WHERE game_id=$1)=7`, arg).Scan(&ok))
 			if !ok {
 				t.Fatal("expected seven registrations, one promotion and a retried edit")

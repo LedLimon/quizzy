@@ -31,6 +31,10 @@ func (s PinSync) Prepare(ctx context.Context, job delivery.Job) (delivery.Reques
 	if err != nil {
 		return delivery.Request{}, err
 	}
+	// A closed post can still be edited, but must never be (re)created.
+	if payload.Closed && job.PinMessageID == 0 {
+		return delivery.Request{}, delivery.ErrPublicationClosed
+	}
 	method, form, err := pinForm(job.ChatID, payload)
 	if err != nil {
 		return delivery.Request{}, err
@@ -41,22 +45,7 @@ func (s PinSync) Prepare(ctx context.Context, job delivery.Job) (delivery.Reques
 		method = "editMessageText"
 		form.Set("message_id", decimal(job.PinMessageID))
 	}
-	if !job.PinConfirmed || event.Reason == "repair" {
-		req.Pin = func(ctx context.Context, id int64) error {
-			var ok bool
-			err := s.Client.call(ctx, "pinChatMessage", url.Values{
-				"chat_id": {decimal(job.ChatID)}, "message_id": {decimal(id)}, "disable_notification": {"true"},
-			}, &ok, 8*time.Second)
-			if err != nil {
-				return deliveryError(err)
-			}
-			if !ok {
-				return unavailable
-			}
-			return nil
-		}
-	}
-	if req.Pin == nil && bytes.Equal(job.PinHash, hash[:]) {
+	if req.Edit && event.Reason != "repair" && bytes.Equal(job.PinHash, hash[:]) {
 		req.Send = func(context.Context) (int64, error) {
 			return job.PinMessageID, nil
 		}

@@ -26,21 +26,13 @@ function validContent(body, rich) {
     && body.text.length <= 4096 && (rows === undefined || (Array.isArray(rows) && validButtons(rows)));
 }
 
-// The shared E2E mock still supports the old delivery worker until #116.
 export function startProbeMock(port = 0) {
-  return startMock(port, {
-    handle(method) {
-      if (["pinChatMessage", "unpinChatMessage", "unpinAllChatMessages"].includes(method)) {
-        return { ok: false, error_code: 403, description: "pinning is disabled" };
-      }
-    },
-  });
+  return startMock(port);
 }
 
 export async function startMock(port = 0, options = {}) {
   const calls = [];
   const messages = new Map();
-  const pins = new Map();
   const messageKey = (chatId, messageId) => `${chatId}:${messageId}`;
   let nextMessageId = 1;
 
@@ -48,6 +40,9 @@ export async function startMock(port = 0, options = {}) {
     const badRequest = description => reply(400, { ok: false, error_code: 400, description });
     const ok = result => reply(200, { ok: true, result });
     const { chat_id: chatId, message_id: messageId, ...content } = body;
+    if (["pinChatMessage", "unpinChatMessage", "unpinAllChatMessages"].includes(method)) {
+      return reply(403, { ok: false, error_code: 403, description: "pinning is disabled" });
+    }
     const custom = options.handle?.(method, body);
     if (custom) return reply(custom.error_code ?? 200, custom);
     const key = messageKey(chatId, messageId);
@@ -89,10 +84,6 @@ export async function startMock(port = 0, options = {}) {
         messages.set(key, message);
         return ok(message);
       }
-      case "pinChatMessage":
-        if (!messages.has(key)) return badRequest("message to pin not found");
-        pins.set(chatId, messageId);
-        return ok(true);
       default:
         return reply(404, { ok: false, error_code: 404, description: "unknown mock method" });
     }
@@ -147,6 +138,5 @@ export async function startMock(port = 0, options = {}) {
     baseUrl: `http://127.0.0.1:${server.address().port}/botprobe`,
     calls,
     messages,
-    pins,
   };
 }

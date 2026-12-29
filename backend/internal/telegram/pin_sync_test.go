@@ -65,7 +65,7 @@ func TestPinSyncWebhook(t *testing.T) {
 	old := http.DefaultTransport
 	defer func() { http.DefaultTransport = old }()
 	var mu sync.Mutex
-	links, sends, pins := map[string]int{}, map[string]int{}, map[string]int{}
+	links, sends := map[string]int{}, map[string]int{}
 	var edits int
 	http.DefaultTransport = botAPI(func(r *http.Request) string {
 		mu.Lock()
@@ -81,7 +81,7 @@ func TestPinSyncWebhook(t *testing.T) {
 			return success(fmt.Sprintf(`{"id":%s,"type":"group","title":"Test","pinned_message":{"message_id":7}}`, chat))
 		case "getChatMember":
 			if r.PostFormValue("user_id") == "42" {
-				return success(`{"user":{"id":42,"is_bot":true},"status":"administrator","can_pin_messages":true}`)
+				return success(`{"user":{"id":42,"is_bot":true},"status":"administrator","can_pin_messages":false}`)
 			}
 			return success(`{"user":{"id":1,"first_name":"Ada"},"status":"administrator"}`)
 		case "sendMessage":
@@ -100,12 +100,6 @@ func TestPinSyncWebhook(t *testing.T) {
 				t.Error("sent an empty schedule")
 			}
 			return message(chat, fmt.Sprint(40+sends[chat]))
-		case "pinChatMessage":
-			pins[chat]++
-			if r.PostFormValue("message_id") != fmt.Sprint(40+sends[chat]) {
-				t.Error("pinned another message")
-			}
-			return success("true")
 		case "editMessageText":
 			edits++
 			if chat != "-1" || r.PostFormValue("message_id") != "41" || !strings.Contains(r.PostFormValue("rich_message"), "Онлайн") {
@@ -148,7 +142,7 @@ func TestPinSyncWebhook(t *testing.T) {
 				return
 			}
 		}
-		t.Fatalf("%d setup replies, %d pins sent, want %d", done, sent, count)
+		t.Fatalf("%d setup replies, %d posts delivered, want %d", done, sent, count)
 	}
 	wait(0)
 	var team, key string
@@ -204,8 +198,17 @@ func TestPinSyncWebhook(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	if links["-1"] != 2 || links["-2"] != 2 || sends["-1"] != 2 || sends["-2"] != 0 ||
-		pins["-1"] != 3 || pins["-2"] != 0 || edits != 2 {
-		t.Fatalf("links: %v, created: %v, pinned: %v, edits: %d", links, sends, pins, edits)
+		edits != 2 {
+		t.Fatalf("links: %v, created: %v, edits: %d", links, sends, edits)
+	}
+}
+
+func legacyGame(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	_, err := pool.Exec(t.Context(), `INSERT INTO game(team_id,title,starts_at,time_zone,details,min_to_book,capacity,waitlist_enabled,reminders,status)
+		VALUES ($1,'Квиз',now()+interval '2 days','Europe/Moscow','{}',2,2,true,'{}','PUBLISHED')`, testutil.North)
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -225,6 +228,7 @@ func TestPinSyncRecovery(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	legacyGame(t, pool)
 	// A restoration with a missing job. Only this chat has a revision.
 	exec("UPDATE team SET schedule_revision=1 WHERE public_key='north'")
 	// A crashed notification worker shares the same exclusive team lease.
@@ -251,22 +255,25 @@ func TestPinSyncRecovery(t *testing.T) {
 		}
 	}
 	notModified := rejected(400, "Bad Request: message is not modified: specified new message content is exactly the same")
-	step("sendMessage:", message(chat, "11"), "pinChatMessage:11", rejected(429, "limited"))
-	// The creation is confirmed. Superseding its throttled pin attempt
-	// must lose neither the ID nor the chat-wide pause.
+	step("sendMessage:", message(chat, "11"))
+	exec("UPDATE game SET title='Обновлено'")
 	exec("UPDATE team SET schedule_revision=2 WHERE public_key='north'")
+	refresh()
+	step("editMessageText:11", rejected(429, "limited"))
+	// A restart must preserve the address and the chat-wide pause.
 	refresh()
 	step()
 	exec("UPDATE delivery_attempt SET retry_at=now()-interval '1 minute' WHERE retry_at IS NOT NULL")
-	step("editMessageText:11", notModified, "pinChatMessage:11", rejected(403, "bot is not an administrator"))
-	if p := pinState(t, pool); p.CanPin || p.Status != "FAILED" || p.LastSuccessAt != nil {
+	exec("UPDATE delivery_job SET run_at=now() WHERE kind='REFRESH_PIN' AND status='PENDING'")
+	step("editMessageText:11", rejected(403, "bot is not an administrator"))
+	if p := pinState(t, pool); p.CanPin || p.Status != "FAILED" || p.LastSuccessAt == nil {
 		t.Fatalf("access denial: %+v", p)
 	}
 	checkRepair := func(status string) {
 		t.Helper()
 		var count int
 		if err := pool.QueryRow(ctx, `SELECT count(*) FROM captain_task
-			WHERE team_id=$1 AND kind='PIN_REPAIR' AND status=$2 AND data->>'message' <> ''`,
+			WHERE team_id=$1 AND kind='PIN_REPAIR' AND status=$2 AND data->>'message' <> '' AND data->>'message' NOT LIKE '%закреп%'`,
 			testutil.North, status).Scan(&count); err != nil || count != 1 {
 			t.Fatalf("expected one %s repair task, got %d: %v", status, count, err)
 		}
@@ -274,9 +281,9 @@ func TestPinSyncRecovery(t *testing.T) {
 	checkRepair("OPEN")
 	refresh()
 	step()
-	exec("UPDATE team SET bot_can_deliver=true, schedule_revision=3 WHERE public_key='north'")
+	exec("UPDATE team SET bot_can_deliver=true, bot_can_send=true, schedule_revision=3 WHERE public_key='north'")
 	refresh()
-	step("editMessageText:11", notModified, "pinChatMessage:11", success("true"))
+	step("editMessageText:11", notModified)
 	if p := pinState(t, pool); !p.CanPin || p.Status != "DELIVERED" || p.RenderedRevision == nil || *p.RenderedRevision != 3 {
 		t.Fatalf("recovered: %+v", p)
 	}
@@ -328,33 +335,30 @@ func TestPinSyncRecovery(t *testing.T) {
 	step("editMessageText:12", rejected(400, "Bad Request: message to edit not found"))
 	step()
 	confirm(13)
-	step("editMessageText:13", notModified, "pinChatMessage:13", success("true"))
+	step("editMessageText:13", notModified)
 	step()
 	if p := pinState(t, pool); p.Status != "DELIVERED" || p.RenderedRevision == nil || *p.RenderedRevision != 8 {
 		t.Fatalf("confirmed: %+v", p)
 	}
 
-	// Lose the worker after the replacement has been created but before
-	// its pin result is durable. A restarted worker must use the saved ID.
+	// Crash after Telegram accepts the replacement but before committing
+	// the result. A new worker must wait for review, never blindly resend.
 	exec("UPDATE team SET schedule_revision=9, public_key='changed' WHERE public_key='north'")
 	refresh()
 	step("editMessageText:13", rejected(400, "Bad Request: message to edit not found"))
 	crashed := pinWorker(pool, func(r *http.Request) string {
-		switch r.URL.Path {
-		case "/bottest/sendMessage":
-			return message(chat, "14")
-		case "/bottest/pinChatMessage":
-			exec("UPDATE delivery_job SET lease_until=now()-interval '1 minute' WHERE status='LEASED'")
-			return success("true")
-		default:
+		if r.URL.Path != "/bottest/sendMessage" {
 			t.Fatalf("unexpected %s", r.URL.Path)
-			return ""
 		}
+		exec("UPDATE delivery_job SET lease_until=now()-interval '1 minute' WHERE status='SENDING'")
+		return message(chat, "14")
 	})
 	if worked, err := crashed.RunOnce(ctx); !worked || err == nil {
 		t.Fatal("late result accepted after lease expiry")
 	}
-	step("editMessageText:14", notModified, "pinChatMessage:14", success("true"))
+	step()
+	confirm(14)
+	step("editMessageText:14", notModified)
 	step()
 	// A move changes the target even when the schedule revision is stable.
 	exec("UPDATE team SET chat_id=-300 WHERE public_key='changed'")
@@ -428,7 +432,7 @@ func TestPinSyncRoster(t *testing.T) {
 		}
 	}
 	dima := join(3)
-	var edits, sends, pins int
+	var edits, sends int
 	var api botAPI
 	api = func(r *http.Request) string {
 		chat := r.PostFormValue("chat_id")
@@ -436,13 +440,11 @@ func TestPinSyncRoster(t *testing.T) {
 			t.Fatal("wrong team")
 		}
 		text := r.PostFormValue("text")
-		if r.URL.Path != "/bottest/pinChatMessage" {
-			buttons := r.PostFormValue("reply_markup")
-			id := strings.ReplaceAll(gameID, "-", "")
-			if !strings.Contains(buttons, "j:"+id) || !strings.Contains(buttons, "l:"+id) ||
-				!strings.Contains(buttons, "?startapp=north") || !strings.Contains(text, "Квиз &amp; сон") {
-				t.Fatalf("payload: %q %q", text, buttons)
-			}
+		buttons := r.PostFormValue("reply_markup")
+		id := strings.ReplaceAll(gameID, "-", "")
+		if !strings.Contains(buttons, "j:"+id) || !strings.Contains(buttons, "l:"+id) ||
+			!strings.Contains(buttons, "?startapp=north") || !strings.Contains(text, "Квиз &amp; сон") {
+			t.Fatalf("payload: %q %q", text, buttons)
 		}
 		switch r.URL.Path {
 		case "/bottest/sendMessage":
@@ -450,12 +452,6 @@ func TestPinSyncRoster(t *testing.T) {
 			if !strings.Contains(text, "1/2 · Дима") {
 				t.Fatal(text)
 			}
-		case "/bottest/pinChatMessage":
-			pins++
-			if r.PostFormValue("message_id") != "11" {
-				t.Fatal("wrong pin")
-			}
-			return success("true")
 		case "/bottest/editMessageText":
 			if r.PostFormValue("message_id") != "11" {
 				t.Fatal("wrong edit")
@@ -495,8 +491,8 @@ func TestPinSyncRoster(t *testing.T) {
 	leave(10, join(10))
 	runPin(t, pinWorker(pool, api), true)
 	runPin(t, pinWorker(pool, api), false)
-	if p := pinState(t, pool); p.Status != "DELIVERED" || p.RenderedRevision == nil || *p.RenderedRevision != 6 || sends != 1 || pins != 1 || edits != 2 {
-		t.Fatalf("final pin: %+v, sends=%d pins=%d edits=%d", p, sends, pins, edits)
+	if p := pinState(t, pool); p.Status != "DELIVERED" || p.RenderedRevision == nil || *p.RenderedRevision != 6 || sends != 1 || edits != 2 {
+		t.Fatalf("final post: %+v, sends=%d edits=%d", p, sends, edits)
 	}
 }
 
@@ -506,6 +502,7 @@ func TestPinSyncRepairConcurrency(t *testing.T) {
 			ctx := t.Context()
 			db := pinDB(t)
 			testutil.TwoTeams(t, db)
+			legacyGame(t, db)
 			ch := "-1000000000001"
 			access := teams.Access{Pool: db, Members: members{}, Now: time.Now}
 			sessions := identity.Sessions{Pool: db, Teams: access, Now: time.Now, BotToken: testutil.BotToken}
@@ -544,7 +541,6 @@ func TestPinSyncRepairConcurrency(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			pins := 0
 			deleted := false
 			editCount := 0
 			sendCount := 0
@@ -557,9 +553,6 @@ func TestPinSyncRepairConcurrency(t *testing.T) {
 						return message(ch, "11")
 					}
 					return message(ch, "12")
-				case "/bottest/pinChatMessage":
-					pins++
-					return success("true")
 				case "/bottest/editMessageText":
 					editCount++
 					if editCount == 1 {
@@ -582,10 +575,6 @@ func TestPinSyncRepairConcurrency(t *testing.T) {
 				t.Fatal(err)
 			}
 			runPin(t, worker, true)
-			if pins != 1 {
-				t.Fatal("missing initial pin")
-			}
-			// Telegram lost the post entirely or an admin unpinned it.
 			// Even an identical render must not suppress a requested repair.
 			wantSends := 1
 			switch when {
@@ -644,8 +633,8 @@ func TestPinSyncRepairConcurrency(t *testing.T) {
 					t.Fatalf("expected a single resolved repair task: %v", err)
 				}
 			}
-			if pins != 2 || sendCount != wantSends || pinState(t, db).Status != "DELIVERED" {
-				t.Fatalf("status=%s, deleted=%v, edits=%d, sends=%d, pins=%d", pinState(t, db).Status, deleted, editCount, sendCount, pins)
+			if editCount == 0 || sendCount != wantSends || pinState(t, db).Status != "DELIVERED" {
+				t.Fatalf("status=%s, deleted=%v, edits=%d, sends=%d", pinState(t, db).Status, deleted, editCount, sendCount)
 			}
 		})
 	}

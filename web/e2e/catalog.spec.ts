@@ -30,8 +30,8 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     const previous = () => Promise.all([a.api(a1), a.api(a2)]);
     const schedule = async () => (await a.api<Schema['ManagedGames']>(a.path + '/manage/games')).items;
     const before = await previous();
-    const otherPin = bot.pin(bridges.id);
-    const original = bot.pin(north.id);
+    const otherPost = bot.post(bridges.id);
+    const original = bot.post(north.id);
     const start = bot.calls.length;
     const title = 'Открытая лига | Игра #5';
     const modal = dialog(page);
@@ -69,7 +69,7 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     await expect(cards.filter({ hasText: 'К публикации' })).toHaveCount(6);
     await expect(cards).toHaveCount(6);
     await expect(selected).toContainText('Состав 1/7');
-    expect(bot.pin(north.id)).toEqual(original);
+    expect(bot.post(north.id)).toEqual(original);
     const [response] = await Promise.all([
       page.waitForResponse(backend.url + '/api/v1' + a.path + '/schedule/publish'),
       tap('Опубликовать 6 игр в «Север»'),
@@ -87,16 +87,16 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     const published = await schedule();
     expect(published).toHaveLength(8);
     expect(published.every(g => g.status === 'PUBLISHED')).toBe(true);
-    const pin = bot.pin(north.id);
-    expect(pin.message.message_id).not.toBe(original.message.message_id);
+    const post = bot.post(north.id);
+    expect(post.message.message_id).not.toBe(original.message.message_id);
     expect(bot.message(north.id, original.message.message_id)).toEqual(original.message);
-    expect(pin.text).toContain('Ручная игра');
+    expect(post.text).toContain('Ручная игра');
     for (const game of published) {
-      expect(pin.text.includes(game.conditions.title)).toBe(pub.gameIds.includes(game.gameId));
+      expect(post.text.includes(game.conditions.title)).toBe(pub.gameIds.includes(game.gameId));
     }
     expect(bot.calls.slice(start).filter(c => c.method === 'sendRichMessage')).toHaveLength(1);
     expect(bot.calls.slice(start).filter(c => c.method === 'editMessageText')).toHaveLength(0);
-    expect(bot.pin(bridges.id)).toEqual(otherPin);
+    expect(bot.post(bridges.id)).toEqual(otherPost);
     const list = () => a.api<Schema['Catalog']>(a.path + '/catalog');
     const items = (await list()).items;
     expect(items).toHaveLength(5);
@@ -116,14 +116,14 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     await button(second, 'Добавить в черновики · 1').tap();
     await button(second, 'Предпросмотр · 1').tap();
     await expect(dialog(second)).toContainText('Новое сообщение · Мосты');
-    expect(bot.pin(bridges.id)).toEqual(otherPin);
+    expect(bot.post(bridges.id)).toEqual(otherPost);
     await button(second, 'Опубликовать 1 игру в «Мосты»').tap();
     await expect(dialog(second)).toContainText('Запись открыта');
     await idle();
-    const confirmed = bot.pin(bridges.id);
+    const confirmed = bot.post(bridges.id);
     expect(confirmed.text).toContain(title);
     expect(confirmed.text).not.toContain('Ручная игра');
-    expect(bot.pin(north.id)).toEqual(pin);
+    expect(bot.post(north.id)).toEqual(post);
     await second.close();
 
     await catalog('move');
@@ -148,7 +148,7 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     expect(moved.management?.capacity).toBe(7);
     expect(moved.game.conditions.venue).toBe('Большой зал');
     expect(bot.message(north.id, original.message.message_id)).toEqual(original.message);
-    expect(bot.pin(north.id).text).toContain('Большой зал');
+    expect(bot.post(north.id, post.message.message_id).text).toContain('Большой зал');
     expect(Date.parse(moved.game.conditions.startsAt) - Date.parse(initial.game.conditions.startsAt)).toBe(3600_000);
     const notices = bot.calls.slice(start).filter(c => c.method === 'sendMessage' && c.body.text.includes('Изменения в игре'));
     expect(notices).toHaveLength(1);
@@ -180,7 +180,7 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     await expect(button(page, 'Принять изменение')).toHaveCount(0);
     expect(await detail()).toEqual(moved);
     expect(await schedule()).toEqual(accepted);
-    expect(bot.pin(bridges.id)).toEqual(confirmed);
+    expect(bot.post(bridges.id)).toEqual(confirmed);
     await Promise.all([a.close(), b.close()]);
   });
 });

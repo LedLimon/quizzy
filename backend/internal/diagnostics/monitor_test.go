@@ -156,6 +156,31 @@ func TestSignals(t *testing.T) {
 		t.Fatal("resolved or premature alert")
 	}
 
+	// Revision 4 reached a separate post while revision 3 is still missing.
+	_, err = db.Exec(ctx, `
+		UPDATE team SET schedule_revision=4 WHERE public_key='north';
+		INSERT INTO publication(team_id,chat_id,message_id,format,revision,rendered_revision)
+			SELECT id,chat_id,43,'text',3,2 FROM team WHERE public_key='north'
+			UNION ALL SELECT id,chat_id,44,'text',4,4 FROM team WHERE public_key='north';
+		INSERT INTO delivery_job(team_id,publication_id,kind,dedupe_key,status,created_at,payload)
+			SELECT team_id,id,'REFRESH_PIN','delayed','PENDING',now()-interval '90 sec','{"revision":3}'
+			FROM publication WHERE message_id=43;
+		WITH sent AS (
+			INSERT INTO delivery_job(team_id,publication_id,kind,dedupe_key,status,attempts,payload,message_id)
+				SELECT team_id,id,'REFRESH_PIN','later','SENT',1,'{"revision":4}',message_id
+				FROM publication WHERE message_id=44 RETURNING id,team_id
+		)
+		INSERT INTO delivery_attempt(job_id,attempt,chat_id)
+			SELECT s.id,1,t.chat_id FROM sent s JOIN team t ON t.id=s.team_id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	m.sample(ctx)
+	if !strings.Contains(out.String(), "PIN_LAG") || !strings.Contains(out.String(), `"level":"WARN"`) {
+		t.Fatal("second publication masked a delayed edit")
+	}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /teams/{teamId}/games/{gameId}", func(w http.ResponseWriter, r *http.Request) {
 		LookupFailure(db)(r.Context(), -1000000000001)

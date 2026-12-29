@@ -119,24 +119,36 @@ func (w Worker) pinTarget(ctx context.Context, l *lease) error {
 	if err := w.Pool.QueryRow(ctx, "SELECT pin_repair_id FROM team WHERE id=$1", l.TeamID).Scan(&l.repairID); err != nil {
 		return err
 	}
+	if l.PublicationID != nil {
+		// The publication retains the current address even if the latest
+		// job is missing from a restored outbox. Older SENT rows must
+		// never redirect an edit to a previous incarnation of the post.
+		return w.Pool.QueryRow(ctx, `
+			SELECT CASE
+					WHEN p.message_id IS NOT NULL THEN p.chat_id IS DISTINCT FROM $3
+					-- An observed deletion or ABSENT releases only the checked chat.
+					WHEN h.id IS NOT NULL THEN h.chat_id IS DISTINCT FROM $3 OR h.message_id IS NOT NULL
+					-- No history: only a new, never delivered publication can be sent.
+					ELSE p.format IS NULL OR p.last_success_at IS NOT NULL
+				END, coalesce(p.message_id,0),
+				p.message_id IS NOT NULL AND p.rendered_revision IS NULL AND coalesce(h.manual,true),
+				p.content_hash
+			FROM publication p LEFT JOIN LATERAL (
+				SELECT id, chat_id, message_id, manual FROM publication_message_history
+				WHERE team_id=p.team_id AND publication_id=p.id
+				ORDER BY observed_at DESC, confirmed, id LIMIT 1
+			) h ON true WHERE p.team_id=$1 AND p.id=$2`,
+			l.TeamID, l.PublicationID, l.ChatID).Scan(&l.checkChat, &l.PinMessageID, &l.manualPin, &l.PinHash)
+	}
 	err := w.Pool.QueryRow(ctx, `
 		SELECT chat_id IS DISTINCT FROM $2 OR coalesce(message_id <= 0, false),
 			CASE WHEN chat_id = $2 THEN coalesce(message_id, 0) ELSE 0 END,
-			manual, confirmed AND NOT $3, pin_hash, CASE WHEN pin_hash IS NOT NULL THEN id END
+			manual, CASE WHEN confirmed AND NOT $3 THEN pin_hash END, CASE WHEN pin_hash IS NOT NULL THEN id END
 		FROM publication_message_history
-		WHERE team_id=$1 AND publication_id IS NOT DISTINCT FROM $4::uuid
-		ORDER BY observed_at DESC, id LIMIT 1`, l.TeamID, l.ChatID, l.repairID != nil, l.PublicationID).Scan(
-		&l.checkChat, &l.PinMessageID, &l.manualPin, &l.PinConfirmed, &l.PinHash, &l.hashJob)
+		WHERE team_id=$1 AND publication_id IS NULL
+		ORDER BY observed_at DESC, confirmed, id LIMIT 1`, l.TeamID, l.ChatID, l.repairID != nil).Scan(
+		&l.checkChat, &l.PinMessageID, &l.manualPin, &l.PinHash, &l.hashJob)
 	if errors.Is(err, pgx.ErrNoRows) {
-		if l.PublicationID != nil {
-			// A restored outbox can lack the completed job. Never create a
-			// second post when its address survived on the publication.
-			return w.Pool.QueryRow(ctx, `
-				SELECT message_id IS NOT NULL AND chat_id<>$3,
-					CASE WHEN chat_id=$3 THEN coalesce(message_id,0) ELSE 0 END
-				FROM publication WHERE team_id=$1 AND id=$2`,
-				l.TeamID, l.PublicationID, l.ChatID).Scan(&l.checkChat, &l.PinMessageID)
-		}
 		return nil
 	}
 	return err
@@ -161,6 +173,13 @@ func (w Worker) start(ctx context.Context, l lease, edit bool) error {
 			// Same order as a roster write. Read the resulting lineup in
 			// a fresh snapshot after any concurrent change has committed.
 			if _, err := tx.Exec(ctx, "SELECT id FROM game WHERE team_id=$1 AND id=$2 FOR SHARE", l.TeamID, l.GameID); err != nil {
+				return err
+			}
+		}
+		// A game writer can have the team locked when we arrive. Take
+		// the publication revision snapshot only after that writer commits.
+		if l.PublicationID != nil {
+			if _, err := tx.Exec(ctx, "SELECT id FROM team WHERE id=$1 FOR SHARE", l.TeamID); err != nil {
 				return err
 			}
 		}
@@ -196,6 +215,9 @@ func (w Worker) start(ctx context.Context, l lease, edit bool) error {
 		}
 		// If an edit reaches Telegram but its reply is lost, the previous
 		// hash is no longer proof of what is visible (including A -> B -> A).
+		if err == nil && status == "LEASED" && l.PublicationID != nil {
+			_, err = tx.Exec(ctx, "UPDATE publication SET content_hash=NULL WHERE id=$1", l.PublicationID)
+		}
 		if err == nil && status == "LEASED" && l.hashJob != nil {
 			_, err = tx.Exec(ctx, "UPDATE delivery_job SET pin_hash=NULL WHERE id=$1", *l.hashJob)
 		}
@@ -210,25 +232,24 @@ func (w Worker) start(ctx context.Context, l lease, edit bool) error {
 	return err
 }
 
-// An acknowledged creation can now be retried as an edit. A confirmed
-// deletion (messageID == 0) releases the lease for one new creation.
-func (w Worker) observePin(ctx context.Context, l lease, messageID int64) error {
+// Only Telegram's explicit "message to edit not found" invalidates an
+// address. Release the lease so the next attempt renders a fresh snapshot
+// and checks for active games before creating a replacement.
+func (w Worker) recordDeletion(ctx context.Context, l lease) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	tag, err := w.Pool.Exec(ctx, `
 		WITH observed AS (
-			UPDATE delivery_job SET status = CASE WHEN $3::bigint = 0 THEN 'PENDING' ELSE 'LEASED' END,
-				lease_until = CASE WHEN $3 <> 0 THEN lease_until END, updated_at = clock_timestamp()
+			UPDATE delivery_job SET status='PENDING', lease_until=NULL, updated_at=clock_timestamp()
 			WHERE id=$1 AND attempts=$2 AND kind='REFRESH_PIN' AND lease_until > clock_timestamp()
-			  AND status = CASE WHEN $3 = 0 THEN 'LEASED' ELSE 'SENDING' END
+			  AND status='LEASED'
 			RETURNING id, attempts, publication_id
 		), addressed AS (
-			UPDATE publication p SET chat_id=$4, message_id=nullif($3,0),
-				rendered_revision=NULL, content_hash=NULL
+			UPDATE publication p SET message_id=NULL, rendered_revision=NULL, content_hash=NULL
 			FROM observed o WHERE p.id=o.publication_id
 		)
-		UPDATE delivery_attempt a SET pin_observed_at=clock_timestamp(), pin_message_id=nullif($3,0)
-		FROM observed o WHERE a.job_id=o.id AND a.attempt=o.attempts`, l.id, l.attempt, messageID, l.ChatID)
+		UPDATE delivery_attempt a SET pin_observed_at=clock_timestamp()
+		FROM observed o WHERE a.job_id=o.id AND a.attempt=o.attempts`, l.id, l.attempt)
 	return checkLease(tag, err)
 }
 
@@ -256,7 +277,7 @@ func (w Worker) finish(ctx context.Context, l lease, result outcome) error {
 			UPDATE app_user SET can_dm=false, version=version+1, updated_at=clock_timestamp()
 			WHERE telegram_user_id=$13 AND $13>0 AND version=$14 AND EXISTS (SELECT FROM finished)
 		), denied AS (
-			UPDATE team t SET bot_can_deliver=false, bot_can_send=t.bot_can_send AND NOT $15,
+			UPDATE team t SET bot_can_deliver=false, bot_can_send=false,
 				bot_checked_at=$10, updated_at=now()
 			FROM finished f WHERE f.team_id=t.id AND (f.kind='REFRESH_PIN' OR $15) AND $9
 			  AND t.chat_id=$11 AND (t.bot_checked_at IS NULL OR t.bot_checked_at <= $10)
@@ -277,7 +298,7 @@ func (w Worker) finish(ctx context.Context, l lease, result outcome) error {
 		return errLeaseLost
 	}
 	if err == nil && l.Kind == "REFRESH_PIN" && result.status == "SENT" && w.Kind == "REFRESH_PIN" {
-		return w.Refresh(ctx, l.TeamID)
+		return w.refresh(ctx, l.TeamID, l.PublicationID)
 	}
 	return err
 }

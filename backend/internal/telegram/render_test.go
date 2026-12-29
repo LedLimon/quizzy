@@ -80,7 +80,7 @@ func pinTestRows(t *testing.T, payload PinPayload, format PinFormat) [][]PinButt
 
 func TestPinRendererSizes(t *testing.T) {
 	for _, format := range []PinFormat{PinText, PinRich} {
-		for _, count := range []int{0, 2, 7, 14} {
+		for _, count := range []int{0, 1, 2, 3, 7, 14} {
 			t.Run(fmt.Sprintf("%s/%d", format, count), func(t *testing.T) {
 				schedule := pinTestSchedule(count)
 				if count >= 2 {
@@ -103,14 +103,14 @@ func TestPinRendererSizes(t *testing.T) {
 					t.Fatalf("rendering depends on input order: %v", err)
 				}
 				parts := strings.Split(payload.PreviewText, "\n\n")
-				if payload.Compact || parts[0] != "Квизы · 23.12.2030–05.01.2031" {
+				if payload.Compact || count > 0 && parts[0] != "Квизы · 23.12.2030–05.01.2031" {
 					t.Fatalf("unexpected layout: %q", payload.PreviewText)
 				}
-				if count == 0 && (len(parts) != 2 || parts[1] != "В этом периоде игр нет.") {
+				if payload.Closed != (count == 0) || count == 0 && payload.PreviewText != "Запись закрыта" {
 					t.Fatalf("wrong empty period: %q", payload.PreviewText)
 				}
 				rows := pinTestRows(t, payload, format)
-				if len(rows) != count+1 || len(parts) != max(1, count)+1 {
+				if len(rows) != count+1 || len(parts) != count+1 {
 					t.Fatalf("want all %d games and the app link, got %d rows and %d paragraphs", count, len(rows), len(parts))
 				}
 				for i, game := range ordered {

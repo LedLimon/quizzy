@@ -54,8 +54,7 @@ func rejectionReason(description string) rejectionKind {
 		return missingChat
 	case "message to edit not found":
 		return missingEditTarget
-	case "not enough rights to pin a message", "not enough rights to pin a message in the chat",
-		"not enough rights to send text messages to the chat", "chat_admin_required", "chat_write_forbidden",
+	case "not enough rights to send text messages to the chat", "chat_admin_required", "chat_write_forbidden",
 		"not enough rights to send messages", "not enough rights to send messages to the chat":
 		return missingRights
 	}

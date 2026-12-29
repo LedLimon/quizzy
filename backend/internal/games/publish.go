@@ -164,7 +164,7 @@ type scheduledGame struct {
 	creatorSeat    *roster.CreatorSeat
 }
 
-func readSchedule(ctx context.Context, tx pgx.Tx, teamID string, ids []string, publicationID *string, now, end time.Time) ([]scheduledGame, error) {
+func readSchedule(ctx context.Context, tx pgx.Tx, teamID string, ids []string, publicationID *string, now time.Time) ([]scheduledGame, error) {
 	query := `SELECT ` + draftColumns + `, g.confirmed_seats, g.show_price,
 			g.show_address, g.join_creator_id, captain.display_name
 		FROM game g ` + lockedCaptain + `
@@ -174,8 +174,8 @@ func readSchedule(ctx context.Context, tx pgx.Tx, teamID string, ids []string, p
 		query += "g.id = ANY($2::uuid[])"
 	} else {
 		query += `g.publication_id IS NOT DISTINCT FROM $2::uuid AND g.status = 'PUBLISHED'
-			AND g.starts_at < $3 AND coalesce(g.ends_at, g.starts_at + interval '3 hours') > $4`
-		args = []any{teamID, publicationID, end, now}
+			AND coalesce(g.ends_at, g.starts_at + interval '3 hours') > $3`
+		args = []any{teamID, publicationID, now}
 	}
 	rows, err := tx.Query(ctx, query+" ORDER BY g.id", args...)
 	if err != nil {
@@ -202,7 +202,7 @@ func (s Service) prepareSchedule(ctx context.Context, tx pgx.Tx, a actor, batch 
 	now := s.Access.Now().In(loc)
 	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
 	end := start.AddDate(0, 0, 14)
-	games, err := readSchedule(ctx, tx, a.teamID, batch.ids, nil, now, end)
+	games, err := readSchedule(ctx, tx, a.teamID, batch.ids, nil, now)
 	if err != nil {
 		return Preview{}, err
 	}

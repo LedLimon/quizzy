@@ -595,8 +595,8 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
   live('Шаблон, публикация, два редактора, срок и отмена одной из двух игр', async ({ backend, page, browser }) => {
     const { a, b, a1 } = await week(backend);
     const { bot, idle, url } = backend;
-    const secondTeam = bot.pin(bridges.id);
-    const original = bot.pin(north.id);
+    const secondTeam = bot.post(bridges.id);
+    const original = bot.post(north.id);
     const otherGame = await a.api<Schema['GameDetail']>(a1);
     const day = localTime(otherGame.game.conditions.startsAt, 'Europe/Moscow').slice(0, 10);
     const title = 'Марафон';
@@ -644,7 +644,9 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
     const detail = () => a.api<Schema['GameDetail']>(path);
     expect((await detail()).game.roster).toEqual({ mainCount: 1, capacity: 4, waitingCount: 0 });
     await idle();
-    expect(bot.pin(north.id).text).toContain(title);
+    const publishedPost = bot.post(north.id);
+    expect(publishedPost.message.message_id).not.toBe(original.message.message_id);
+    expect(publishedPost.text).toContain(title);
 
     const other = await browser.newPage();
     await openApp(other, url, north.admin, a.key);
@@ -705,7 +707,7 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
     const before = await detail();
     expect(before.lineup!.waitlist).toHaveLength(1);
     await idle();
-    const old = bot.pin(north.id);
+    const old = bot.post(north.id, publishedPost.message.message_id);
     const join = old.buttons.find(b => b.callback_data === 'j:' + id.replaceAll('-', ''));
     expect(join).toBeDefined();
     await button(page, 'Отменить игру').tap();
@@ -734,12 +736,13 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
     await expect(page.getByRole('article')).toContainText('Закрыта площадка');
     await expect(page.getByRole('region', { name: 'Запись на момент отмены' })).toContainText('Петя');
     expect(messages().filter(m => m.includes('Игра отменена'))).toEqual([expect.stringMatching(/Марафон.*Закрыта площадка.*Резерв:.*Игрок 10/s)]);
-    expect(bot.pin(north.id).text).not.toContain(title);
-    expect(bot.pin(north.id).text).not.toContain('Свояк');
+    const closed = bot.post(north.id, old.message.message_id);
+    expect(closed.text.trim()).toBe('Запись закрыта');
+    expect(closed.buttons).toEqual([{ text: 'Мои игры', url: expect.stringContaining('?startapp=' + a.key) }]);
     expect(bot.message(north.id, original.message.message_id)).toEqual(original.message);
     expect(await a.api(a1)).toEqual(otherGame);
-    expect(bot.pin(bridges.id)).toEqual(secondTeam);
-    expect(bot.calls.slice(start).filter(c => /^(send|edit|pin)/.test(c.method)).every(c => c.body.chat_id === north.id)).toBe(true);
+    expect(bot.post(bridges.id)).toEqual(secondTeam);
+    expect(bot.calls.slice(start).filter(c => /^(send|edit|pin|unpin)/.test(c.method)).every(c => c.body.chat_id === north.id)).toBe(true);
     await Promise.all([a.close(), b.close(), julia.close(), peter.close(), reserve.close()]);
   });
 });
