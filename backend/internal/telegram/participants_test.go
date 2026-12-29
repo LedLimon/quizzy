@@ -225,6 +225,15 @@ func TestParticipantImport(t *testing.T) {
         FROM team_member m JOIN app_user u ON u.id=m.user_id`)
 	event(7, 12, "left", "member")
 	check(`SELECT active AND role='PLAYER' FROM team_member m JOIN app_user u ON u.id=m.user_id WHERE u.telegram_user_id=12`)
+	// A join may be the only indication that a previous membership ended.
+	if _, err := pool.Exec(ctx, `UPDATE team_member SET role='CAPTAIN',role_granted_at=verified_at
+		WHERE user_id=(SELECT id FROM app_user WHERE telegram_user_id=13)`); err != nil {
+		t.Fatal(err)
+	}
+	at += 10
+	event(100, 13, "left", "administrator")
+	check(`SELECT active AND role='PLAYER' AND display_name='Игрок'
+		FROM team_member m JOIN app_user u ON u.id=m.user_id WHERE u.telegram_user_id=13`)
 
 	setup(8, super)
 	calls := 0

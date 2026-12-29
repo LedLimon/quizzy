@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -106,7 +107,8 @@ func roleCommand[T any](ctx context.Context, m Manager, teamID, operation string
 	parse func(fields) ([]roleChange, error), result func([]Member) T) (T, error) {
 	var zero T
 	var chatID int64
-	var targets []admin
+	var targets []memberRef
+	verified := make(map[string]time.Time)
 	check := errors.New("check role recipients")
 	batch := operation == "setCaptains"
 	run := func() (T, error) {
@@ -119,28 +121,9 @@ func roleCommand[T any](ctx context.Context, m Manager, teamID, operation string
 				return zero, ErrUnavailable
 			}
 			if chatID == 0 {
-				for _, e := range edits {
-					if e.role == "PLAYER" {
-						continue
-					}
-					var target admin
-					var role string
-					err := tx.QueryRow(ctx, `SELECT m.id,u.telegram_user_id,m.version,m.role
-						FROM team_member m JOIN app_user u ON u.id=m.user_id
-						WHERE m.team_id=$1 AND m.id=$2 AND m.active`, actor.TeamID, e.id).
-						Scan(&target.ID, &target.TelegramID, &target.Version, &role)
-					if batch && errors.Is(err, pgx.ErrNoRows) {
-						return zero, ErrVersion
-					}
-					if err != nil {
-						return zero, lookupError(err)
-					}
-					if target.Version != e.version || batch && role == "ADMIN" {
-						return zero, ErrVersion
-					}
-					if role != e.role {
-						targets = append(targets, target)
-					}
+				targets, err = roleRecipients(ctx, tx, actor.TeamID, edits, batch)
+				if err != nil {
+					return zero, err
 				}
 				if len(targets) > 0 {
 					chatID = actor.chatID
@@ -151,7 +134,7 @@ func roleCommand[T any](ctx context.Context, m Manager, teamID, operation string
 			}
 			items := make([]Member, 0, len(edits))
 			for _, e := range edits {
-				member, err := m.setRole(ctx, tx, actor.TeamID, e.id, e.role, e.version, batch)
+				member, err := m.setRole(ctx, tx, actor.TeamID, e, batch, verified[strings.ToLower(e.id)])
 				if err != nil {
 					return zero, err
 				}
@@ -180,11 +163,41 @@ func roleCommand[T any](ctx context.Context, m Manager, teamID, operation string
 			}
 			return zero, ErrVersion
 		}
+		verified[target.ID] = checked
 	}
 	return run()
 }
 
-func (m Manager) setRole(ctx context.Context, tx pgx.Tx, teamID, memberID, role string, version int64, captainsOnly bool) (Member, error) {
+func roleRecipients(ctx context.Context, tx pgx.Tx, teamID string, edits []roleChange, batch bool) ([]memberRef, error) {
+	var targets []memberRef
+	for _, e := range edits {
+		if e.role == "PLAYER" {
+			continue
+		}
+		var target memberRef
+		var role string
+		err := tx.QueryRow(ctx, `SELECT m.id,u.telegram_user_id,m.version,m.role
+			FROM team_member m JOIN app_user u ON u.id=m.user_id
+			WHERE m.team_id=$1 AND m.id=$2 AND m.active`, teamID, e.id).
+			Scan(&target.ID, &target.TelegramID, &target.Version, &role)
+		if batch && errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrVersion
+		}
+		if err != nil {
+			return nil, lookupError(err)
+		}
+		if target.Version != e.version || batch && role == "ADMIN" {
+			return nil, ErrVersion
+		}
+		if role != e.role {
+			targets = append(targets, target)
+		}
+	}
+	return targets, nil
+}
+
+func (m Manager) setRole(ctx context.Context, tx pgx.Tx, teamID string, edit roleChange, captainsOnly bool, verified time.Time) (Member, error) {
+	memberID, role, version := edit.id, edit.role, edit.version
 	var target Member
 	err := tx.QueryRow(ctx, `
 			SELECT id, display_name, role, version FROM team_member
@@ -202,6 +215,9 @@ func (m Manager) setRole(ctx context.Context, tx pgx.Tx, teamID, memberID, role 
 	if target.Role == role {
 		return target, nil
 	}
+	if role != "PLAYER" && verified.IsZero() {
+		return Member{}, ErrVersion
+	}
 	if target.Role == "ADMIN" {
 		// A concurrent Telegram departure can also deactivate the other admin.
 		var other string
@@ -216,12 +232,15 @@ func (m Manager) setRole(ctx context.Context, tx pgx.Tx, teamID, memberID, role 
 			return Member{}, err
 		}
 	}
+	// Date authority at the observation, not the end of a long batch.
+	// A delayed exit after that check must still revoke the grant.
 	before := target.Role
 	err = tx.QueryRow(ctx, `
 			UPDATE team_member SET role = $3, version = version + 1, updated_at = now(),
-				role_granted_at = CASE WHEN $3 <> 'PLAYER' THEN $4::timestamptz END
+				role_granted_at = CASE WHEN $3 <> 'PLAYER' THEN $4::timestamptz END,
+				verified_at = greatest(verified_at, $4)
 			WHERE team_id = $1 AND id = $2 RETURNING role, version`,
-		teamID, memberID, role, m.Access.Now()).Scan(&target.Role, &target.Version)
+		teamID, memberID, role, verified).Scan(&target.Role, &target.Version)
 	if err != nil {
 		return Member{}, err
 	}

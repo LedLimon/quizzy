@@ -13,6 +13,7 @@ CREATE TABLE telegram_participant_import (
 -- One MTProto session per bot. Keep Telegram's cooldown across restarts.
 CREATE TABLE telegram_participant_limit (
     bot_id bigint PRIMARY KEY,
+    request_id uuid NOT NULL,
     retry_at timestamptz NOT NULL
 );
 

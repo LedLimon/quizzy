@@ -46,19 +46,22 @@ func (w ParticipantWorker) process(ctx context.Context) (bool, error) {
 	// connection or database transaction is held during authorization or RPC.
 	var p teams.ParticipantImport
 	err := w.pool.QueryRow(ctx, `
-        WITH job AS (
-            SELECT team_id,bot_id FROM telegram_participant_import
-            WHERE bot_id=$1 AND run_at<=now() ORDER BY run_at LIMIT 1 FOR UPDATE SKIP LOCKED
-        ), acquired AS (
-            INSERT INTO telegram_participant_limit AS l(bot_id,retry_at)
-            SELECT bot_id,now()+interval '1 minute' FROM job
-            ON CONFLICT (bot_id) DO UPDATE SET retry_at=excluded.retry_at WHERE l.retry_at<=now()
-            RETURNING bot_id,retry_at
-        )
-        UPDATE telegram_participant_import i SET request_id=gen_random_uuid(),run_at=a.retry_at
-        FROM job j JOIN acquired a USING(bot_id)
-        WHERE i.team_id=j.team_id
-        RETURNING i.team_id,i.request_id,i.chat_id,i.origin,now()`, w.bot.BotID).
+		WITH job AS (
+			SELECT team_id,bot_id FROM telegram_participant_import
+			WHERE bot_id=$1 AND run_at<=now() AND NOT EXISTS (
+				SELECT FROM telegram_participant_limit WHERE bot_id=$1 AND retry_at>now())
+			ORDER BY run_at LIMIT 1 FOR UPDATE SKIP LOCKED
+		), acquired AS (
+			INSERT INTO telegram_participant_limit AS l(bot_id,request_id,retry_at)
+			SELECT bot_id,gen_random_uuid(),now()+interval '1 minute' FROM job
+			ON CONFLICT (bot_id) DO UPDATE SET request_id=excluded.request_id,
+				retry_at=excluded.retry_at WHERE l.retry_at<=now()
+			RETURNING bot_id,request_id,retry_at
+		)
+		UPDATE telegram_participant_import i SET request_id=a.request_id,run_at=a.retry_at
+		FROM job j JOIN acquired a USING(bot_id)
+		WHERE i.team_id=j.team_id
+		RETURNING i.team_id,i.request_id,i.chat_id,i.origin,now()`, w.bot.BotID).
 		Scan(&p.TeamID, &p.RequestID, &p.ChatID, &p.Origin, &p.Started)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
@@ -77,13 +80,13 @@ func (w ParticipantWorker) process(ctx context.Context) (bool, error) {
 	// A later failure never undoes earlier pages. Ordinary refusals end
 	// this attempt. FLOOD_WAIT postpones all work, including a new setup.
 	_, finishErr := w.pool.Exec(ctx, `WITH cooldown AS (
-        UPDATE telegram_participant_limit SET retry_at=clock_timestamp()+make_interval(secs=>$2)
-        WHERE bot_id=$1 RETURNING retry_at
-    ), retry AS (
-        UPDATE telegram_participant_import SET run_at=c.retry_at FROM cooldown c
-        WHERE request_id=$3 AND $4
-    )
-    DELETE FROM telegram_participant_import WHERE request_id=$3 AND NOT $4`,
+		UPDATE telegram_participant_limit SET retry_at=clock_timestamp()+make_interval(secs=>$2)
+		WHERE bot_id=$1 AND request_id=$3 RETURNING retry_at
+	), retry AS (
+		UPDATE telegram_participant_import SET run_at=c.retry_at FROM cooldown c
+		WHERE request_id=$3 AND $4
+	)
+	DELETE FROM telegram_participant_import WHERE request_id=$3 AND NOT $4`,
 		w.bot.BotID, wait.Seconds(), p.RequestID, limited)
 	if finishErr != nil {
 		return true, finishErr

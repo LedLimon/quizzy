@@ -72,7 +72,7 @@ type SetupPlan struct {
 	timeZone        string
 }
 
-type admin struct {
+type memberRef struct {
 	ID                  string
 	TelegramID, Version int64
 }
@@ -100,7 +100,7 @@ func (c Connector) prepareSetup(ctx context.Context, chatID, actorID int64, firs
 	if err != nil {
 		return SetupPlan{}, err
 	}
-	var current []admin
+	var current []memberRef
 	var botUpdate *int64
 	if firstOnly {
 		// A promotion may be visible to getChatMember before its update
@@ -118,7 +118,7 @@ func (c Connector) prepareSetup(ctx context.Context, chatID, actorID int64, firs
 		if err != nil {
 			return SetupPlan{}, err
 		}
-		current, err = pgx.CollectRows(rows, pgx.RowToStructByPos[admin])
+		current, err = pgx.CollectRows(rows, pgx.RowToStructByPos[memberRef])
 		if err != nil {
 			return SetupPlan{}, err
 		}

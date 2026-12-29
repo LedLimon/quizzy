@@ -14,6 +14,33 @@ import (
 	"github.com/LedLimon/quizzy/backend/internal/testutil"
 )
 
+func TestRoleGrantDuringLookup(t *testing.T) {
+	f := managementAPI(t)
+	const path = north + "/members"
+	body := fmt.Sprintf(`{"changes":[{"memberId":%q,"expectedVersion":1,"role":"CAPTAIN"},{"memberId":%q,"expectedVersion":1,"role":"CAPTAIN"}]}`, f.juliaID, f.peterID)
+	transport := http.DefaultTransport
+	var during func()
+	http.DefaultTransport = botTransport(func(r *http.Request) (*http.Response, error) {
+		if r.PostFormValue("user_id") == "5000000008" && during != nil {
+			// A second connection can update a previously checked target or
+			// the admin while the last getChatMember response is in flight.
+			during()
+			during = nil
+		}
+		return transport.RoundTrip(r)
+	})
+	during = func() {
+		f.exec(t, "UPDATE team_member SET version=version+1 WHERE id=$1", f.juliaID)
+	}
+	checkError(t, gameCall(f.admin, "PATCH", path, uuid.NewString(), body), 409, "VERSION_CONFLICT")
+	during = func() {
+		f.exec(t, "UPDATE team_member SET role='PLAYER', version=version+1 WHERE id=$1", f.adminID)
+	}
+	checkError(t, gameCall(f.admin, "PATCH", path+"/"+f.peterID, uuid.NewString(), `{"role":"ADMIN","expectedVersion":1}`), 403, "ROLE_REQUIRED")
+	f.check(t, `SELECT bool_and(role='PLAYER') AND NOT EXISTS(SELECT FROM audit_log WHERE action='ROLE_CHANGED')
+		FROM team_member WHERE id IN ($1,$2)`, f.juliaID, f.peterID)
+}
+
 func TestImportedCaptain(t *testing.T) {
 	f := managementAPI(t)
 	ctx := t.Context()

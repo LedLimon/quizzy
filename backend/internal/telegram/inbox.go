@@ -80,6 +80,9 @@ func (s Updates) prepare(ctx context.Context, id int64, kind string, e event) (o
 			}
 		}, nil
 	case "depart", "join":
+		if allowed := s.Client.TestChatIDs; allowed != nil && !allowed[e.ChatID] {
+			return nil, nil
+		}
 		return func(ctx context.Context, tx pgx.Tx) error {
 			if kind == "join" {
 				return teams.MemberJoined(ctx, tx, e.ChatID, e.Date, id, teams.Participant{ID: e.UserID, Name: e.MemberName})

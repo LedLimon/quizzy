@@ -143,10 +143,16 @@ func membershipChange(ctx context.Context, tx pgx.Tx, chatID, userID, date, upda
 	if joined && name != "" {
 		// A later negative membership check wins over a delayed re-entry.
 		// Never reactivate on the alias of a retired group.
-		_, err = tx.Exec(ctx, `UPDATE team_member m SET active=true, role='PLAYER',
-			role_granted_at=NULL, joined_at=$2, verified_at=$2, revoked_version=m.version
+		// If "left" was missed the row may still be active. Record the
+		// positive observation before revoking pre-break grants below.
+		_, err = tx.Exec(ctx, `UPDATE team_member m SET active=true,
+			role=CASE WHEN m.active THEN m.role ELSE 'PLAYER' END,
+			role_granted_at=CASE WHEN m.active THEN m.role_granted_at END,
+			joined_at=$2, verified_at=greatest(m.verified_at,$2),
+			revoked_version=CASE WHEN m.active THEN m.revoked_version ELSE m.version END
 			FROM team t WHERE t.id=m.team_id AND t.chat_id=$3 AND t.status='ACTIVE'
-			AND m.id=$1 AND NOT m.active AND m.verified_at<=$2`, memberID, at, chatID)
+			AND m.id=$1 AND (m.verified_at<$2 OR (NOT m.active AND
+				(m.verified_at=$2 OR m.revoked_before=$4)))`, memberID, at, chatID, cutoff)
 		if err != nil {
 			return err
 		}

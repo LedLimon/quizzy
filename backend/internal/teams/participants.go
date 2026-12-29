@@ -69,9 +69,11 @@ func (p ParticipantImport) Current(ctx context.Context, db interface {
 		return ErrNotFound
 	}
 	var ok bool
+	// In Save, keep disconnect and lease replacement from racing the inserts.
 	err = db.QueryRow(ctx, `SELECT true FROM team t
-        JOIN telegram_participant_import i ON i.team_id=t.id AND i.chat_id=t.chat_id
-        WHERE t.id=$1 AND t.chat_id=$2 AND i.request_id=$3 AND t.status='ACTIVE' AND t.bot_can_deliver`,
+		JOIN telegram_participant_import i ON i.team_id=t.id AND i.chat_id=t.chat_id
+		WHERE t.id=$1 AND t.chat_id=$2 AND i.request_id=$3 AND t.status='ACTIVE' AND t.bot_can_deliver
+		FOR SHARE OF t,i`,
 		p.TeamID, p.ChatID, p.RequestID).Scan(&ok)
 	return lookupError(err)
 }
@@ -83,11 +85,6 @@ func (p ParticipantImport) Save(ctx context.Context, db *pgxpool.Pool, page []Pa
 		}
 		if err := p.Current(ctx, tx); err != nil {
 			return err
-		}
-		// Keep disconnect from racing the inserts. No lock spans a request.
-		if err := tx.QueryRow(ctx, `SELECT id FROM team WHERE id=$1 AND chat_id=$2
-			AND status='ACTIVE' AND bot_can_deliver FOR SHARE`, p.TeamID, p.ChatID).Scan(&p.TeamID); err != nil {
-			return lookupError(err)
 		}
 		return discover(ctx, tx, p.TeamID, p.Started, page)
 	})
@@ -109,17 +106,17 @@ func discover(ctx context.Context, tx pgx.Tx, teamID string, at time.Time, page 
 		return nil
 	}
 	const candidates = ` FROM unnest($2::bigint[], $3::text[]) AS p(id,name)
-        WHERE NOT EXISTS (SELECT FROM telegram_member_departure d
-            WHERE d.team_id=$1 AND d.telegram_user_id=p.id)`
+		WHERE NOT EXISTS (SELECT FROM telegram_member_departure d
+			WHERE d.team_id=$1 AND d.telegram_user_id=p.id)`
 	// Separate statements also see a concurrent first login after waiting
 	// on app_user's unique key. Acquire those keys in deterministic order.
 	if _, err := tx.Exec(ctx, `INSERT INTO app_user(telegram_user_id,name)
-        SELECT p.id,p.name`+candidates+` ORDER BY p.id ON CONFLICT DO NOTHING`, teamID, ids, names); err != nil {
+		SELECT p.id,p.name`+candidates+` ORDER BY p.id ON CONFLICT DO NOTHING`, teamID, ids, names); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `INSERT INTO team_member(team_id,user_id,display_name,verified_at,joined_at,discovered)
-        SELECT $1,u.id,p.name,$4,$4,true FROM (SELECT *`+candidates+`) p
-        JOIN app_user u ON u.telegram_user_id=p.id
-        ON CONFLICT (team_id,user_id) DO NOTHING`, teamID, ids, names, at)
+		SELECT $1,u.id,p.name,$4,$4,true FROM (SELECT *`+candidates+`) p
+		JOIN app_user u ON u.telegram_user_id=p.id
+		ON CONFLICT (team_id,user_id) DO NOTHING`, teamID, ids, names, at)
 	return err
 }
