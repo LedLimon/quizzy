@@ -1,7 +1,7 @@
-import { startMock } from "./mock.mjs";
+import { startProbeMock } from "./mock.mjs";
 import {
-  appLink, callbackUpdate, fixtureChats, fixtureUsers, handleCallback,
-  makeGames, modes, publish, reminder, schedule,
+  appLink, callbackUpdate, createSession, fixtureChats, fixtureUsers,
+  makeGames, makeOversizedGames, modes, reminder,
 } from "./scenario.mjs";
 
 function botApi(baseUrl) {
@@ -29,28 +29,28 @@ function botApi(baseUrl) {
 }
 
 async function runExample(count, mode) {
-  const games = makeGames(count);
+  const games = count === "overflow" ? makeOversizedGames() : makeGames(Number(count));
   const url = appLink("quizzy_fixture_bot", "probe");
-  const view = schedule(mode, games, url);
-  const mock = await startMock();
+  const mock = await startProbeMock();
   try {
     const api = botApi(mock.baseUrl);
     const chatId = fixtureChats.north;
-    const message = await publish(api, chatId, mode, view);
+    const session = createSession(api, chatId, mode, url);
+    const { message, view } = await session.send(games);
     const gameId = games[0].id;
     const updates = [
       callbackUpdate(1, message, fixtureUsers.player, `j:${gameId}`),
-      callbackUpdate(2, message, fixtureUsers.reserve, `j:${gameId}`),
-      callbackUpdate(3, message, fixtureUsers.player, `l:${gameId}`),
+      callbackUpdate(2, message, fixtureUsers.player, `j:${gameId}`),
+      callbackUpdate(3, message, fixtureUsers.reserve, `j:${gameId}`),
     ];
-    for (const update of updates) {
-      await handleCallback(api, update.callback_query, chatId, message.message_id, mode, games, url);
-      if (update.update_id === 2) await api("sendMessage", reminder(chatId, games[0]));
-    }
+    for (const update of updates) await session.click(update.callback_query);
+    const reminderPreview = reminder(chatId, games[0]);
+    const leave = callbackUpdate(4, message, fixtureUsers.player, `l:${gameId}`);
+    await session.click(leave.callback_query);
     console.log(JSON.stringify({
-      count, mode, fullLength: view.fullLength, length: view.length, compact: view.compact,
+      count: games.length, mode, fullLength: view.fullLength, length: view.length, compact: view.compact,
       sendBodyBytes: Buffer.byteLength(JSON.stringify(mock.calls[0].body)),
-      updates, calls: mock.calls,
+      updates: [...updates, leave], reminderPreview, calls: mock.calls,
     }, null, 2));
   } finally {
     mock.server.close();
@@ -104,18 +104,27 @@ async function runLive(chatId, app, count, mode) {
   const chat = await api("getChat", { chat_id: chatId });
   if (!["group", "supergroup"].includes(chat.type)) throw new Error("Прогон доступен только для тестовой группы.");
   const url = appLink(bot.username, app);
-  const view = schedule(mode, games, url);
-  const pinned = await publish(api, chatId, mode, view);
-  console.log(`Закреп ${pinned.message_id} · ${mode} · игр: ${count} · длина: ${view.length}/${view.fullLength}`);
+  const session = createSession(api, chatId, mode, url);
+  const { message: first, view } = await session.send(games);
+  console.log(`Сообщение ${first.message_id} · ${mode} · игр: ${count} · длина: ${view.length}/${view.fullLength}`);
   const command = `/quizzy_probe_reminder@${bot.username}`;
-  console.log(`После записи в первую игру отправьте ${command} в тестовой группе для проверки упоминания.`);
+  const more = `/quizzy_probe_more@${bot.username}`;
+  console.log(`После записи в первую игру первой подборки отправьте ${command} для проверки упоминания.`);
+  console.log(`Для второй подборки отправьте ${more} в тестовой группе.`);
+  let secondSent = false;
   for await (const { callback_query: query, message } of updates(api)) {
     if (query?.message?.chat.id === chatId) {
-      const edited = await handleCallback(api, query, chatId, pinned.message_id, mode, games, url);
+      const edited = await session.click(query);
       if (edited) console.log(`Отредактировано сообщение ${edited.message_id}`);
     }
-    if (message?.chat.id === chatId && message.message_id > pinned.message_id && message.text === command) {
+    if (message?.chat.id !== chatId || message.message_id <= first.message_id) continue;
+    if (message.text === command) {
       await api("sendMessage", reminder(chatId, games[0]));
+    } else if (message.text === more && !secondSent) {
+      const otherGames = makeGames(count === 2 ? 7 : 2);
+      const { message: second } = await session.send(otherGames);
+      secondSent = true;
+      console.log(`Сообщение ${second.message_id} · ${mode} · игр: ${otherGames.length}`);
     }
   }
 }
@@ -123,16 +132,16 @@ async function runLive(chatId, app, count, mode) {
 async function main([command, ...args]) {
   const [count, mode] = args.slice(-2);
   if (command === "example" && args.length === 2 && modes.includes(mode)) {
-    await runExample(Number(count), mode);
+    await runExample(count, mode);
   } else if (command === "mock" && args.length === 0) {
-    const mock = await startMock(8766);
+    const mock = await startProbeMock(8766);
     console.log(mock.baseUrl);
   } else if (command === "discover" && args.length === 0) {
     await discover();
   } else if (command === "live" && args.length === 4 && modes.includes(mode)) {
     await runLive(Number(args[0]), args[1], Number(count), mode);
   } else {
-    throw new Error("Команды: example <2|7|14> <rich|text>, mock, discover, live <chat_id> <app> <2|7|14> <rich|text>.");
+    throw new Error("Команды: example <2|7|14|overflow> <rich|text>, mock, discover, live <chat_id> <app> <2|7|14> <rich|text>.");
   }
 }
 
