@@ -52,7 +52,8 @@ export function ArchiveCard({ game, personal, onOpen, onResults, detail, focusRe
   const attendance = personal && result && myRegistration && (attendedIds.has(myRegistration.registrationId)
     ? 'Был на игре' : myRegistration.status === 'MAIN' ? 'Не пришёл' : undefined);
   const time = new Intl.DateTimeFormat('ru-RU', {
-    day: 'numeric', month: 'long', year: detail ? 'numeric' : undefined, hour: '2-digit', minute: '2-digit', timeZone,
+    day: 'numeric', month: 'long', year: detail ? 'numeric' : undefined,
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone,
   });
   const location = conditions.format === 'ONLINE' ? 'Онлайн' : [conditions.venue, venueAddress(game)].filter(Boolean).join(' · ');
   const series = [conditions.series, conditions.league, conditions.number && `Игра №${conditions.number}`, conditions.season]

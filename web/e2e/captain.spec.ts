@@ -1037,8 +1037,9 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
     await field('Шаблон').selectOption({ label: 'Клуб · Зима' });
     await expect(field('Лимит мест')).toHaveValue('4');
     await field('Название').fill(title);
-    await field('Начало').fill(day + 'T20:00');
-    await expect(field('Срок подачи заявки')).toHaveValue(day + 'T19:00');
+    const date = day.split('-').reverse().join('.');
+    await field('Начало').fill(date + ' 20:00');
+    await expect(field('Срок подачи заявки')).toHaveValue(date + ' 19:00');
     await field('Площадка').fill('Клуб');
     await field('Адрес').fill('Невский, 10');
     await field('Я тоже играю').check();
@@ -1071,7 +1072,7 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
       await gameRow(p, title).locator('.schedule-toggle').tap();
       await button(p, 'Ещё').tap();
       await gameRow(p, title).getByRole('button', { name: 'Изменить', exact: true }).tap();
-      await dialog(p).getByLabel('Начало', { exact: true }).fill(day + (p === page ? 'T20:30' : 'T21:00'));
+      await dialog(p).getByLabel('Начало', { exact: true }).fill(date + (p === page ? ' 20:30' : ' 21:00'));
       await button(p, 'Проверить изменения').tap();
     }
     await button(page, 'Подтвердить изменения').tap();

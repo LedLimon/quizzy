@@ -12,6 +12,7 @@ import type { Change, ManagedDetail } from './GameManagement';
 import { ChatMessages, messagesTitle } from './Publications';
 import { Tasks } from './Tasks';
 import type { EditorData, Errors, Form } from './form';
+import { useCatalogSeries } from './useCatalogSeries';
 import { ScheduleCard } from './ScheduleCard';
 import { missingConditions, SchedulePreview, type SelectedPreview } from './SchedulePreview';
 import { localTime, schedulePeriod, shortDate, when } from './time';
@@ -81,6 +82,8 @@ function Workspace({ api, team, telegram, accessError, close, gameId }: DialogPr
   const [retry, setRetry] = useState<() => void>();
   const [catalogRevision, setCatalogRevision] = useState(0);
   const { teamId, teamName, timeZone } = team;
+  const catalog = useCatalogSeries(api, teamId, screen.kind === 'edit' && team.canManageTeam, accessError);
+  const series = [...games.map(game => game.conditions), ...catalog.rows];
   const path = { teamId };
   const { weeks, from, to } = schedulePeriod(localTime(Date.now(), timeZone).slice(0, 10), timeZone);
   const dayOf = (g: Game) => localTime(g.conditions.startsAt, g.timeZone).slice(0, 10);
@@ -459,7 +462,7 @@ function Workspace({ api, team, telegram, accessError, close, gameId }: DialogPr
     void run(async signal => {
       const [members, templates, detail] = await Promise.all([
         api.get('/teams/{teamId}/members', { path }, signal),
-        api.get('/teams/{teamId}/templates', { path, query: { includeHistory: !game || undefined } }, signal),
+        api.get('/teams/{teamId}/templates', { path, query: { includeHistory: true } }, signal),
         game && api.get('/teams/{teamId}/games/{gameId}', { path: { teamId, gameId: game.gameId } }, signal),
       ]);
       if (detail && (detail.game.teamId !== teamId || detail.game.gameId !== game?.gameId ||
@@ -648,12 +651,14 @@ function Workspace({ api, team, telegram, accessError, close, gameId }: DialogPr
         </>}
         {screen.kind === 'catalog' && settings && <Catalog key={catalogRevision}
           api={api} team={team} settings={settings} games={games} weeks={weeks} accessError={accessError}
+          series={series} remember={catalog.remember}
           add={addCatalogDrafts} manual={() => edit()} openPublished={game => {
             setWeek(weekOf(game));
             show({ kind: 'schedule' });
           }} />}
         {!inline && management}
-        {screen.kind === 'edit' && <GameEditor data={screen.data} save={save} serverErrors={fieldErrors} clearError={clearError} />}
+        {screen.kind === 'edit' && <GameEditor data={screen.data} save={save} serverErrors={fieldErrors} clearError={clearError}
+          series={series} settings={settings} />}
         {screen.kind === 'preview' && <SchedulePreview preview={screen.preview}
           published={games.filter(g => g.status === 'PUBLISHED')} publish={publish} />}
         {screen.kind === 'cancel' && <section className="cap-panel">

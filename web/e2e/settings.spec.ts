@@ -83,6 +83,27 @@ async function start(page: Page) {
   return { writes, configs, profile };
 }
 
+test('выбор города, избранной лиги и времени без ручного ввода', async ({ page }) => {
+  const { writes } = await start(page);
+  await button(page, 'Настройки').tap();
+  await button(page, 'Команда и игры').tap();
+  await button(page, 'Варианты · Город').tap();
+  await page.getByRole('option', { name: 'Санкт-Петербург' }).tap();
+  await page.getByLabel('Добавить лигу').selectOption('Открытая лига');
+  await page.getByLabel('Добавить лигу').selectOption('ТОП-ЛИГА');
+  await button(page, 'Выбрать · Местное время').tap();
+  await page.getByLabel('Часы').selectOption('23');
+  await page.getByLabel('Минуты').selectOption('59');
+  await button(page, 'Готово · 23:59').tap();
+  await fits(page);
+  await button(page, 'Сохранить настройки').tap();
+  await expect(dialog(page)).toContainText('Настройки сохранены');
+  expect(writes[0].body).toMatchObject({
+    city: 'Санкт-Петербург', favoriteLeagues: ['Открытая лига', 'ТОП-ЛИГА'],
+    defaults: { reminders: { localTime: '23:59' } },
+  });
+});
+
 test('через «Все игры» настройки и права изолированы по командам', async ({ page }) => {
   const { writes } = await start(page);
   await button(page, 'Настройки').tap();
@@ -165,7 +186,7 @@ for (const { scenario, stale, restored } of [
     await button(page, '＋ Игра').tap();
     await button(page, 'Создать вручную').tap();
     await page.getByLabel('Название', { exact: true }).fill('Вечерний квиз');
-    await page.getByLabel('Начало', { exact: true }).fill('2026-12-24T20:00');
+    await page.getByLabel('Начало', { exact: true }).fill('24.12.2026 20:00');
     await page.getByLabel('Площадка', { exact: true }).fill('Клуб');
     await page.getByLabel('Адрес', { exact: true }).fill('ул. Мира, 1');
     const draft = page.waitForRequest(path + '/games');
@@ -602,17 +623,36 @@ test('новый шаблон и правка существующего исп�
     captainId: null, defaults: { ...defaults, capacity: 7 } };
   expect(writes[0].method).toBe('PUT');
   expect(writes[0].body).toEqual({ ...template, expectedVersion: 0 });
-  await page.route('**/templates', route => route.fulfill({ json: { items: [
+  await page.route('**/templates?includeHistory=true', route => route.fulfill({ json: { items: [
     { ...template, key: 'club/1', version: 6 },
+  ], history: [
+    { organizer: 'Клуб', series: 'Весна', league: 'Кубок клуба' },
+    { organizer: '60 секунд', series: 'Турнир', league: 'Киберлига' },
   ] } }));
   await button(page, 'Шаблоны').tap();
   await page.getByLabel('Шаблон серии').selectOption('club/1');
   await expect(page.getByLabel('Лимит мест')).toHaveValue('7');
   await page.getByLabel('Капитан игры').selectOption(north.memberId);
+  const series = page.getByRole('combobox', { name: 'Серия', exact: true });
+  await expect(series).toHaveValue('Лето');
+  await button(page, 'Варианты · Серия').tap();
+  await expect(page.getByRole('listbox').getByRole('option')).toHaveText(['Лето', 'Весна']);
+  await page.getByRole('listbox').getByRole('option', { name: 'Весна' }).tap();
+  await button(page, 'Варианты · Организатор').tap();
+  await page.getByRole('option', { name: '60 секунд', exact: true }).tap();
+  await expect(series).toHaveValue('');
+  await button(page, 'Варианты · Серия').tap();
+  await page.getByRole('listbox').getByRole('option', { name: 'Турнир' }).tap();
+  const league = page.getByRole('combobox', { name: 'Лига', exact: true });
+  await league.fill('кибер');
+  await league.press('ArrowDown');
+  await league.press('Enter');
+  await expect(league).toHaveValue('Киберлига');
   await button(page, 'Сохранить шаблон').tap();
-  await expect(dialog(page)).toContainText('Шаблон «Лето» сохранён');
+  await expect(dialog(page)).toContainText('Шаблон «Турнир» сохранён');
   expect(writes[1].path).toBe('templates/club%2F1');
-  expect(writes[1].body).toEqual({ ...template, captainId: north.memberId, expectedVersion: 6 });
+  expect(writes[1].body).toEqual({ ...template, organizer: '60 секунд', series: 'Турнир',
+    league: 'Киберлига', captainId: north.memberId, expectedVersion: 6 });
 });
 
 test('выбранные поля и даты подтверждаются отдельно, конфликт останавливает серию', async ({ page }) => {

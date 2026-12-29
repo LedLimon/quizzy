@@ -52,7 +52,7 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     await tap('Найти игры');
     await expect(cards).toHaveCount(5);
     await expect(cards.getByRole('img', { name: '60 секунд' })).toHaveCount(5);
-    const monday = await field(page, 'Дата с').inputValue();
+    const monday = (await field(page, 'Дата с').inputValue()).split('.').reverse().join('-');
     const saturday = new Date(Date.parse(monday) + 5 * 86400_000).toISOString().slice(0, 10);
     for (const choice of await cards.getByRole('checkbox', { name: /^Выбрать/ }).all()) await choice.check();
     await selected.getByRole('checkbox', { name: 'Я тоже играю' }).check();
@@ -75,7 +75,7 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     await expect(field(page, 'Время начала')).toHaveValue('19:30');
     await expect(field(page, 'Площадка')).toHaveValue('Токио-City');
     await expect(field(page, 'Стоимость, ₽')).toHaveValue('700');
-    await field(page, 'Дата игры').fill(saturday);
+    await field(page, 'Дата игры').fill(saturday.split('-').reverse().join('.'));
     await field(page, 'Номер').fill('14');
     await field(page, 'Выбрать площадку').selectOption({ label: 'ФаСоль · Невский проспект, 46' });
     await field(page, 'Стоимость, ₽').fill('750');
@@ -506,6 +506,49 @@ test('пять прямых афиш Петербурга и поиск орга
   expect(writes).toHaveLength(0);
 });
 
+test('фильтры серий и лиг показывают игры выбранного организатора', async ({ page }) => {
+  const { catalog, queries } = await setup(page);
+  Object.assign(catalog.items[1].conditions, { organizer: 'Синтетика', series: 'Хиты', league: 'Летняя лига' });
+  await button(page, '＋ Игра').tap();
+  await button(page, 'Найти игры').tap();
+  await button(page, 'Варианты · Организатор').tap();
+  await page.getByRole('option', { name: 'Синтетика' }).tap();
+  await button(page, 'Варианты · Серия').tap();
+  const menu = page.getByRole('listbox');
+  await expect(menu.getByRole('option')).toHaveText(['Любая', 'Хиты']);
+  await menu.getByRole('option', { name: 'Хиты' }).tap();
+  await button(page, 'Варианты · Лига').tap();
+  await expect(menu.getByRole('option')).toHaveText(['Любая', 'Летняя лига']);
+  await menu.getByRole('option', { name: 'Летняя лига' }).tap();
+  await expect(dialog(page).getByRole('article')).toHaveCount(1);
+  await button(page, 'Варианты · Организатор').tap();
+  await menu.getByRole('option', { name: 'Клуб', exact: true }).tap();
+  await expect(field(page, 'Лига')).toHaveValue('');
+  await expect(field(page, 'Серия')).toHaveValue('');
+  await expect(dialog(page).getByRole('article')).toHaveCount(4);
+  expect(queries).toHaveLength(1);
+});
+
+test('границы поиска и выбор другой лиги после сужения афиши', async ({ page }) => {
+  const { catalog, queries } = await setup(page);
+  catalog.items[0].conditions.league = 'Вечерняя лига';
+  await button(page, '＋ Игра').tap();
+  await button(page, 'Найти игры').tap();
+  await field(page, 'Дата с').fill('32.12.2026');
+  await button(page, 'Найти').tap();
+  await expect(dialog(page).getByRole('alert')).toContainText('с 22.12.2026 по 04.01.2027');
+  expect(queries).toHaveLength(1);
+  await field(page, 'Дата с').fill('28.12.2026');
+  await button(page, 'Варианты · Лига').tap();
+  await page.getByRole('option', { name: 'Лига 1' }).tap();
+  catalog.items = [];
+  await button(page, 'Найти').tap();
+  await expect(dialog(page)).toContainText('По этим фильтрам игр нет.');
+  await button(page, 'Варианты · Лига').tap();
+  await page.getByRole('option', { name: 'Вечерняя лига' }).tap();
+  await expect(field(page, 'Лига')).toHaveValue('Вечерняя лига');
+});
+
 test('фильтры, три игры из каталога, дубль, правка и общий выпуск с ручной игрой', async ({ page }) => {
   const { queries, writes, games } = await setup(page);
   await button(page, '＋ Игра').tap();
@@ -519,10 +562,17 @@ test('фильтры, три игры из каталога, дубль, пра�
   expect(await dialog(page).evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
   expect(queries[0].get('from')).toBe('2026-12-27T21:00:00.000Z');
   expect(queries[0].get('to')).toBe('2027-01-03T21:00:00.000Z');
-  await field(page, 'Город').fill('Москва');
-  await field(page, 'Дата с').fill('2026-12-29');
-  await field(page, 'Дата по').fill('2026-12-30');
-  await field(page, 'Лига').fill('Лига 1');
+  await button(page, 'Варианты · Город').tap();
+  await page.getByRole('option', { name: 'Москва' }).tap();
+  await expect(field(page, 'Дата с')).toHaveValue('28.12.2026');
+  await expect(field(page, 'Дата по')).toHaveValue('03.01.2027');
+  await button(page, 'Выбрать · Дата с').tap();
+  const calendar = page.getByRole('dialog', { name: 'Дата с' });
+  await expect(calendar.getByRole('button', { name: '21.12.2026' })).toBeDisabled();
+  await calendar.getByRole('button', { name: '29.12.2026' }).tap();
+  await field(page, 'Дата по').fill('30.12.2026');
+  await field(page, 'Лига').tap();
+  await page.getByRole('option', { name: 'Лига 1' }).tap();
   await field(page, 'Формат').selectOption('OFFLINE');
   await button(page, 'Найти').tap();
   await expect.poll(() => queries.length).toBe(2);
@@ -556,7 +606,7 @@ test('фильтры, три игры из каталога, дубль, пра�
   await button(page, '＋ Игра').tap();
   await button(page, /Создать вручную/).tap();
   await field(page, 'Название').fill(manual.fields.title);
-  await field(page, 'Начало').fill('2026-12-30T20:00');
+  await field(page, 'Начало').fill('30.12.2026 20:00');
   await field(page, 'Площадка').fill(manual.fields.venue);
   await field(page, 'Адрес').fill(manual.fields.address);
   await button(page, 'Сохранить черновик').tap();

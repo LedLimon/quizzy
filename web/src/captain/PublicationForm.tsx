@@ -1,5 +1,9 @@
 import { useState } from 'react';
 import type { Schema } from '../api/client';
+import { ComboBox } from './ComboBox';
+import { DateTimeField } from './DateTimeField';
+import { cityOptions, leagueOptions, organizerOptions, uniqueNames } from './options';
+import { isTime } from './time';
 
 type Defaults = Schema['Defaults'];
 
@@ -14,6 +18,8 @@ export function PublicationForm({ defaults, children, submit, label }: {
   function save(form: FormData) {
     const minToBook = Number(form.get('minToBook'));
     const capacity = Number(form.get('capacity'));
+    const localTime = daily ? String(form.get('localTime')) : null;
+    if (localTime !== null && !isTime(localTime)) return setError('Укажите время от 00:00 до 23:59.');
     if (capacity < minToBook) return setError('Лимит мест должен быть не меньше минимума для брони.');
     setError('');
     submit(form, {
@@ -21,7 +27,7 @@ export function PublicationForm({ defaults, children, submit, label }: {
       showPrice: form.has('showPrice'), showAddress: form.has('showAddress'),
       deadlineMinutesBeforeStart: Number(form.get('deadline')) || null,
       reminders: {
-        localTime: daily ? String(form.get('localTime')) : null,
+        localTime,
         dayBefore: form.has('dayBefore'), twoHoursBefore: form.has('twoHoursBefore'),
       },
     });
@@ -48,8 +54,8 @@ export function PublicationForm({ defaults, children, submit, label }: {
         defaultChecked={defaults.reminders.dayBefore} />За день</label>
       <label className="cap-check"><input type="checkbox" checked={daily}
         onChange={e => setDaily(e.target.checked)} />В день игры</label>
-      {daily && <label>Местное время<input type="time" required name="localTime"
-        defaultValue={defaults.reminders.localTime ?? '12:00'} /></label>}
+      {daily && <DateTimeField label="Местное время" kind="time" required name="localTime"
+        defaultValue={defaults.reminders.localTime ?? '12:00'} />}
       <label className="cap-check"><input type="checkbox" name="twoHoursBefore"
         defaultChecked={defaults.reminders.twoHoursBefore} />За два часа</label>
     </section>
@@ -63,6 +69,23 @@ export function PublicationForm({ defaults, children, submit, label }: {
     <small>Только для новых игр. Для опубликованных выберите даты отдельно.</small>
     <button className="cap-primary">{label}</button>
   </form>;
+}
+
+function Favorites({ label, name, add, options, initial }: {
+  label: string; name: string; add: string; options: string[]; initial: string[];
+}) {
+  const [text, setText] = useState(initial.join('\n'));
+  const selected = uniqueNames(text.split('\n'));
+  return <div className="cap-field">
+    <label>{label}
+      <textarea rows={2} name={name} value={text} onChange={event => setText(event.target.value)} />
+    </label>
+    <select aria-label={add} value="" onChange={event => setText([...selected, event.target.value].join('\n'))}>
+      <option value="" disabled>{add}</option>
+      {options.map(name => <option key={name}
+        disabled={selected.some(item => item.toLocaleLowerCase('ru') === name.toLocaleLowerCase('ru'))}>{name}</option>)}
+    </select>
+  </div>;
 }
 
 export function Preferences({ settings, save }: {
@@ -82,12 +105,12 @@ export function Preferences({ settings, save }: {
     const list = (name: string) => [...new Set(String(form.get(name)).split('\n').map(s => s.trim()).filter(Boolean))];
     save({
       expectedVersion: settings.version, city, timeZone, defaults, providers: list('providers'),
-      favoriteOrganizers: list('favoriteOrganizers'), favoriteLeagues: list('favoriteLeagues'),
+      favoriteOrganizers: uniqueNames(list('favoriteOrganizers')), favoriteLeagues: uniqueNames(list('favoriteLeagues')),
     });
   }
   return <PublicationForm defaults={settings.defaults} submit={submit} label="Сохранить настройки">
     <section className="cap-panel">
-      <label>Город<input name="city" required defaultValue={settings.city} /></label>
+      <ComboBox name="city" label="Город" required defaultValue={settings.city} options={cityOptions([settings.city])} />
       <label>Часовой пояс<input name="timeZone" required list="zones" autoCapitalize="none"
         defaultValue={settings.timeZone} /></label>
       <datalist id="zones">{['UTC', ...Intl.supportedValuesOf('timeZone')].map(zone =>
@@ -98,10 +121,10 @@ export function Preferences({ settings, save }: {
       <h2>Афиша</h2>
       <small>По одному названию в строке</small>
       <label>Источники<textarea rows={2} name="providers" defaultValue={settings.providers.join('\n')} /></label>
-      <label>Избранные организаторы<textarea rows={2} name="favoriteOrganizers"
-        defaultValue={settings.favoriteOrganizers.join('\n')} /></label>
-      <label>Избранные лиги<textarea rows={2} name="favoriteLeagues"
-        defaultValue={settings.favoriteLeagues.join('\n')} /></label>
+      <Favorites label="Избранные организаторы" name="favoriteOrganizers" add="Добавить организатора"
+        initial={settings.favoriteOrganizers} options={organizerOptions(settings.favoriteOrganizers)} />
+      <Favorites label="Избранные лиги" name="favoriteLeagues" add="Добавить лигу"
+        initial={settings.favoriteLeagues} options={leagueOptions(settings.favoriteLeagues)} />
     </section>
   </PublicationForm>;
 }

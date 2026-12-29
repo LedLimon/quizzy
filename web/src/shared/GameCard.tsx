@@ -76,7 +76,7 @@ export function GameCard({ game, featured, compact, onOpen, onManage, details, m
   const { conditions, timeZone } = game;
   const startsAt = new Date(conditions.startsAt);
   const date = startsAt.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', timeZone });
-  const time = startsAt.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone });
+  const time = startsAt.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone });
   const status = registration(game);
   const address = conditions.format === 'ONLINE' ? undefined : venueAddress(game);
   const location = conditions.format === 'ONLINE' ? 'Онлайн' : [conditions.venue, address].filter(Boolean).join(' · ');
