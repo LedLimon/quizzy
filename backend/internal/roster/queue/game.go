@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/LedLimon/quizzy/backend/internal/delivery"
 )
 
 type Registration struct {
@@ -101,6 +103,11 @@ func (g *Game) Counts(ctx context.Context, tx pgx.Tx) error {
 // Remove is called only after checking the active registration and the
 // caller's right to remove it under the same game lock.
 func (g *Game) Remove(ctx context.Context, tx pgx.Tx, id, status, reason string) error {
+	if status == "WAITLIST" {
+		if err := delivery.CloseSeatOffers(ctx, tx, g.TeamID, g.GameID, &id, reason); err != nil {
+			return err
+		}
+	}
 	g.Registration = &Registration{Status: "LEFT"}
 	g.Action, g.Reason = "REGISTRATION_LEFT", reason
 	err := tx.QueryRow(ctx, `

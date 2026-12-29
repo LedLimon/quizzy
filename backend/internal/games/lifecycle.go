@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/LedLimon/quizzy/backend/internal/delivery"
 	"github.com/LedLimon/quizzy/backend/internal/identity"
 	"github.com/LedLimon/quizzy/backend/internal/teams"
 )
@@ -98,6 +99,9 @@ func (s Service) advanceGame(ctx context.Context, tx pgx.Tx, teamID, gameID stri
 func (d *draft) freeze(ctx context.Context, tx pgx.Tx, a actor, at time.Time) error {
 	if d.Frozen {
 		return nil
+	}
+	if err := delivery.CloseSeatOffers(ctx, tx, d.TeamID, d.ID, nil, "CLOSED"); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE registration SET seat_offer_id=NULL, seat_offered_at=NULL
 		WHERE team_id=$1 AND game_id=$2 AND seat_offer_id IS NOT NULL`, d.TeamID, d.ID); err != nil {

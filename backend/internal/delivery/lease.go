@@ -210,7 +210,7 @@ func (w Worker) start(ctx context.Context, l lease, edit bool) error {
 		FROM decision d WHERE j.id = $1 AND j.attempts = $2 AND j.status = 'LEASED'
 		  AND j.lease_until > clock_timestamp()
 		RETURNING j.status`, l.id, l.attempt, l.TeamID, l.ChatID, edit, l.notice != nil).Scan(&status)
-		if err == nil && status == "SENDING" && l.notice != nil {
+		if err == nil && (status == "SENDING" || status == "LEASED") && l.notice != nil {
 			status, err = l.notice.bind(ctx, tx, l)
 		}
 		// If an edit reaches Telegram but its reply is lost, the previous

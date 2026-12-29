@@ -26,12 +26,13 @@ type NotificationSender struct {
 	Now        func() time.Time
 	MiniAppURL string
 	Send       func(ctx context.Context, chatID int64, html string) (int64, error)
+	Offer      func(ctx context.Context, chatID int64, message OfferMessage) (int64, error)
 }
 
 func (s NotificationSender) Worker(pool *pgxpool.Pool) Worker {
 	return Worker{
 		Pool: pool, Prepare: s.prepare, now: s.Now,
-		kinds: []string{"PROMOTED", "BOOK_NOW", "LOW_ROSTER", "BOOKING_DECLINED",
+		kinds: []string{"PROMOTED", "SEAT_OFFER", "CLOSE_SEAT_OFFER", "BOOK_NOW", "LOW_ROSTER", "BOOKING_DECLINED",
 			"CHECK_BOOKING", "BOOKING_DEADLINE", "REMINDER", "GAME_CHANGED", "GAME_CANCELLED"},
 	}
 }
@@ -45,6 +46,8 @@ type notification struct {
 	chatID    int64
 	text      string
 	dmVersion int64
+	offer     OfferMessage
+	declined  bool
 }
 
 func (s NotificationSender) prepare(_ context.Context, j Job) (Request, error) {
@@ -52,6 +55,8 @@ func (s NotificationSender) prepare(_ context.Context, j Job) (Request, error) {
 		RegistrationID, TaskID string
 		RuleID                 string
 		PromotionNumber        *int64
+		OfferID                string
+		Declined               bool
 	}
 	if j.GameID == nil || j.ChatID >= 0 || json.Unmarshal(j.Payload, &e) != nil {
 		return Request{}, ErrPermanent
@@ -71,6 +76,21 @@ func (s NotificationSender) prepare(_ context.Context, j Job) (Request, error) {
 		if n.number < 1 || j.DedupeKey != PromotionKey(n.eventID, n.number) {
 			return Request{}, ErrPermanent
 		}
+	}
+	if j.Kind == "SEAT_OFFER" || j.Kind == "CLOSE_SEAT_OFFER" || j.Kind == "PROMOTED" && e.OfferID != "" {
+		if uuid.Validate(e.OfferID) != nil || uuid.Validate(e.RegistrationID) != nil ||
+			j.Kind == "SEAT_OFFER" && j.DedupeKey != "seat-offer:"+e.OfferID ||
+			j.Kind == "CLOSE_SEAT_OFFER" && j.DedupeKey != "close-seat-offer:"+e.OfferID {
+			return Request{}, ErrPermanent
+		}
+		if s.Offer == nil {
+			return Request{}, ErrNotSent
+		}
+		n.eventID, n.offer.OfferID, n.declined = e.RegistrationID, e.OfferID, e.Declined
+		return Request{notice: n, Edit: j.Kind != "SEAT_OFFER", Send: func(ctx context.Context) (int64, error) {
+			n.offer.Text = n.text
+			return s.Offer(ctx, n.chatID, n.offer)
+		}}, nil
 	}
 	if uuid.Validate(n.eventID) != nil {
 		return Request{}, ErrPermanent
@@ -100,6 +120,9 @@ func (n *notification) bind(ctx context.Context, tx pgx.Tx, l lease) (string, er
 		if err != nil || tag.RowsAffected() != 0 {
 			return "PENDING", err
 		}
+		if n.offer.MessageID != 0 {
+			return "LEASED", nil
+		}
 		return "SENDING", nil
 	}
 	// A private chat has its own retry_after, shared across the user's teams.
@@ -124,17 +147,11 @@ func (n *notification) render(ctx context.Context, tx pgx.Tx, j Job) error {
 	var name, guest string
 	var dm bool
 	var err error
-	if j.Kind == "PROMOTED" {
-		// An unlinked guest has no Telegram recipient. In particular, never
-		// match guest_name to another member or substitute the person adding it.
-		err = tx.QueryRow(ctx, `
-			SELECT u.telegram_user_id, m.display_name, coalesce(r.guest_name,'')
-			FROM registration r
-			JOIN team_member m ON m.team_id=r.team_id AND m.id=coalesce(r.member_id,r.invited_by) AND m.active
-			JOIN app_user u ON u.id=m.user_id
-			WHERE r.team_id=$1 AND r.game_id=$2 AND r.id=$3
-			  AND r.status='MAIN' AND r.promoted_at IS NOT NULL AND r.promotion_number=$4
-			FOR SHARE OF m`, j.TeamID, j.GameID, n.eventID, n.number).Scan(&user, &name, &guest)
+	if n.offer.OfferID != "" && j.Kind != "SEAT_OFFER" {
+		return n.renderOfferDecision(ctx, tx, j)
+	}
+	if j.Kind == "PROMOTED" || j.Kind == "SEAT_OFFER" {
+		user, name, guest, err = n.reserveRecipient(ctx, tx, j)
 	} else {
 		err = tx.QueryRow(ctx, `
 			SELECT u.telegram_user_id, m.display_name, u.can_dm, u.version
@@ -182,7 +199,12 @@ func (n *notification) render(ctx context.Context, tx pgx.Tx, j Job) error {
 	case j.Kind == "PROMOTED" && booking != "DECLINED":
 		body = "освободилось место! Ты в основном составе."
 		if guest != "" {
-			body = fmt.Sprintf("твой гость «%s» перешёл из резерва в основной состав.", visible(guest))
+			body = fmt.Sprintf("легионер «%s» перешёл из резерва в основной состав.", visible(guest))
+		}
+	case j.Kind == "SEAT_OFFER":
+		body = "освободилось место! Подтверди своё участие."
+		if guest != "" {
+			body = fmt.Sprintf("освободилось место! Подтверди участие легионера «%s».", visible(guest))
 		}
 	case j.Kind == "BOOK_NOW" && booking == "NOT_REQUESTED" && count >= minimum &&
 		cycle > 0 && j.DedupeKey == fmt.Sprintf("book:%s:%d", *j.GameID, cycle):

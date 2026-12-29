@@ -44,7 +44,7 @@ func StartTelegram(ctx context.Context, mux *http.ServeMux, db *pgxpool.Pool, cf
 	}
 	syncPins := telegram.PinSync{Client: client, Render: schedule.RenderPin}
 	pins := delivery.Worker{Pool: db, Kind: "REFRESH_PIN", Prepare: syncPins.Prepare}
-	notifications := delivery.NotificationSender{MiniAppURL: cfg.MiniAppURL(), Send: client.SendNotification}
+	notifications := delivery.NotificationSender{MiniAppURL: cfg.MiniAppURL(), Send: client.SendNotification, Offer: client.DeliverOffer}
 	signals := notifications.Worker(db)
 	ctx, cancel := context.WithCancel(ctx)
 	var group sync.WaitGroup
