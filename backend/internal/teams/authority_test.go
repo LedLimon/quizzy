@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -276,6 +277,45 @@ func TestGameAssignmentsAfterReturn(t *testing.T) {
 		t.Fatalf("stale in-flight game lookup: %v", err)
 	}
 	checkPlayer()
+}
+
+func TestCaptainDepartureDuringTransfer(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	f := setupAt(t, now)
+	id := f.draftFor(t, f.admin, north, northDima)
+	drafts := fmt.Sprintf(`"drafts":[{"gameId":%q,"expectedVersion":1}]`, id)
+	preview := decode[games.Preview](t, f.admin.call(t, "POST", north+"schedule/preview", "{"+drafts+"}", 200, ""))
+	f.admin.call(t, "POST", north+"schedule/publish", "{"+drafts+`,"expectedPreviewVersion":"`+preview.PreviewVersion+`"}`, 200, "")
+	player := f.scalar(t, "SELECT id FROM team_member WHERE team_id=$1 AND display_name='Юля'", testutil.North)
+	manual := f.scalar(t, "SELECT id FROM team_member WHERE team_id=$1 AND display_name='Петя'", testutil.North)
+	f.exec(t, `INSERT INTO registration(team_id,game_id,member_id,added_by,status,queue_seq)
+		VALUES($1,$2,$3,$3,'MAIN',1)`, testutil.North, id, player)
+	f.exec(t, `INSERT INTO captain_task(team_id,game_id,assignee_id,kind,reason_key,status)
+		VALUES($1,$2,$3,'CHECK_BOOKING','check','OPEN'), ($1,$2,$3,'SOURCE_CHANGED','review','OPEN'),
+			($1,$2,$3,'BOOK_NOW','old','DONE')`, testutil.North, id, northDima)
+
+	reply := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		body := fmt.Sprintf(`{"expectedVersion":2,"confirmedStartsAt":%q,"fields":{"captainId":%q}}`,
+			now.Add(48*time.Hour).Format(time.RFC3339), manual)
+		reply <- f.admin.request("PATCH", north+"games/"+id, uuid.NewString(), body)
+	}()
+	f.transition(t, now.Unix(), 42, false)
+	result := <-reply
+	winner := manual
+	if result.Code != http.StatusOK {
+		checkResponse(t, result, http.StatusConflict, "VERSION_CONFLICT")
+		winner = player
+	}
+	f.checkMember(t, northDima, "PLAYER:false")
+	got := f.scalar(t, `SELECT captain_id FROM game g WHERE id=$1 AND version=3
+		AND (SELECT count(*) FROM captain_task WHERE game_id=g.id AND status='OPEN'
+			AND assignee_id=g.captain_id AND version=2)=2
+		AND EXISTS (SELECT FROM captain_task WHERE game_id=g.id AND status='DONE'
+			AND assignee_id=$2 AND version=1)`, id, northDima)
+	if got != winner {
+		t.Fatalf("concurrent transfer: got %s, want %s", got, winner)
+	}
 }
 
 func TestDelayedGapPreservesOnlyNewAssignments(t *testing.T) {
