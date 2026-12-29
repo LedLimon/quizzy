@@ -56,6 +56,10 @@ func RegisterTeamManagement(mux *http.ServeMux, sessions identity.Sessions, serv
 		items, err := m.Members(r.Context(), r.PathValue("teamId"), gameID)
 		return map[string][]teams.Member{"items": items}, err
 	})
+	handle("PATCH "+team+"/members", func(r *http.Request, m teams.Manager, cmd teams.Command) (any, error) {
+		items, err := m.SetCaptains(r.Context(), r.PathValue("teamId"), cmd)
+		return map[string][]teams.Member{"items": items}, err
+	})
 	handle("PATCH "+team+"/members/{id}", func(r *http.Request, m teams.Manager, cmd teams.Command) (any, error) {
 		return m.SetRole(r.Context(), r.PathValue("teamId"), r.PathValue("id"), cmd)
 	})

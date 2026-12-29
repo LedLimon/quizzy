@@ -7,42 +7,48 @@ import { Icon } from '../shared/Icon';
 import { Preferences } from './PublicationForm';
 import { PublishedSettings, gameLabel } from './PublishedSettings';
 import type { Edit } from './PublishedSettings';
-import { TeamRoles, roles } from './TeamRoles';
+import { CaptainPicker, TeamRoles, roles } from './TeamRoles';
 import { Templates } from './Templates';
 import './settings.css';
 
 type Props = {
   api: Client;
   team: Schema['Membership'];
+  fromMine?: boolean;
   accessError: (error: unknown) => boolean;
   refreshProfile: (hide: boolean, timeZone?: string) => void;
 };
 
 const titles = {
   home: 'Настройки', preferences: 'Команда и игры', templates: 'Шаблоны',
+  captains: 'Назначить капитанов',
   roles: 'Участники и роли', published: 'Опубликованные игры', disconnect: 'Отключить чат',
 };
 type Page = keyof typeof titles;
+type Entry = 'home' | 'captains';
 type Task = (signal: AbortSignal) => Promise<void>;
 
 export function TeamSettings(props: Props) {
-  const [open, setOpen] = useState(false);
+  const [initial, setInitial] = useState<Entry>();
   return <>
-    <button className="action" onClick={() => setOpen(true)}>
+    {!props.fromMine && <button className="action" onClick={() => setInitial('home')}>
       <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
         strokeWidth="2" strokeLinecap="round"><path d="M3 7h3m6 0h9M3 17h9m6 0h3" />
         <circle cx="9" cy="7" r="3" /><circle cx="15" cy="17" r="3" /></svg>
       Настройки
-    </button>
-    {open && createPortal(<SettingsDialog {...props} close={() => setOpen(false)} />, document.body)}
+    </button>}
+    {props.team.canChangeRoles && <button className="action settings-captains" onClick={() => setInitial('captains')}>
+      <Icon name="star" />{titles.captains}{props.fromMine && ' · ' + props.team.teamName}
+    </button>}
+    {initial && createPortal(<SettingsDialog {...props} initial={initial} close={() => setInitial(undefined)} />, document.body)}
   </>;
 }
 
-function SettingsDialog({ api, team, accessError, refreshProfile, close }: Props & { close: () => void }) {
+function SettingsDialog({ api, team, accessError, refreshProfile, fromMine, initial, close }: Props & { initial: Entry; close: () => void }) {
   const service = settingsApi(api, team.teamId);
   const dialog = useRef<HTMLDialogElement>(null);
   const request = useRef<AbortController | null>(null);
-  const [page, setPage] = useState<Page>('home');
+  const [page, setPage] = useState<Page>(initial);
   const [settings, setSettings] = useState<Schema['Settings']>();
   const [templates, setTemplates] = useState<Schema['Template'][]>([]);
   const [templateKey, setTemplateKey] = useState('');
@@ -66,7 +72,7 @@ function SettingsDialog({ api, team, accessError, refreshProfile, close }: Props
   async function load(next: Page, signal: AbortSignal) {
     const [config, people, series, published] = await Promise.all([
       service.read(signal),
-      next === 'templates' || next === 'roles' ? service.members(signal) : undefined,
+      next === 'templates' || next === 'roles' || next === 'captains' ? service.members(signal) : undefined,
       next === 'templates' ? service.templates(signal) : undefined,
       next === 'published' ? service.published(signal) : undefined,
     ]);
@@ -100,6 +106,7 @@ function SettingsDialog({ api, team, accessError, refreshProfile, close }: Props
           : code === 'WAITLIST_NOT_EMPTY' ? 'В резерве есть игроки. Отключение отменено.'
           : code === 'CAPACITY_BELOW_ROSTER' ? 'Лимит меньше текущего состава.'
           : code === 'PIN_TOO_LARGE' ? 'Сообщение не помещается. Сократите текст или скройте часть полей.'
+          : page === 'captains' ? 'Список изменился. Ваши изменения не применены. Проверьте роли и повторите выбор.'
           : 'Данные изменились. Проверьте актуальные значения и подтвердите изменения заново.';
         // Discard the stale version and selected dates before allowing a new intent.
         const next = page === 'disconnect' ? 'home' : page;
@@ -136,15 +143,16 @@ function SettingsDialog({ api, team, accessError, refreshProfile, close }: Props
     setSettings(undefined);
     void run(signal => load(next, signal));
   }
+  const parent = page === initial ? undefined : page === 'captains' ? 'roles' : 'home';
   function back() {
-    if (page === 'home') close();
-    else go('home');
+    if (parent) go(parent);
+    else close();
   }
 
   useEffect(() => {
     const modal = dialog.current!;
     modal.showModal();
-    go('home');
+    go(initial);
     return () => {
       request.current?.abort();
       request.current = null;
@@ -180,6 +188,17 @@ function SettingsDialog({ api, team, accessError, refreshProfile, close }: Props
       }
       setMembers(members.map(m => m.memberId === id ? updated : m));
       show('roles', 'Роль изменена');
+    });
+  }
+
+  function saveCaptains(body: Schema['CaptainChanges']) {
+    const send = service.captains(body);
+    void run(async signal => {
+      const { items } = await send(signal);
+      signal.throwIfAborted();
+      const updated = new Map(items.map(m => [m.memberId, m]));
+      setMembers(members.map(m => updated.get(m.memberId) ?? m));
+      show('captains', 'Список капитанов сохранён');
     });
   }
 
@@ -222,7 +241,7 @@ function SettingsDialog({ api, team, accessError, refreshProfile, close }: Props
     onCancel={e => { e.preventDefault(); if (!busy) back(); }}>
     <div className="shell-content cap-stack">
       <div className="cap-top">
-        <button disabled={busy} onClick={back}>‹ {page === 'home' ? 'Все игры' : 'Настройки'}</button>
+        <button disabled={busy} onClick={back}>‹ {parent ? titles[parent] : fromMine ? 'Мои игры' : 'Все игры'}</button>
         <strong>{team.teamName}</strong>
       </div>
       <h1>{titles[page]}</h1>
@@ -247,7 +266,12 @@ function SettingsDialog({ api, team, accessError, refreshProfile, close }: Props
         {page === 'preferences' && <Preferences settings={settings} save={save} />}
         {page === 'templates' && <Templates templates={templates} members={members} initialKey={templateKey}
           defaults={settings.defaults} save={saveTemplate} />}
-        {page === 'roles' && <TeamRoles team={team} members={members} save={changeRole} />}
+        {page === 'roles' && <>
+          {team.canChangeRoles && <button className="cap-primary" onClick={() => go('captains')}>{titles.captains}</button>}
+          <TeamRoles team={team} members={members} save={changeRole} />
+        </>}
+        {page === 'captains' && team.canChangeRoles && <CaptainPicker key={members.map(m => m.version).join(',')}
+          members={members} refresh={() => go('captains')} save={saveCaptains} />}
         {page === 'published' && <PublishedSettings defaults={settings.defaults} games={games} apply={apply} />}
         {page === 'disconnect' && team.canDisconnect && <section className="cap-panel">
           <h2>Отключить «{team.teamName}»?</h2>

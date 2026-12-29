@@ -7,6 +7,7 @@ export function settingsApi(api: Client, teamId: string) {
     read: (signal: AbortSignal) => api.get('/teams/{teamId}/settings', { path }, signal),
     save: (body: Schema['EditSettings']) => api.command('patch', '/teams/{teamId}/settings', { path, body }),
     members: (signal: AbortSignal) => api.get('/teams/{teamId}/members', { path }, signal),
+    captains: (body: Schema['CaptainChanges']) => api.command('patch', '/teams/{teamId}/members', { path, body }),
     role: (id: string, body: Schema['RoleChange']) =>
       api.command('patch', '/teams/{teamId}/members/{id}', { path: { teamId, id }, body }),
     templates: (signal: AbortSignal) => api.get('/teams/{teamId}/templates', { path }, signal),
