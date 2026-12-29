@@ -59,17 +59,20 @@ type update struct {
 // Persist only the fields needed for dispatch. In particular, never keep the
 // original message text, chat history or the contents of a callback message.
 type event struct {
-	ChatID     int64
-	UserID     int64  `json:",omitempty"`
-	NewChatID  int64  `json:",omitempty"`
-	Date       int64  `json:",omitempty"`
-	Allowed    bool   `json:",omitempty"`
-	CanSend    bool   `json:",omitempty"`
-	CallbackID string `json:",omitempty"`
-	MessageID  int64  `json:",omitempty"`
-	Data       string `json:",omitempty"`
-	Answer     string `json:",omitempty"`
-	FirstName  string `json:",omitempty"`
+	ChatID       int64
+	UserID       int64  `json:",omitempty"`
+	NewChatID    int64  `json:",omitempty"`
+	Date         int64  `json:",omitempty"`
+	Allowed      bool   `json:",omitempty"`
+	CanSend      bool   `json:",omitempty"`
+	CheckSend    bool   `json:",omitempty"`
+	ResetWelcome bool   `json:",omitempty"`
+	FirstOnly    bool   `json:",omitempty"`
+	CallbackID   string `json:",omitempty"`
+	MessageID    int64  `json:",omitempty"`
+	Data         string `json:",omitempty"`
+	Answer       string `json:",omitempty"`
+	FirstName    string `json:",omitempty"`
 }
 
 func (c Client) classify(u update) (string, event) {
@@ -110,8 +113,18 @@ func (c Client) classify(u update) (string, event) {
 		}
 	case u.Bot != nil && u.Bot.Chat.group() && u.Bot.Date > 0:
 		b := u.Bot
-		if b.New.User.ID == c.BotID && b.New.User.IsBot {
-			return "bot", event{ChatID: b.Chat.ID, Date: b.Date, Allowed: b.New.canDeliver(), CanSend: b.New.canSendIn(b.Chat)}
+		if b.New.User.ID == c.BotID && c.BotID > 0 && b.New.User.IsBot {
+			present, err := b.New.present()
+			if err != nil {
+				return "", event{}
+			}
+			// A fresh join can overtake its preceding removal. Either edge
+			// ends the previous invitation, but a promotion does not.
+			wasPresent, oldErr := b.Old.present()
+			joined := oldErr == nil && !wasPresent && b.Old.User.ID == c.BotID && b.Old.User.IsBot
+			return "bot", event{ChatID: b.Chat.ID, Date: b.Date, Allowed: b.New.canDeliver(),
+				CanSend: b.New.canSendIn(b.Chat), ResetWelcome: !present || joined,
+				CheckSend: b.New.Status == "member" && b.New.CanSend == nil && !b.Chat.Permissions.CanSend}
 		}
 	case u.Member != nil && u.Member.Chat.group() && u.Member.Date > 0:
 		m := u.Member
@@ -148,6 +161,16 @@ func (s Updates) save(ctx context.Context, u update) error {
 	}
 	const insert = `INSERT INTO telegram_inbox(update_id,kind,payload)
 		VALUES ($1,$2,$3) ON CONFLICT (update_id) DO NOTHING`
+	if kind == "setup" {
+		// Record the command's intent at arrival. If a button wins while
+		// /setup is queued or being checked, that command must not become
+		// a second confirmation or a recovery on the newly created team.
+		_, err = s.Pool.Exec(ctx, `INSERT INTO telegram_inbox(update_id,kind,payload)
+			SELECT $1,'setup',$2::jsonb || jsonb_build_object('FirstOnly',EXISTS (
+				SELECT FROM telegram_setup_hint WHERE chat_id=$3 AND welcome_key IS NOT NULL AND status<>'FAILED'
+			)) ON CONFLICT (update_id) DO NOTHING`, *u.ID, payload, e.ChatID)
+		return err
+	}
 	if kind == "callback" {
 		// Redelivery of an answered query can only queue its original reply.
 		// A live lease, a changed event or another update kind is never replaced.

@@ -29,14 +29,18 @@ func (s Updates) prepare(ctx context.Context, id int64, kind string, e event) (o
 			return err
 		}, nil
 	case "setup":
-		plan, err := s.Teams.PrepareSetup(ctx, e.ChatID, e.UserID)
+		prepare := s.Teams.PrepareSetup
+		if e.FirstOnly {
+			prepare = s.Teams.PrepareFirstSetup
+		}
+		plan, err := prepare(ctx, e.ChatID, e.UserID)
 		var moved *teams.ChatMigrated
 		if errors.As(err, &moved) {
 			e.ChatID = moved.NewID
 			plan, err = s.Teams.PrepareSetup(ctx, e.ChatID, e.UserID)
 		}
 		switch {
-		case errors.Is(err, teams.ErrChatConflict):
+		case errors.Is(err, teams.ErrChatConflict), err == teams.ErrNotFound:
 			return nil, nil
 		case errors.Is(err, teams.ErrRoleRequired):
 			return queueSetupHint(id, e.ChatID, "ROLE_REQUIRED", "PENDING"), nil
@@ -80,16 +84,7 @@ func (s Updates) prepare(ctx context.Context, id int64, kind string, e event) (o
 			return teams.MembershipChange(ctx, tx, e.ChatID, e.UserID, e.Date, id, kind == "join")
 		}, nil
 	case "bot":
-		return func(ctx context.Context, tx pgx.Tx) error {
-			// Older persisted events only have Allowed (send and pin).
-			canSend := e.Allowed || e.CanSend
-			if !canSend {
-				if err := cancelUnboundHints(ctx, tx, e.ChatID); err != nil {
-					return err
-				}
-			}
-			return teams.BotPermissions(ctx, tx, e.ChatID, e.Date, id, e.Allowed, canSend)
-		}, nil
+		return s.prepareBotChange(ctx, id, e)
 	default:
 		return nil, invalidUpdate
 	}
@@ -158,7 +153,7 @@ func (s Updates) ProcessOne(ctx context.Context) (bool, error) {
 			WHERE update_id=$1 AND attempts=$2 AND status='PROCESSING'`, id, attempt, delay)
 		return true, errors.Join(err, retryErr)
 	}
-	if kind == "setup" {
+	if kind == "setup" || kind == "bot" || kind == "callback" && isSetupButton(e.Data) {
 		_, err = s.sendSetupHint(ctx)
 	}
 	return true, err
