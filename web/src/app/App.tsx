@@ -65,7 +65,7 @@ export function App() {
   if (state.status === 'active') {
     const logout = () => setState({ status: 'logout', revoke: prepareLogout(state.session.api) });
     return <TeamManagement value={(team, accessError) => (
-      <CaptainSchedule key={team.teamId} team={team} api={state.session.api} accessError={accessError} />
+      <CaptainSchedule key={team.teamId} team={team} api={state.session.api} telegram={state.session.telegram} accessError={accessError} />
     )}>
       <Schedule session={state.session} expire={expire} logout={logout} />
     </TeamManagement>;

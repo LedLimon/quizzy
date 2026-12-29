@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ApiError } from '../api/client';
 import type { Client, Schema } from '../api/client';
 import { Icon } from '../shared/Icon';
+import type { TelegramApp } from '../telegram/initialize';
+import { watchActivity } from '../telegram/session';
 import { Catalog, type CatalogSelection } from './Catalog';
 import { GameEditor } from './GameEditor';
 import { GameManagement } from './GameManagement';
@@ -17,13 +19,18 @@ import './captain.css';
 type Props = {
   api: Client;
   team: Schema['Membership'];
+  telegram: TelegramApp;
   accessError: (error: unknown) => boolean;
 };
 type Game = Schema['Game'];
+type GameScreen = {
+  kind: 'game'; detail: ManagedDetail; members: Schema['Member'][]; rosterOpen?: boolean;
+  offers?: Schema['SeatOffer'][]; offersUnavailable?: boolean;
+};
 type Screen =
   | { kind: 'schedule' }
   | { kind: 'catalog' }
-  | { kind: 'game'; detail: ManagedDetail; members: Schema['Member'][] }
+  | GameScreen
   | { kind: 'edit'; data: EditorData }
   | { kind: 'cancel'; game: Game }
   | { kind: 'preview'; preview: SelectedPreview; drafts: Schema['DraftVersion'][] };
@@ -44,9 +51,10 @@ export function ManagedGame(props: DialogProps & { gameId: string }) {
   return createPortal(<Workspace {...props} />, document.body);
 }
 
-function Workspace({ api, team, accessError, close, gameId }: DialogProps & { gameId?: string }) {
+function Workspace({ api, team, telegram, accessError, close, gameId }: DialogProps & { gameId?: string }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const controller = useRef<AbortController | null>(null);
+  const rosterRequest = useRef<AbortController | null>(null);
   const [screen, setScreen] = useState<Screen>({ kind: 'schedule' });
   const [settings, setSettings] = useState<Schema['Settings']>();
   const [games, setGames] = useState<Game[]>([]);
@@ -95,6 +103,7 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
     setRetry(undefined);
   }
   function show(next: Screen, message = '') {
+    rosterRequest.current?.abort();
     clearError();
     setNotice(message);
     setScreen(next);
@@ -130,7 +139,19 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
     setGames(old => old.map(g => g.gameId === game.gameId ? game : g));
   }
 
-  async function manage(id: string, signal: AbortSignal) {
+  async function readOffers(id: string, signal: AbortSignal) {
+    const { items } = await api.get('/teams/{teamId}/games/{gameId}/seat-offers', { path: { teamId, gameId: id } }, signal);
+    return items;
+  }
+
+  async function readGameScreen(view: GameScreen, signal: AbortSignal): Promise<GameScreen> {
+    const id = view.detail.game.gameId;
+    const offers = view.rosterOpen ? await readOffers(id, signal) : undefined;
+    const detail = await readManagedGame(id, signal);
+    return { ...view, detail, offers, offersUnavailable: false };
+  }
+
+  async function manage(id: string, signal: AbortSignal, rosterOpen = false) {
     const detail = await readManagedGame(id, signal, true);
     if (Date.parse(detail.game.conditions.startsAt) <= Date.now()) {
       if (!detail.game.actions.canCancel) throw new ApiError(403);
@@ -139,9 +160,11 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
       return;
     }
     const members = await api.get('/teams/{teamId}/members', { path, query: { gameId: id } }, signal);
+    const view: GameScreen = { kind: 'game', detail, members: members.items, rosterOpen };
+    const next = rosterOpen ? await readGameScreen(view, signal) : view;
     signal.throwIfAborted();
-    updateGame(detail.game);
-    show({ kind: 'game', detail, members: members.items });
+    updateGame(next.detail.game);
+    show(next);
   }
 
   function editManagedGame() {
@@ -167,42 +190,48 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
     setGames(items);
   }
 
-  function submit(send: (signal: AbortSignal) => Promise<Change>, remind = false) {
+  function submit(send: (signal: AbortSignal) => Promise<Change>, kind?: 'reminder' | 'seat-offer') {
     if (screen.kind !== 'game') return;
     const { game } = screen.detail;
     void run(async signal => {
       const current = await readManagedGame(game.gameId, signal);
-      if (remind && !current.game.actions.canRemind) throw new ApiError(403);
-      if (current.game.version !== game.version || current.game.rosterVersion !== game.rosterVersion) {
+      if (kind === 'reminder' && !current.game.actions.canRemind) throw new ApiError(403);
+      // The server checks the exact offer under the game lock, even if another place changed.
+      if (kind !== 'seat-offer' && (current.game.version !== game.version || current.game.rosterVersion !== game.rosterVersion)) {
         updateGame(current.game);
-        show({ ...screen, detail: current });
+        show({ ...screen, detail: current, offersUnavailable: screen.rosterOpen });
         setFailure('Условия или состав изменились. Проверьте обновлённую игру перед подтверждением.');
         return;
       }
-      const result = await send(signal);
+      const result = await send(signal).catch(error => {
+        if (kind === 'seat-offer' && error instanceof ApiError && error.detail?.code === 'STALE_OFFER') return null;
+        throw error;
+      });
       signal.throwIfAborted();
-      if ('game' in result) {
+      if (result && 'game' in result) {
         const detail = checkedDetail(game.gameId, result);
         updateGame(detail.game);
         show({ ...screen, detail }, 'Бронь обновлена');
         return;
       }
-      if ('acceptedAt' in result) {
+      if (result && 'acceptedAt' in result) {
         show({ ...screen, detail: current }, 'Напоминание в очереди');
         return;
       }
-      if (result.teamId !== teamId || result.gameId !== game.gameId) throw new ApiError(403);
+      if (result && (result.teamId !== teamId || result.gameId !== game.gameId)) throw new ApiError(403);
+      const message = result?.message ?? 'Приглашение уже закрыто';
       // Once a write succeeds only retry the read, never the command.
       const refresh = async (signal: AbortSignal) => {
-        const detail = await readManagedGame(game.gameId, signal);
-        updateGame(detail.game);
-        show({ ...screen, detail }, result.message);
+        const next = await readGameScreen(screen, signal);
+        signal.throwIfAborted();
+        updateGame(next.detail.game);
+        show(next, message);
       };
       try {
         await refresh(signal);
       } catch (error) {
         if (signal.aborted || accessError(error)) return;
-        setFailure(result.message + '. Не удалось обновить игру.');
+        setFailure(message + '. Не удалось обновить игру.');
         setRetry(() => () => run(refresh));
       }
     });
@@ -242,6 +271,7 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
   // Keep the prepared command (including its idempotency key) for ambiguous network failures.
   async function run(task: (signal: AbortSignal) => Promise<void>, repeat = false) {
     if (controller.current) return;
+    rosterRequest.current?.abort();
     const request = new AbortController();
     controller.current = request;
     const { signal } = request;
@@ -332,6 +362,50 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
       modal.close();
     };
   }, []);
+
+  const rosterGameId = screen.kind === 'game' && screen.rosterOpen ? screen.detail.game.gameId : undefined;
+  const refreshOpenRoster = useEffectEvent(async (signal: AbortSignal) => {
+    if (screen.kind !== 'game' || controller.current || retry) return;
+    if (Date.parse(screen.detail.game.conditions.startsAt) <= Date.now()) {
+      if (gameId) close();
+      else show({ kind: 'schedule' }, 'Игра уже началась');
+      return;
+    }
+    try {
+      const next = await readGameScreen(screen, signal);
+      signal.throwIfAborted();
+      updateGame(next.detail.game);
+      setScreen(next);
+    } catch (error) {
+      if (!signal.aborted && !accessError(error)) setScreen({ ...screen, offersUnavailable: true });
+    }
+  });
+
+  useEffect(() => {
+    if (!rosterGameId) return;
+    let timer: number | undefined;
+    function refresh() {
+      if (rosterRequest.current) return;
+      const request = new AbortController();
+      rosterRequest.current = request;
+      void refreshOpenRoster(request.signal).finally(() => {
+        if (rosterRequest.current === request) rosterRequest.current = null;
+      });
+    }
+    function stop() {
+      window.clearInterval(timer);
+      rosterRequest.current?.abort();
+      rosterRequest.current = null;
+    }
+    const unwatch = watchActivity(telegram, active => {
+      stop();
+      if (active) {
+        refresh();
+        timer = window.setInterval(refresh, 15000);
+      }
+    });
+    return () => { stop(); unwatch(); };
+  }, [rosterGameId, telegram]);
 
   function addCatalogDrafts(selections: CatalogSelection[]) {
     const commands = selections.map(({ event, joinCreator, fields }) => {
@@ -585,7 +659,14 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
             show({ kind: 'schedule' });
           }} />}
         {screen.kind === 'game' && <GameManagement api={api} detail={screen.detail} members={screen.members}
-          submit={submit} edit={editManagedGame} refresh={() => run(signal => manage(screen.detail.game.gameId, signal))}
+          rosterOpen={!!screen.rosterOpen} offers={screen.offers} offersUnavailable={screen.offersUnavailable}
+          setRosterOpen={rosterOpen => {
+            if (rosterOpen === !!screen.rosterOpen) return;
+            rosterRequest.current?.abort();
+            setScreen({ ...screen, rosterOpen, offers: undefined, offersUnavailable: false });
+          }}
+          submit={submit} edit={editManagedGame}
+          refresh={() => run(signal => manage(screen.detail.game.gameId, signal, screen.rosterOpen))}
           cancel={() => { setReason(''); show({ kind: 'cancel', game: screen.detail.game }); }} />}
         {screen.kind === 'edit' && <GameEditor data={screen.data} save={save} serverErrors={fieldErrors} clearError={clearError} />}
         {screen.kind === 'preview' && <SchedulePreview preview={screen.preview}

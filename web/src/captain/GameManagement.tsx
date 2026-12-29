@@ -14,17 +14,22 @@ type Props = {
   api: Client;
   detail: ManagedDetail;
   members: Schema['Member'][];
-  submit: (send: (signal: AbortSignal) => Promise<Change>, remind?: boolean) => void;
+  rosterOpen: boolean;
+  setRosterOpen: (open: boolean) => void;
+  offers?: Schema['SeatOffer'][];
+  offersUnavailable?: boolean;
+  submit: (send: (signal: AbortSignal) => Promise<Change>, kind?: 'reminder' | 'seat-offer') => void;
   edit: () => void;
   cancel: () => void;
   refresh: () => void;
 };
 
-export function GameManagement({ api, detail, members, submit, edit, cancel, refresh }: Props) {
+export function GameManagement({
+  api, detail, members, rosterOpen, setRosterOpen, offers, offersUnavailable, submit, edit, cancel, refresh,
+}: Props) {
   const { game, management, lineup } = detail;
   const { teamId, gameId, roster, conditions, timeZone, actions } = game;
   const path = { teamId, gameId };
-  const [rosterOpen, setRosterOpen] = useState(false);
   const [remind, setRemind] = useState(false);
 
   return <>
@@ -44,6 +49,10 @@ export function GameManagement({ api, detail, members, submit, edit, cancel, ref
       <button aria-pressed={rosterOpen} onClick={() => setRosterOpen(true)}>Состав</button>
     </div>
     {rosterOpen ? <Roster key={game.rosterVersion} game={game} lineup={lineup} members={members}
+      offers={offers} offersUnavailable={offersUnavailable}
+      pass={offerId => submit(api.command('post', '/teams/{teamId}/games/{gameId}/seat-offers/{offerId}/pass', {
+        path: { ...path, offerId },
+      }), 'seat-offer')}
       add={body => submit(api.command('post', '/teams/{teamId}/games/{gameId}/registrations', { path, body }))}
       remove={(id, reason) => submit(api.command('delete', '/teams/{teamId}/games/{gameId}/registrations/{id}', {
         path: { ...path, id }, query: { reason },
@@ -56,7 +65,7 @@ export function GameManagement({ api, detail, members, submit, edit, cancel, ref
       <p>Напоминание попадёт в чат «{game.teamName}». Получателей определит сервер по актуальному составу.</p>
       <button className="cap-primary" onClick={() => {
         setRemind(false);
-        submit(api.command('post', '/teams/{teamId}/games/{gameId}/reminders', { path }), true);
+        submit(api.command('post', '/teams/{teamId}/games/{gameId}/reminders', { path }), 'reminder');
       }}>Подтвердить отправку</button>
       <button onClick={() => setRemind(false)}>Не отправлять</button>
     </section> : <button className="action" onClick={() => setRemind(true)}>Напомнить об игре</button>)}

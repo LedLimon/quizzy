@@ -85,6 +85,7 @@ async function setup(page: Page) {
       case '/publications': return ok({ items: [{ ...published, gameIds: [game.gameId] }] });
       case '/tasks': return ok({ items });
       case '/members': return ok({ items: members });
+      case path + '/seat-offers': return ok({ items: [] });
       case path: {
         if (method === 'PATCH') {
           const { fields } = req.postDataJSON();
@@ -471,6 +472,72 @@ test('после успешной записи и ошибки чтения по
   expect(writes.map(r => r.body)).toEqual([{ guestName: 'Маша' }]);
 });
 
+const pendingSeats = (page: Page) => dialog(page).getByRole('region', { name: /Ожидают ответа/ });
+const passSeat = (page: Page, name: string) => pendingSeats(page).getByRole('button', { name: 'Передать место · ' + name });
+
+test.describe('Удержанные места', () => {
+  test('ответ на приглашение между чтением и передачей обновляет экран без повторной команды', async ({ page }) => {
+    const { game, lineup, fill } = await setup(page);
+    fill(4, 3, 5);
+    const [player] = lineup.waitlist;
+    const offer: Schema['SeatOffer'] = {
+      offerId: '00000000-0000-4000-8000-000000000137', registrationId: player.registrationId,
+      offeredAt: '2026-12-21T14:00:00Z', guestName: null, responsibleId: player.memberId,
+      responsibleName: player.displayName, canRespond: false, canAccept: false, canPass: true,
+    };
+    let active = true;
+    await page.route('**' + root + path + '/seat-offers', route => route.fulfill({ json: { items: active ? [offer] : [] } }));
+    const attempts: string[] = [];
+    await page.route('**' + root + path + '/seat-offers/' + offer.offerId + '/pass', route => {
+      const request = route.request();
+      expect(request.method()).toBe('POST');
+      expect(request.postData()).toBeNull();
+      expect(request.headers()['x-csrf-token']).toBe(csrfToken);
+      attempts.push(request.headers()['idempotency-key']);
+      active = false;
+      lineup.main.push(lineup.waitlist.shift()!);
+      game.roster = { mainCount: 5, capacity: 5, waitingCount: 2 };
+      game.rosterVersion++;
+      return route.fulfill({ status: 409, json: { code: 'STALE_OFFER' } });
+    });
+    await manage(page);
+    await button(page, 'Состав').tap();
+    await expect(pendingSeats(page)).toContainText(player.displayName);
+    await passSeat(page, player.displayName).tap();
+    await button(page, 'Подтвердить передачу').tap();
+    await expect(dialog(page)).toContainText('Приглашение уже закрыто');
+    await expect(pendingSeats(page)).toHaveCount(0);
+    await expect(dialog(page).getByRole('heading', { name: 'Основной состав · 5' })).toBeVisible();
+    await expect(button(page, 'Повторить запрос')).toHaveCount(0);
+    expect(attempts).toEqual([expect.stringMatching(/^[\da-f-]{36}$/)]);
+  });
+
+  test('прежний капитан теряет право передать место из открытого состава', async ({ page }) => {
+    const { game, detail, lineup, fill, writes } = await assignedCaptain(page);
+    fill(4, 2, 5);
+    const [guest, newCaptain] = lineup.waitlist;
+    guest.memberId = null;
+    await page.route('**' + root + path + '/seat-offers', route => route.fulfill({ json: { items: [{
+      offerId: '00000000-0000-4000-8000-000000000137', registrationId: guest.registrationId,
+      offeredAt: '2026-12-21T14:00:00Z', guestName: guest.displayName,
+      responsibleId: game.captain?.memberId, responsibleName: game.captain?.displayName,
+      canRespond: true, canAccept: true, canPass: true,
+    }] } }));
+    await page.getByRole('button', { name: /Пора бронировать/ }).tap();
+    await button(page, 'Состав').tap();
+    await expect(pendingSeats(page)).toContainText('За легионера отвечает ' + game.captain?.displayName);
+    await passSeat(page, guest.displayName).tap();
+    game.captain = { memberId: newCaptain.memberId!, displayName: newCaptain.displayName };
+    game.version++;
+    game.actions.canManage = game.actions.canRemind = false;
+    detail.management = null;
+    await button(page, 'Подтвердить передачу').tap();
+    await expect(page.getByText(/Нет доступа/)).toBeVisible();
+    await expect(dialog(page)).toHaveCount(0);
+    expect(writes).toEqual([]);
+  });
+});
+
 test('нет капитана, задача доступна администратору даже при пустом составе', async ({ page }) => {
   const { task, game, fill } = await setup(page);
   fill(0);
@@ -506,6 +573,92 @@ test('задачи другой команды и завершённые зад�
 
 const tap = (page: Page, name: string) => page.getByRole('button', { name, exact: true }).tap();
 const gameRow = (page: Page, title: string) => dialog(page).getByRole('article').filter({ hasText: title });
+
+live.describe('Удержанные места · API и PostgreSQL', () => {
+  live.use({ ignoreHTTPSErrors: true });
+  live.setTimeout(90_000);
+
+  live('капитан передаёт одно место, подтверждение второго обновляет открытый состав', async ({ backend, page, browser }) => {
+    const { a, b, a1 } = await week(backend);
+    const { game } = await a.api<Schema['GameDetail']>(a1);
+    await a.api(a1, 'PATCH', { expectedVersion: game.version, confirmedStartsAt: game.conditions.startsAt, fields: {
+      startsAt: new Date(Date.now() + 3 * 3600_000).toISOString(), endsAt: null, capacity: 4,
+    } });
+    const { items: members } = await a.api<Schema['Members']>(a.path + '/members');
+    const member = (name: string) => members.find(person => person.displayName === name)!;
+    const add = (input: Schema['AddRegistration']) => a.api(a1 + '/registrations', 'POST', input);
+    for (const player of north.players.slice(2, 6)) await add({ memberId: member(player.first_name).memberId });
+    await add({ guestName: 'Варя', invitedBy: member(petya.first_name).memberId });
+    await add({ memberId: member(yulia.first_name).memberId });
+    const others = north.players.slice(6, 9);
+    for (const player of others) await add({ memberId: member(player.first_name).memberId });
+    const detail = () => a.api<Schema['GameDetail']>(a1);
+    const before = await detail();
+    const queued = before.lineup!.waitlist;
+    await a.api(a1, 'PATCH', { expectedVersion: before.game.version,
+      confirmedStartsAt: before.game.conditions.startsAt, fields: { capacity: 6 } });
+    const offers = async () => (await a.api<Schema['SeatOffers']>(a1 + '/seat-offers')).items;
+    const initial = await offers();
+    expect(initial.map(o => o.registrationId)).toEqual(queued.slice(0, 2).map(p => p.registrationId));
+    const [guestOffer, playerOffer] = initial;
+
+    await page.clock.install();
+    await openApp(page, backend.url, dima, a.key);
+    await tap(page, 'Все игры');
+    await tap(page, game.conditions.title);
+    await tap(page, 'Управлять игрой');
+    await button(page, 'Состав').tap();
+    const pending = pendingSeats(page);
+    await expect(pending.getByRole('heading')).toHaveText('Ожидают ответа · 2');
+    await expect(pending).toContainText('Варя · легионер');
+    await expect(pending).toContainText('За легионера отвечает Петя');
+    await expect(pending).toContainText('2. Юля');
+    await fits(page);
+
+    await passSeat(page, 'Варя').tap();
+    await button(page, 'Продолжить ждать').tap();
+    expect(await offers()).toEqual([guestOffer, playerOffer]);
+    await passSeat(page, 'Варя').tap();
+    const [passed] = await Promise.all([
+      page.waitForResponse(r => r.url().endsWith(a1 + '/seat-offers/' + guestOffer.offerId + '/pass')),
+      button(page, 'Подтвердить передачу').tap(),
+    ]);
+    expect(passed.status()).toBe(200);
+    expect(passed.request().postData()).toBeNull();
+    expect(passed.request().headers()['idempotency-key']).toBeTruthy();
+    await expect(pending).toContainText('2. ' + others[0].first_name);
+    await expect(pending).toContainText('1. Юля');
+    await expect(pending).not.toContainText('Варя');
+    expect(await offers()).toMatchObject([playerOffer, { registrationId: queued[2].registrationId }]);
+    const passedLineup = (await detail()).lineup!;
+    expect(passedLineup.main).toHaveLength(4);
+    expect(passedLineup.waitlist).toEqual(queued.slice(1));
+
+    const julia = await login(backend.url, yulia, a.key);
+    const answer = await julia.api<Schema['RegistrationChange']>(a1 + '/seat-offers/' + playerOffer.offerId + '/answer',
+      'POST', { answer: 'ACCEPT' });
+    expect(answer.registration).toEqual({ registrationId: queued[1].registrationId, status: 'MAIN', position: null });
+    await page.clock.fastForward(15_000);
+    const main = dialog(page).getByRole('heading', { name: 'Основной состав · 5' }).locator('..');
+    await expect(main).toContainText('Юля');
+    await expect(pending.getByRole('heading')).toHaveText('Ожидают ответа · 1');
+    await expect(pending).toContainText('1. ' + others[0].first_name);
+    const reserve = dialog(page).getByRole('heading', { name: 'Резерв · 2' }).locator('..');
+    await expect(reserve.locator('.cap-row span')).toHaveText(others.slice(1).map((player, i) => `${i + 2}. ${player.first_name}`));
+    expect((await detail()).lineup!.waitlist).toEqual(queued.slice(2));
+
+    const player = await browser.newPage({ ignoreHTTPSErrors: true });
+    await openApp(player, backend.url, yulia, a.key);
+    await tap(player, game.conditions.title);
+    await expect(player.getByRole('link', { name: /Маршрут/ })).toBeVisible();
+    await expect(player.getByRole('button', { name: 'Управлять игрой' })).toHaveCount(0);
+    await expect(pendingSeats(player)).toHaveCount(0);
+    const [remaining] = await offers();
+    await julia.api(a1 + '/seat-offers/' + remaining.offerId + '/pass', 'POST', undefined, 403);
+    expect(await offers()).toEqual([remaining]);
+    await Promise.all([player.close(), julia.close(), a.close(), b.close()]);
+  });
+});
 
 live.describe('Игровая неделя · API и PostgreSQL', () => {
   live.use({ ignoreHTTPSErrors: true });
