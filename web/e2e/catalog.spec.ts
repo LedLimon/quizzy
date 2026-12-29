@@ -1,7 +1,7 @@
 import { expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { bridges, dima, north, test } from './backend';
-import { openApp, week } from './week';
+import { login, openApp, week } from './week';
 import type { Schema } from '../src/api/client';
 import { csrfToken, me, mockTelegram } from './telegram';
 import catalogExample from '../../contracts/examples/catalog.json' with { type: 'json' };
@@ -25,7 +25,7 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
   test.use({ ignoreHTTPSErrors: true });
   test.setTimeout(90_000);
 
-  test('пять найденных игр и одна ручная, повтор публикации и решение капитана', async ({ backend, browser, page }) => {
+  test('пять игр из каталога и Jack Quiz по шаблону, повтор публикации и решение капитана', async ({ backend, browser, page }) => {
     const { bot, idle, catalog } = backend;
     const { a, b, a1, a2 } = await week(backend, backend.startedAt);
     const previous = () => Promise.all([a.api(a1), a.api(a2)]);
@@ -35,6 +35,7 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     const original = bot.post(north.id);
     const start = bot.calls.length;
     const title = 'Открытая лига | Игра #5';
+    const jack = 'Jack Quiz · Блиц №14';
     const modal = dialog(page);
     const tap = (name: string | RegExp) => button(page, name).tap();
     const cards = modal.getByRole('article');
@@ -57,19 +58,31 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     await expect(modal).toContainText('Черновики добавлены · 5');
     await selected.getByRole('button', { name: 'Изменить' }).tap();
     await expect(field(page, 'Лимит мест')).toHaveValue('8');
-    await field(page, 'Лимит мест').fill('7');
+    await field(page, 'Минимум для брони').fill('2');
+    await field(page, 'Лимит мест').fill('2');
+    await field(page, 'Вести резерв').check();
     await field(page, 'За два часа').check();
     await tap('Сохранить черновик');
     await tap(/Создать вручную/);
-    await field(page, 'Название').fill('Ручная игра');
-    await field(page, 'Начало').fill(saturday + 'T20:00');
-    await field(page, 'Площадка').fill(manual.fields.venue);
-    await field(page, 'Адрес').fill(manual.fields.address);
+    await field(page, 'Шаблон').selectOption({ label: 'Jack Quiz · Блиц' });
+    await expect(field(page, 'Время начала')).toHaveValue('19:30');
+    await expect(field(page, 'Площадка')).toHaveValue('Токио-City');
+    await expect(field(page, 'Стоимость, ₽')).toHaveValue('700');
+    await field(page, 'Дата игры').fill(saturday);
+    await field(page, 'Номер').fill('14');
+    await field(page, 'Выбрать площадку').selectOption({ label: 'ФаСоль · Невский проспект, 46' });
+    await field(page, 'Стоимость, ₽').fill('750');
+    await field(page, 'Лимит мест').fill('6');
     await tap('Сохранить черновик');
     await tap('Предпросмотр · 6');
     await expect(cards.filter({ hasText: 'К публикации' })).toHaveCount(6);
     await expect(cards).toHaveCount(6);
-    await expect(selected).toContainText('Состав 1/7');
+    await expect(selected).toContainText('Состав 1/2');
+    const blitz = cards.filter({ hasText: jack });
+    await expect(blitz.getByRole('heading')).toHaveText(jack);
+    await expect(blitz).toContainText('ФаСоль · Невский проспект, 46');
+    await expect(blitz).toContainText('750 ₽ с человека');
+    await expect(blitz).toContainText('Состав 0/6');
     expect(bot.post(north.id)).toEqual(original);
     const [response] = await Promise.all([
       page.waitForResponse(backend.url + '/api/v1' + a.path + '/schedule/publish'),
@@ -91,7 +104,14 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     const post = bot.post(north.id);
     expect(post.message.message_id).not.toBe(original.message.message_id);
     expect(bot.message(north.id, original.message.message_id)).toEqual(original.message);
-    expect(post.text).toContain('Ручная игра');
+    expect(post.text).toContain(jack);
+    const manualGame = published.find(g => g.conditions.title === jack)!;
+    expect(manualGame.conditions).toMatchObject({
+      organizer: 'Jack Quiz', series: 'Блиц', number: '14', venue: 'ФаСоль', address: 'Невский проспект, 46',
+      price: { unit: 'PER_PERSON', amountKopecks: 75000 },
+    });
+    expect(Date.parse(manualGame.conditions.startsAt)).toBe(Date.parse(saturday + 'T19:30:00+03:00'));
+    expect(manualGame.roster.capacity).toBe(6);
     for (const game of published) {
       expect(post.text.includes(game.conditions.title)).toBe(pub.gameIds.includes(game.gameId));
     }
@@ -104,8 +124,8 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     for (const item of items) expect(pub.gameIds).toContain(item.selectedGameId);
     const id = items.find(item => item.conditions.title === title)!.selectedGameId!;
     const detail = () => a.api<Schema['GameDetail']>(a.path + '/games/' + id);
-    const initial = await detail();
-    expect(initial.management?.capacity).toBe(7);
+    expect(new Set(items.map(item => item.selectedGameId)).size).toBe(5);
+    expect(items.map(item => item.selectedGameId)).not.toContain(manualGame.gameId);
 
     const second = await browser.newPage();
     await second.clock.setFixedTime(backend.startedAt);
@@ -115,18 +135,45 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     await button(second, 'Найти игры').tap();
     await dialog(second).getByRole('article').filter({ hasText: title }).getByRole('checkbox').check();
     await button(second, 'Добавить в черновики · 1').tap();
+    await dialog(second).getByRole('article').filter({ hasText: title }).getByRole('button', { name: 'Изменить' }).tap();
+    await field(second, 'Минимум для брони').fill('1');
+    await field(second, 'Лимит мест').fill('1');
+    await field(second, 'Вести резерв').check();
+    await button(second, 'Сохранить черновик').tap();
     await button(second, 'Предпросмотр · 1').tap();
     await expect(dialog(second)).toContainText('Новое сообщение · Мосты');
     expect(bot.post(bridges.id)).toEqual(otherPost);
     await button(second, 'Опубликовать 1 игру в «Мосты»').tap();
     await expect(dialog(second)).toContainText('Запись открыта');
     await idle();
-    const confirmed = bot.post(bridges.id);
-    expect(confirmed.text).toContain(title);
-    expect(confirmed.text).not.toContain('Ручная игра');
+    expect(bot.post(bridges.id).text).toContain(title);
+    expect(bot.post(bridges.id).text).not.toContain('Jack Quiz');
     expect(bot.post(north.id)).toEqual(post);
     await second.close();
 
+    const secondGames = (await b.api<Schema['ManagedGames']>(b.path + '/manage/games')).items;
+    expect(secondGames).toHaveLength(3);
+    const otherId = secondGames.find(g => g.conditions.title === title)!.gameId;
+    expect(otherId).not.toBe(id);
+    const otherPath = b.path + '/games/' + otherId;
+    const otherDetail = () => b.api<Schema['GameDetail']>(otherPath);
+    // The same person has a seat in North and waits in Bridges.
+    await b.api(otherPath + '/registrations/me', 'PUT');
+    await a.api(otherPath + '/registrations/me', 'PUT');
+    const other = await otherDetail();
+    expect(other.lineup!.waitlist.map(p => p.displayName)).toEqual([dima.first_name]);
+    for (const user of north.players.slice(0, 2)) {
+      const actor = await login(backend.url, user, a.key);
+      await actor.api(a.path + '/games/' + id + '/registrations/me', 'PUT');
+      await actor.close();
+    }
+    await idle();
+    const initial = await detail();
+    expect(initial.game.roster).toEqual({ mainCount: 2, capacity: 2, waitingCount: 1 });
+    expect(initial.lineup!.waitlist.map(p => p.displayName)).toEqual([north.players[1].first_name]);
+    expect(await otherDetail()).toEqual(other);
+    const confirmed = bot.post(bridges.id);
+    const changeStart = bot.calls.length;
     await catalog('move');
     await catalog('move');
     await tap('Обновить расписание');
@@ -137,25 +184,33 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     await expect(modal).toContainText('Изменение отклонено');
     expect(await detail()).toEqual(initial);
     await catalog('revision');
+    await catalog('revision');
     await tap('Обновить расписание');
     await expect(modal).toContainText('Большой зал');
+    await expect(button(page, 'Принять изменение')).toHaveCount(1);
+    expect(bot.calls.slice(changeStart).filter(c => c.method === 'editMessageText')).toEqual([]);
     await tap('Принять изменение');
     await expect(modal).toContainText('Изменение принято');
     await idle();
     await backend.verifySlots(id, initial.game.conditions.startsAt);
     const moved = await detail();
     expect(moved.lineup).toEqual(initial.lineup);
-    expect(moved.game.roster).toMatchObject({ mainCount: 1, capacity: 7 });
-    expect(moved.management?.capacity).toBe(7);
+    expect(moved.game.roster).toEqual(initial.game.roster);
+    expect(moved.management?.capacity).toBe(2);
     expect(moved.game.conditions.venue).toBe('Большой зал');
     expect(bot.message(north.id, original.message.message_id)).toEqual(original.message);
     expect(bot.post(north.id, post.message.message_id).text).toContain('Большой зал');
+    expect(bot.calls.slice(changeStart).filter(c => c.method === 'editMessageText').map(c =>
+      [c.body.chat_id, c.body.message_id])).toEqual([[north.id, post.message.message_id]]);
     expect(Date.parse(moved.game.conditions.startsAt) - Date.parse(initial.game.conditions.startsAt)).toBe(3600_000);
     const notices = bot.calls.slice(start).filter(c => c.method === 'sendMessage' && c.body.text.includes('Изменения в игре'));
     expect(notices).toHaveLength(1);
     expect(notices[0].body.chat_id).toBe(north.id);
     expect(notices[0].body.text).toContain('20:30');
-    expect(notices[0].body.text).toContain('tg://user?id=' + dima.id);
+    for (const user of [dima, ...north.players.slice(0, 2)]) {
+      expect(notices[0].body.text).toContain('tg://user?id=' + user.id);
+    }
+    expect(notices[0].body.text).not.toContain('tg://user?id=' + bridges.captain.id);
     const accepted = await schedule();
     expect(accepted).toHaveLength(8);
     for (const scenario of ['empty', 'broken'] as const) {
@@ -167,6 +222,11 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
       expect(current.items).toHaveLength(5);
       expect(await schedule()).toEqual(accepted);
       expect(await detail()).toEqual(moved);
+      if (scenario === 'empty') {
+        await tap('Найти игры');
+        await expect(modal).toContainText('Афиша пуста. Сохранены предыдущие данные.');
+        await tap('‹ Расписание');
+      }
     }
     // A failed import must keep the saved games visible and manual entry available.
     await tap('Найти игры');
@@ -181,6 +241,8 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     await expect(button(page, 'Принять изменение')).toHaveCount(0);
     expect(await detail()).toEqual(moved);
     expect(await schedule()).toEqual(accepted);
+    expect(await previous()).toEqual(before);
+    expect(await otherDetail()).toEqual(other);
     expect(bot.post(bridges.id)).toEqual(confirmed);
     await Promise.all([a.close(), b.close()]);
   });

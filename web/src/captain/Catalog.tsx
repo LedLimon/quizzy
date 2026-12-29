@@ -4,6 +4,7 @@ import { DraftBookingFields } from './DraftBookingFields';
 import { domain, emptyDraftBooking, priceText, readDraftBooking } from './form';
 import type { DraftBookingForm } from './form';
 import { MissingConditions } from './SchedulePreview';
+import { editionTitle } from './series';
 import { toInstant, when } from './time';
 
 type Event = Schema['CatalogEvent'];
@@ -169,7 +170,7 @@ export function Catalog({ api, team, settings, games, weeks, accessError, add, m
         });
         return <article className="cap-panel cap-game" key={id}>
           <small>{when(c.startsAt, event.timeZone)} · {event.timeZone}{event.favorite && ' · Избранное'}</small>
-          <h3>{c.title}{c.number && ' №' + c.number}</h3>
+          <h3>{editionTitle(c.title, c.number)}</h3>
           <p>{[c.organizer, c.series, c.league].filter(Boolean).join(' · ')}</p>
           <p>{c.format === 'ONLINE' ? ['Онлайн', c.instructions].filter(Boolean).join(' · ') :
             [c.format === 'OFFLINE' && 'Очно', c.venue, c.address].filter(Boolean).join(' · ')}</p>
@@ -183,7 +184,7 @@ export function Catalog({ api, team, settings, games, weeks, accessError, add, m
           {game?.status === 'PUBLISHED' ? <button className="action" onClick={() => openPublished(game)}>Уже в расписании</button>
             : selectable(event) ? <>
               <label className="cap-check">
-                <input type="checkbox" aria-label={'Выбрать «' + c.title + (c.number ? ' №' + c.number : '') + '»'}
+                <input type="checkbox" aria-label={'Выбрать «' + editionTitle(c.title, c.number) + '»'}
                   checked={selected.has(id)} onChange={e => {
                     const next = new Map(selected);
                     if (e.target.checked) next.set(id, { ...emptyDraftBooking, joinCreator: false });
