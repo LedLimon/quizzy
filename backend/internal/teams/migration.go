@@ -150,14 +150,35 @@ func replayMembership(ctx context.Context, tx pgx.Tx, oldID, newID int64) error 
 		User, Date, Update int64
 		Joined             bool
 	}
+	// Neither endpoint necessarily had a team or even a user when a leave
+	// arrived. Move the cursors under both locks and replay those for people
+	// discovered since. Keep the others to fence the first supergroup page.
+	_, err = tx.Exec(ctx, `WITH moved AS (
+			DELETE FROM telegram_member_departure WHERE chat_id=$1 RETURNING *
+		)
+		INSERT INTO telegram_member_departure AS d
+		SELECT $2,telegram_user_id,event_time,update_id FROM moved
+		ON CONFLICT (chat_id,telegram_user_id) DO UPDATE
+		SET event_time=excluded.event_time, update_id=excluded.update_id
+		WHERE (d.event_time,d.update_id)<(excluded.event_time,excluded.update_id)`, oldID, newID)
+	if err != nil {
+		return err
+	}
 	rows, err := tx.Query(ctx, `
 		WITH early AS (
 			DELETE FROM telegram_unbound_event WHERE chat_id IN ($1,$2) RETURNING *
+		), departed AS (
+			DELETE FROM telegram_member_departure d USING team t,team_member m,app_user u
+			WHERE d.chat_id=$2 AND t.chat_id=d.chat_id AND t.id=m.team_id
+				AND m.user_id=u.id AND u.telegram_user_id=d.telegram_user_id
+			RETURNING d.telegram_user_id,d.event_time,d.update_id
 		)
 		SELECT u.telegram_user_id,e.event_time,e.update_id,e.joined
 		FROM early e JOIN app_user u ON u.id=e.user_id
 		JOIN team_member m ON m.user_id=e.user_id JOIN team t ON t.id=m.team_id
-		WHERE t.chat_id=$2 ORDER BY e.event_time,e.update_id`, oldID, newID)
+		WHERE t.chat_id=$2
+		UNION ALL SELECT telegram_user_id,event_time,update_id,false FROM departed
+		ORDER BY event_time,update_id`, oldID, newID)
 	if err != nil {
 		return err
 	}
@@ -192,6 +213,12 @@ func discardEmptySetup(ctx context.Context, tx pgx.Tx, chatID int64) error {
 			return ErrChatConflict
 		}
 		if err != nil {
+			return err
+		}
+		// An automatic snapshot is also a setup artifact. A login, role
+		// change, registration or any other reference still vetoes cleanup.
+		if _, err := sub.Exec(ctx, `DELETE FROM team_member WHERE team_id=$1
+			AND discovered AND role='PLAYER' AND version=1 AND member_event_at IS NULL`, team); err != nil {
 			return err
 		}
 		if _, err := sub.Exec(ctx, "DELETE FROM team_member WHERE id=$1", member); err != nil {

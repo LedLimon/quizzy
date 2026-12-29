@@ -86,5 +86,8 @@ func (m Membership) IsMember(ctx context.Context, chatID, userID int64) (bool, e
 	if err != nil {
 		return false, err
 	}
+	if result.User.IsBot {
+		return false, unavailable
+	}
 	return result.present()
 }

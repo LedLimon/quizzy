@@ -32,7 +32,7 @@ func (c CallbackMember) Apply(ctx context.Context, tx pgx.Tx, teamID string, pre
 			// The callback already retries its savepoint on lock_not_available.
 			err = deactivateMember(ctx, tx, c.chatID, *c.candidate.memberID, c.candidate.version, c.checked, true)
 		} else {
-			_, err = advanceUnbound(ctx, tx, c.chatID)
+			err = absentOnFirstContact(ctx, tx, c.chatID, c.telegramID, c.checked)
 		}
 		if err != nil {
 			return m, "", err
@@ -45,7 +45,7 @@ func (c CallbackMember) Apply(ctx context.Context, tx pgx.Tx, teamID string, pre
 			return m, "", err
 		}
 		switch {
-		case current.memberID != nil && current.version == 1:
+		case current.memberID != nil && current.version == 1 && !current.hasEvent:
 			// A concurrent first press already established this membership.
 			c.candidate = current
 		case current.memberID != nil || current.version != c.candidate.version || name == "":
@@ -54,7 +54,7 @@ func (c CallbackMember) Apply(ctx context.Context, tx pgx.Tx, teamID string, pre
 	}
 	if c.candidate.memberID != nil {
 		err := tx.QueryRow(ctx, `
-			UPDATE team_member m SET verified_at=greatest(verified_at,$4), updated_at=now()
+			UPDATE team_member m SET discovered=false, verified_at=greatest(verified_at,$4), updated_at=now()
 			FROM app_user u WHERE m.id=$1 AND m.team_id=$2 AND m.version=$3 AND m.active
 				AND u.id=m.user_id AND u.telegram_user_id=$5 RETURNING m.id,m.user_id`,
 			*c.candidate.memberID, teamID, c.candidate.version, c.checked, c.telegramID).Scan(&m.MemberID, &userID)

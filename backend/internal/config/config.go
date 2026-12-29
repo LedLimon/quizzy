@@ -22,6 +22,8 @@ type Config struct {
 	HTTPAddr                string
 	DatabaseURL             string
 	TelegramBotToken        string
+	TelegramAPIID           int
+	TelegramAPIHash         string
 	TelegramBotUsername     string
 	TelegramUpdateMode      string
 	TelegramWebhookSecret   string
@@ -57,6 +59,14 @@ func Load(getenv func(string) string) (Config, error) {
 		PinFormat:             value("PIN_FORMAT", "rich"),
 	}
 	var err error
+	cfg.TelegramAPIHash = value("TELEGRAM_API_HASH", "")
+	if raw := value("TELEGRAM_API_ID", ""); raw != "" || cfg.TelegramAPIHash != "" {
+		id, err := strconv.ParseInt(raw, 10, 32)
+		if err != nil || id <= 0 || !regexp.MustCompile(`^[a-fA-F0-9]{32}$`).MatchString(cfg.TelegramAPIHash) {
+			return Config{}, errors.New("invalid TELEGRAM_API_ID or TELEGRAM_API_HASH")
+		}
+		cfg.TelegramAPIID = int(id)
+	}
 	cfg.DefaultTimeZone, err = time.LoadLocation(value("DEFAULT_TIME_ZONE", "Europe/Moscow"))
 	if err != nil || cfg.DefaultTimeZone == time.Local {
 		return Config{}, errors.New("invalid DEFAULT_TIME_ZONE")

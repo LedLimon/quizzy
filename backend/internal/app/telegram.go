@@ -48,6 +48,11 @@ func StartTelegram(ctx context.Context, mux *http.ServeMux, db *pgxpool.Pool, cf
 	signals := notifications.Worker(db)
 	ctx, cancel := context.WithCancel(ctx)
 	var group sync.WaitGroup
+	if cfg.TelegramAPIID != 0 && cfg.TelegramAPIHash != "" {
+		updates.Teams.ImportBotID = client.BotID
+		reader := telegram.NewParticipantWorker(db, client, cfg.TelegramAPIID, cfg.TelegramAPIHash)
+		group.Go(func() { reader.Run(ctx) })
+	}
 	if cfg.TelegramUpdateMode == "webhook" {
 		mux.HandleFunc("POST "+webhookPath, updates.Webhook(cfg.TelegramWebhookSecret))
 	} else {

@@ -97,6 +97,9 @@ func (s Sessions) Login(ctx context.Context, raw, key, target string) (Session, 
 	// No Telegram calls inside a transaction. A concurrent duplicate rolls
 	// back all changes (including profile and membership) before replay.
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if err := link.Lock(ctx, tx); err != nil {
+			return err
+		}
 		// Keep replay records through session expiry, then reclaim a bounded
 		// batch without blocking other logins on the same cleanup work.
 		if _, err := tx.Exec(ctx, `
