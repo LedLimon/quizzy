@@ -302,10 +302,31 @@ async function setup(page: Page) {
   return { queries, writes, games, sourceTask, catalog };
 }
 
+test('пять прямых афиш Петербурга и поиск организатора по привычному названию', async ({ page }) => {
+  const { catalog, queries, writes } = await setup(page);
+  const names = ['60 секунд', 'Шейкер Квиз', 'Squiz', 'Эйнштейн Party', 'Лига Индиго'];
+  catalog.sources = ['club60', 'shakerquiz', 'squiz', 'albertparty', 'ligaindigo']
+    .map(provider => ({ ...catalog.sources[0], provider }));
+  catalog.items.forEach((item, i) => { item.conditions.organizer = names[i]; });
+  await button(page, 'Найти игры').tap();
+  const statuses = dialog(page).getByLabel('Состояние источников');
+  for (const name of names) await expect(statuses).toContainText(name);
+  for (const [query, name] of [['сквиз', 'Squiz'], ['shaker', 'Шейкер Квиз'], ['Эйнштейн пати', 'Эйнштейн Party']]) {
+    await field(page, 'Организатор').fill(query);
+    const cards = dialog(page).getByRole('article');
+    await expect(cards).toHaveCount(1);
+    await expect(cards).toContainText(name);
+  }
+  expect(queries).toHaveLength(1);
+  expect(writes).toHaveLength(0);
+});
+
 test('фильтры, три игры из каталога, дубль, правка и общий выпуск с ручной игрой', async ({ page }) => {
   const { queries, writes, games } = await setup(page);
   await button(page, 'Найти игры').tap();
   await expect(dialog(page).getByRole('heading', { name: 'Найти игры' })).toBeVisible();
+  const cityLink = dialog(page).getByRole('link', { name: /Афиша Петербурга на FindQuiz/ });
+  await expect(cityLink).toHaveAttribute('href', 'https://spb.findquiz.ru/quiz/search');
   await expect(dialog(page)).toContainText('Сайт не обновился');
   await expect(dialog(page)).toContainText('21 дек.');
   await expect(dialog(page)).toContainText('Карточка пропала из афиши');
@@ -321,6 +342,7 @@ test('фильтры, три игры из каталога, дубль, пра�
   await field(page, 'Формат').selectOption('OFFLINE');
   await button(page, 'Найти').tap();
   await expect.poll(() => queries.length).toBe(2);
+  await expect(cityLink).toHaveCount(0);
   expect(Object.fromEntries(queries[1])).toEqual({
     city: 'Москва', league: 'Лига 1', format: 'OFFLINE',
     from: '2026-12-28T21:00:00.000Z', to: '2026-12-30T21:00:00.000Z',
@@ -329,6 +351,7 @@ test('фильтры, три игры из каталога, дубль, пра�
   await expect(dialog(page).getByRole('article')).toHaveCount(1);
   await field(page, 'Организатор').fill('');
   await field(page, 'Только избранное').check();
+  await expect(dialog(page)).toContainText('серии, которые команда уже публиковала');
   await expect(dialog(page).getByRole('article')).toHaveCount(2);
   await field(page, 'Только избранное').uncheck();
   await expect(dialog(page).getByRole('article').first()).toContainText('Музыка');

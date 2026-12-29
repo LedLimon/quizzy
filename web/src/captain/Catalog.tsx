@@ -21,7 +21,19 @@ type Props = {
   openPublished: (game: Schema['Game']) => void;
 };
 
-const providerNames: Record<string, string> = { club60: '60 секунд', findquiz: 'FindQuiz' };
+const providerNames: Record<string, string> = {
+  club60: '60 секунд', shakerquiz: 'Шейкер Квиз', squiz: 'Squiz',
+  albertparty: 'Эйнштейн Party', ligaindigo: 'Лига Индиго', findquiz: 'FindQuiz',
+};
+
+function matchesOrganizer(name: string | null | undefined, query: string) {
+  if (!query) return true;
+  const aliases = [name];
+  if (name === providerNames.squiz) aliases.push('Сквиз');
+  if (name === providerNames.shakerquiz) aliases.push('Shaker Quiz');
+  if (name === providerNames.albertparty) aliases.push('Эйнштейн Пати');
+  return aliases.some(alias => alias?.toLocaleLowerCase('ru').includes(query));
+}
 
 export function Catalog({ api, team, settings, games, weeks, accessError, add, manual, openPublished }: Props) {
   const { teamId, timeZone } = team;
@@ -72,7 +84,7 @@ export function Catalog({ api, team, settings, games, weeks, accessError, add, m
   });
   const organizerQuery = organizer.trim().toLocaleLowerCase('ru');
   const matches = [...items.values()].filter(event => (!favorites || event.favorite) &&
-    (!organizerQuery || event.conditions.organizer?.toLocaleLowerCase('ru').includes(organizerQuery)))
+    matchesOrganizer(event.conditions.organizer, organizerQuery))
     .sort((a, b) => Number(b.favorite) - Number(a.favorite) ||
       Date.parse(a.conditions.startsAt) - Date.parse(b.conditions.startsAt));
 
@@ -109,6 +121,8 @@ export function Catalog({ api, team, settings, games, weeks, accessError, add, m
       </select></label>
       <button className="action" type="submit">Найти</button>
     </form>
+    {(filters.city || settings.city).trim().toLocaleLowerCase('ru') === 'санкт-петербург' &&
+      <a href="https://spb.findquiz.ru/quiz/search" target="_blank" rel="noreferrer">Афиша Петербурга на FindQuiz ↗</a>}
     <button className="action" onClick={manual}>Создать вручную</button>
     {error && <p role="alert">{error}</p>}
     {error && !catalog && <button className="action" onClick={() => {
@@ -135,6 +149,7 @@ export function Catalog({ api, team, settings, games, weeks, accessError, add, m
           <input type="checkbox" checked={favorites} onChange={event => setFavorites(event.target.checked)} />
           Только избранное
         </label>
+        {favorites && <small>Здесь собраны серии, которые команда уже публиковала, и игры, отмеченные в настройках команды.</small>}
       </section>
       {matches.length === 0 && <p>По этим фильтрам игр нет.</p>}
       {matches.map(event => {

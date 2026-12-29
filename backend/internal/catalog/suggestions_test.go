@@ -175,7 +175,23 @@ func TestTeamSuggestions(t *testing.T) {
 	batch := fmt.Sprintf(`"drafts":[{"gameId":%q,"expectedVersion":2}]`, d.Game.ID)
 	var preview games.Preview
 	call(dima, "POST", north+"/schedule/preview", "{"+batch+"}", 200, &preview)
+	// Remove the manual preference so only a publication can mark this league.
+	if _, err := db.Exec(ctx, `UPDATE team_settings SET favorite_leagues='{}' WHERE team_id=$1`, testutil.North); err != nil {
+		t.Fatal(err)
+	}
+	call(dima, "GET", north+"/catalog?league=Кино", "", 200, &list)
+	if len(list.Items) != 1 || list.Items[0].Favorite {
+		t.Fatalf("preview counted as publication: %+v", list.Items)
+	}
 	call(dima, "POST", north+"/schedule/publish", "{"+batch+`,"expectedPreviewVersion":"`+preview.PreviewVersion+`"}`, 200, nil)
+	call(dima, "GET", north+"/catalog", "", 200, &list)
+	if len(list.Items) != 2 || list.Items[0].ID != id || !list.Items[0].Favorite || list.Items[1].Favorite {
+		t.Fatalf("published without booking: %+v", list.Items)
+	}
+	call(eva, "GET", bridges+"/catalog?league=Кино", "", 200, &list)
+	if len(list.Items) != 1 || list.Items[0].Favorite {
+		t.Fatalf("another team's publication: %+v", list.Items)
+	}
 	tasks := func() []booking.Task {
 		t.Helper()
 		var response struct{ Items []booking.Task }
@@ -285,4 +301,16 @@ func TestTeamSuggestions(t *testing.T) {
 		t.Fatal("reopened archived game")
 	}
 	check(`SELECT status='CANCELLED' AND details->>'venue'='Новый зал' AND roster_snapshot IS NOT NULL FROM game WHERE id=$1`, d.Game.ID)
+
+	// The publication remains in the team's history even after cancellation.
+	next := event
+	next.ExternalKey, next.Number, next.Title = "9", "9", "Следующая игра"
+	next.StartsAt, next.EventURL = start.Add(48*time.Hour), "https://example.org/game/9"
+	next.Organizer, next.League = " КЛУБ ", "кино"
+	other.Organizer, other.StartsAt = event.Organizer, start.Add(24*time.Hour)
+	run(next, other)
+	call(dima, "GET", north+"/catalog?from="+other.StartsAt.Format(time.RFC3339), "", 200, &list)
+	if len(list.Items) != 2 || list.Items[0].Conditions["title"] != next.Title || !list.Items[0].Favorite || list.Items[1].Favorite {
+		t.Fatalf("next edition after cancellation: %+v", list.Items)
+	}
 }
