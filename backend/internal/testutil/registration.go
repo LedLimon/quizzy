@@ -8,7 +8,8 @@ import (
 	"github.com/LedLimon/quizzy/backend/internal/storage"
 )
 
-// RegistrationGame provides the same last seat and delivered pin to both transports.
+// RegistrationGame provides the same last seat and delivered pin to both
+// transports. Allow automatic promotion and finish before the 48h results check.
 func RegistrationGame(t testing.TB) (*pgxpool.Pool, string) {
 	t.Helper()
 	ctx := t.Context()
@@ -31,7 +32,7 @@ func RegistrationGame(t testing.TB) (*pgxpool.Pool, string) {
 			SELECT s.id,1,t.chat_id FROM sent s JOIN team t ON t.id=s.team_id
 		)
 		INSERT INTO game(team_id,title,starts_at,time_zone,details,min_to_book,capacity,waitlist_enabled,reminders,status)
-		VALUES ($1,'Квиз',now()+interval '1 day','Europe/Moscow','{}',1,1,true,'{}','PUBLISHED')
+		VALUES ($1,'Квиз',now()+interval '25 hours','Europe/Moscow','{}',1,1,true,'{}','PUBLISHED')
 		RETURNING id`, North).Scan(&id)
 	if err != nil {
 		t.Fatal(err)

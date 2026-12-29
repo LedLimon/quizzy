@@ -32,9 +32,21 @@ func TestPublicationUpgrade(t *testing.T) {
 	}
 	testutil.TwoTeams(t, pool)
 	s := gameService(t, pool)
-	old := createGame(t, s, command(draftBody)).Game.ID
-	archive := createGame(t, s, command(draftBody)).Game.ID
-	draft := createGame(t, s, command(draftBody)).Game.ID
+	// Seed schema 29 directly. The current draft API also reads newer columns.
+	legacyDraft := func() string {
+		t.Helper()
+		var id string
+		err := pool.QueryRow(ctx, `INSERT INTO game(team_id,captain_id,title,starts_at,time_zone,details,
+			min_to_book,capacity,waitlist_enabled,reminders)
+			SELECT team_id,id,'Кино','2027-01-01 00:30:00+03','Europe/Moscow',
+				'{"format":"ONLINE","instructions":"В чате","price":{"unit":"UNKNOWN"}}',4,6,true,'{}'
+			FROM team_member WHERE team_id=$1 AND user_id=$2 RETURNING id`, testutil.North, testutil.Dima).Scan(&id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	old, archive, draft := legacyDraft(), legacyDraft(), legacyDraft()
 	for _, id := range []string{old, archive} {
 		execGameSQL(t, s, "UPDATE game SET status='PUBLISHED' WHERE id=$1", id)
 		seedLineup(t, s, id)
@@ -49,7 +61,9 @@ func TestPublicationUpgrade(t *testing.T) {
 	history := func() string {
 		t.Helper()
 		var result string
-		if err := pool.QueryRow(ctx, `SELECT jsonb_agg(r ORDER BY r.id)::text FROM registration r`).Scan(&result); err != nil {
+		// New nullable fields must not change the snapshot unless populated.
+		if err := pool.QueryRow(ctx, `SELECT jsonb_agg(jsonb_strip_nulls(to_jsonb(r)) ORDER BY r.id)::text
+			FROM registration r`).Scan(&result); err != nil {
 			t.Fatal(err)
 		}
 		return result

@@ -145,7 +145,7 @@ func (g *game) join(ctx context.Context, tx pgx.Tx, add *Addition, preview bool)
 		}
 	}
 
-	// If booking was reopened, older waiters have first claim on vacancies.
+	// Every earlier waiter has a claim, including each held seat exactly once.
 	r.Status = "MAIN"
 	if g.Roster.MainCount+g.Roster.WaitingCount >= g.Roster.Capacity {
 		if !g.Waitlist {
@@ -156,7 +156,7 @@ func (g *game) join(ctx context.Context, tx pgx.Tx, add *Addition, preview bool)
 	if preview {
 		return nil
 	}
-	if err := g.Promote(ctx, tx); err != nil {
+	if err := g.Allocate(ctx, tx); err != nil {
 		return err
 	}
 	g.Action = "REGISTRATION_JOINED"
@@ -224,7 +224,7 @@ func (s Service) ChangeLimits(ctx context.Context, cmd LimitsCommand) (RosterRes
 		switch {
 		case g.Version != cmd.ExpectedVersion:
 			return ErrVersion
-		case cmd.Capacity < g.Roster.MainCount:
+		case cmd.Capacity < g.OccupiedSeats():
 			return ErrCapacity
 		case cmd.Capacity < g.Minimum || g.OrganizerLimit != nil && cmd.Capacity > *g.OrganizerLimit:
 			return ErrInvalid
@@ -237,7 +237,7 @@ func (s Service) ChangeLimits(ctx context.Context, cmd LimitsCommand) (RosterRes
 		g.Capacity, g.Waitlist = cmd.Capacity, cmd.WaitlistEnabled
 		g.Version++
 		g.Roster.Capacity = g.EffectiveCapacity()
-		return g.Promote(ctx, tx)
+		return g.Allocate(ctx, tx)
 	})
 }
 
@@ -253,6 +253,8 @@ func (g *game) describe(ctx context.Context, tx pgx.Tx, manual bool) error {
 		}
 		if g.PromotionCount() > 0 {
 			g.Message += ". Место перешло первому из резерва"
+		} else if g.Allocated() {
+			g.Message += ". Место предложено следующему в резерве"
 		}
 	case r.Status == "WAITLIST":
 		var position int

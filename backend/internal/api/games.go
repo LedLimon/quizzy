@@ -192,7 +192,7 @@ func writeGameError(w http.ResponseWriter, err error) {
 	case errors.Is(err, games.ErrPinUnknown):
 		status, code, message = 409, "INVALID_STATE", "Обнови статус публикации и проверь сообщение в чате"
 	case errors.Is(err, roster.ErrCapacity):
-		status, code, message = 409, "CAPACITY_BELOW_ROSTER", "Лимит меньше текущего состава"
+		status, code, message = 409, "CAPACITY_BELOW_ROSTER", "Лимит меньше числа мест в составе и по действующим приглашениям"
 	case errors.Is(err, roster.ErrMinimumAboveSeats):
 		status, code, message = 422, "VALIDATION_ERROR", "Минимум превышает число подтверждённых мест"
 		fieldErrors = append(fieldErrors, map[string]string{"field": "fields.minToBook", "message": message})
