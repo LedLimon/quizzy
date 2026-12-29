@@ -694,3 +694,61 @@ test('Расширение состава, два архива и поздняя
   expect(await b.api(b1)).toEqual(foreign);
   await Promise.all([a.close(), b.close()]);
 });
+
+test('A01, A19 · подключение кнопкой и назначение до первого входа только в одной команде', async ({ backend, page }) => {
+  const { bot, webhook, idle, url } = backend;
+  let update = 0;
+  async function connect(team: typeof north, people: typeof north.players) {
+    const { id, title, type, admin } = team;
+    await membership(backend, team, ++update, botUser, 'administrator');
+    const [welcome] = bot.messagesIn(id);
+    const button = welcome.reply_markup!.inline_keyboard.flat()[0];
+    expect(button.text).toBe('Подключить команду');
+    await webhook(callbackUpdate(++update, welcome, admin, button.callback_data));
+    await idle();
+    const connected = bot.message(id, welcome.message_id)!;
+    expect(bot.messagesIn(id)).toHaveLength(1);
+    expect(connected.reply_markup?.inline_keyboard).toEqual([]);
+    const key = connected.text!.match(/\?startapp=([\w-]+)/)?.[1];
+    if (!key) throw new Error('В приветствии нет ссылки команды');
+    // Members become known from Telegram without opening the Mini App.
+    for (const user of people) {
+      await webhook({ update_id: ++update, chat_member: {
+        chat: { id, title, type }, date: Math.floor(Date.now() / 1000), from: admin,
+        old_chat_member: { user, status: 'left' }, new_chat_member: { user, status: 'member' },
+      } });
+    }
+    await idle();
+    return key;
+  }
+
+  const key = await connect(north, [dima, yulia, petya, north.players[2]]);
+  await connect(bridges, [dima]);
+  await openApp(page, url, north.admin, key);
+  const tap = (name: string) => page.getByRole('button', { name, exact: true }).tap();
+  await tap('Назначить капитанов · Север');
+  await tap('Выбрать всех');
+  for (const user of [yulia, petya]) await page.getByRole('checkbox', { name: user.first_name }).uncheck();
+  await tap('Проверить изменения · 2');
+  await expect(page.getByRole('dialog')).toContainText('Станут капитанами · 2');
+  await tap('Подтвердить');
+  await expect(page.getByRole('dialog')).toContainText('Список капитанов сохранён');
+
+  const first = await login(url, dima, key);
+  try {
+    const { teams } = await first.api<Schema['Me']>('/me');
+    const a = teams.find(t => t.teamName === north.title)!;
+    const b = teams.find(t => t.teamName === bridges.title)!;
+    expect(a).toMatchObject({ role: 'CAPTAIN', canManageTeam: true });
+    expect(b).toMatchObject({ role: 'PLAYER', canManageTeam: false });
+    await first.api('/teams/' + b.teamId + '/members', 'GET', undefined, 403);
+    const response = await page.request.get(url + '/api/v1/teams/' + a.teamId + '/members');
+    expect(response.status()).toBe(200);
+    const members: Schema['Members'] = await response.json();
+    expect(members.items.filter(m => m.role === 'PLAYER').map(m => m.displayName).sort()).toEqual(['Петя', 'Юля']);
+    expect(members.items.filter(m => m.role === 'CAPTAIN').map(m => m.displayName).sort())
+      .toEqual([dima.first_name, north.players[2].first_name]);
+  } finally {
+    await first.close();
+  }
+});
