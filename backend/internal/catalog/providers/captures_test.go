@@ -36,6 +36,7 @@ func TestCapturedPetersburg(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := club60Day(t, *day)
+	var firstCards int
 	for pass := 0; pass < 2; pass++ {
 		suffix := fmt.Sprintf("-%d.html", pass+1)
 		at := start.Add(time.Duration(pass) * 3 * time.Hour)
@@ -61,17 +62,37 @@ func TestCapturedPetersburg(t *testing.T) {
 				continue
 			}
 			var status, warnings string
-			var found, changed, cards, priced int
+			var found, changed, cards, versions, priced int
 			if err := db.QueryRow(ctx, `SELECT status,warnings::text,found,changed,
 				(SELECT count(DISTINCT catalog_event_id) FROM source_event WHERE provider=$1),
+				(SELECT count(*) FROM source_event_version WHERE provider=$1),
 				(SELECT count(*) FROM source_event WHERE provider=$1 AND data->'Price'->>'AmountKopecks' IS NOT NULL)
-				FROM import_run WHERE provider=$1 AND started_at=$2`, code, at).Scan(&status, &warnings, &found, &changed, &cards, &priced); err != nil {
+				FROM import_run WHERE provider=$1 AND started_at=$2`, code, at).Scan(&status, &warnings, &found, &changed, &cards, &versions, &priced); err != nil {
 				t.Fatal(err)
 			}
-			t.Logf("%s #%d %s found=%d changed=%d cards=%d priced=%d warnings=%.250s", code, pass+1, status, found, changed, cards, priced, warnings)
-			if status != "OK" || found != cards || pass == 1 && changed != 0 {
+			t.Logf("%s #%d %s found=%d changed=%d cards=%d versions=%d priced=%d warnings=%.250s",
+				code, pass+1, status, found, changed, cards, versions, priced, warnings)
+			wantStatus := "OK"
+			if found == 0 {
+				wantStatus = "EMPTY"
+			}
+			if status != wantStatus || warnings != "[]" || found != cards || versions != cards || pass == 1 && changed != 0 {
 				t.Error(code, "unexpected import result")
 			}
+		}
+		// Different providers can share a card. Count the whole catalog as
+		// well as source links so an orphaned duplicate cannot go unnoticed.
+		var cards, linked int
+		if err := db.QueryRow(ctx, `SELECT count(*), (SELECT count(DISTINCT catalog_event_id) FROM source_event)
+			FROM catalog_event`).Scan(&cards, &linked); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("pass %d: catalog=%d linked=%d", pass+1, cards, linked)
+		if pass == 0 {
+			firstCards = cards
+		}
+		if cards != linked || cards != firstCards {
+			t.Error("catalog size or source links changed")
 		}
 	}
 }

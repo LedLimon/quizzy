@@ -42,6 +42,12 @@ func TestSetupWithoutPin(t *testing.T) {
 		case "/bottest/sendMessage":
 			replies = append(replies, chatID+" "+r.PostFormValue("text"))
 			return reply(`{"message_id":83}`)
+		case "/bottest/editMessageText":
+			if chatID != "-1" || r.PostFormValue("message_id") != "83" || r.PostFormValue("reply_markup") != `{"inline_keyboard":[]}` {
+				t.Fatal("manual setup did not replace the welcome button")
+			}
+			replies = append(replies, chatID+" "+r.PostFormValue("text"))
+			return reply(`{"message_id":83}`)
 		case "/bottest/pinChatMessage", "/bottest/unpinChatMessage":
 			t.Fatalf("setup changed a pin: %s", r.URL.Path)
 		default:
@@ -84,8 +90,8 @@ func TestSetupWithoutPin(t *testing.T) {
 	}
 	process(added)
 	check("SELECT NOT EXISTS (SELECT FROM team) AND NOT EXISTS (SELECT FROM team_member)")
-	if len(replies) != 0 {
-		t.Fatal("adding the bot sent a message")
+	if len(replies) != 1 || !strings.HasPrefix(replies[0], "-1 👋 Привет! Я Quizzy.") {
+		t.Fatalf("expected a welcome before setup, got %q", replies)
 	}
 	if text := setup(2, -3, 3); strings.Contains(text, "startapp") || !strings.Contains(text, "администратора") {
 		t.Fatalf("unexpected reply to a regular member: %q", text)

@@ -60,6 +60,8 @@ func (c Connector) Setup(ctx context.Context, chatID, actorID int64) (Team, erro
 type SetupPlan struct {
 	chatID, actorID int64
 	origin          int64
+	firstOnly       bool
+	botUpdate       *int64
 	info            SetupInfo
 	checked         time.Time
 	candidate       setupCandidate
@@ -78,6 +80,16 @@ const admins = `
 	WHERE t.chat_id = $1 AND m.active AND m.role = 'ADMIN' ORDER BY m.id`
 
 func (c Connector) PrepareSetup(ctx context.Context, chatID, actorID int64) (SetupPlan, error) {
+	return c.prepareSetup(ctx, chatID, actorID, false)
+}
+
+// PrepareFirstSetup uses the same Telegram and membership checks as /setup,
+// but a button cannot inspect, revoke or recover an existing team's roles.
+func (c Connector) PrepareFirstSetup(ctx context.Context, chatID, actorID int64) (SetupPlan, error) {
+	return c.prepareSetup(ctx, chatID, actorID, true)
+}
+
+func (c Connector) prepareSetup(ctx context.Context, chatID, actorID int64, firstOnly bool) (SetupPlan, error) {
 	if chatID >= 0 || actorID <= 0 {
 		return SetupPlan{}, ErrRoleRequired
 	}
@@ -85,13 +97,28 @@ func (c Connector) PrepareSetup(ctx context.Context, chatID, actorID int64) (Set
 	if err != nil {
 		return SetupPlan{}, err
 	}
-	rows, err := c.Pool.Query(ctx, admins, chatID)
-	if err != nil {
-		return SetupPlan{}, err
-	}
-	current, err := pgx.CollectRows(rows, pgx.RowToStructByPos[admin])
-	if err != nil {
-		return SetupPlan{}, err
+	var current []admin
+	var botUpdate *int64
+	if firstOnly {
+		// A promotion may be visible to getChatMember before its update
+		// reaches the inbox. Remember which observation predates the check.
+		err = c.Pool.QueryRow(ctx, `SELECT (SELECT update_id FROM telegram_unbound_bot WHERE chat_id=$1)
+			WHERE NOT EXISTS (SELECT FROM team WHERE chat_id=$1)`, chatID).Scan(&botUpdate)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return SetupPlan{}, ErrNotFound
+		}
+		if err != nil {
+			return SetupPlan{}, err
+		}
+	} else {
+		rows, err := c.Pool.Query(ctx, admins, chatID)
+		if err != nil {
+			return SetupPlan{}, err
+		}
+		current, err = pgx.CollectRows(rows, pgx.RowToStructByPos[admin])
+		if err != nil {
+			return SetupPlan{}, err
+		}
 	}
 	candidate, err := readCandidate(ctx, c.Pool, chatID, actorID)
 	if err != nil {
@@ -99,7 +126,7 @@ func (c Connector) PrepareSetup(ctx context.Context, chatID, actorID int64) (Set
 	}
 	checked := c.Now()
 	info, err := c.Telegram.CheckSetup(ctx, chatID, actorID)
-	if errors.Is(err, ErrBotRights) {
+	if !firstOnly && errors.Is(err, ErrBotRights) {
 		// A direct check can also discover a missed my_chat_member event.
 		_, saveErr := c.Pool.Exec(ctx, `
 			UPDATE team SET bot_can_deliver = false, bot_can_send = $3, bot_checked_at = $2,
@@ -115,6 +142,7 @@ func (c Connector) PrepareSetup(ctx context.Context, chatID, actorID int64) (Set
 		return SetupPlan{}, err
 	}
 	p := SetupPlan{chatID: chatID, actorID: actorID, origin: origin,
+		firstOnly: firstOnly, botUpdate: botUpdate,
 		info: info, checked: checked, candidate: candidate,
 		timeZone: "Europe/Moscow"}
 	if c.DefaultTimeZone != nil {
@@ -176,14 +204,18 @@ func (p SetupPlan) Apply(ctx context.Context, tx pgx.Tx) (Team, error) {
 			INSERT INTO team(chat_id, name, public_key, bot_checked_at, time_zone, migrated_from_chat_id)
 			SELECT $1, $2, $3, $4, $5, (SELECT old_chat_id FROM telegram_chat_migration WHERE new_chat_id=$1)
 			WHERE NOT EXISTS (SELECT FROM telegram_unbound_bot WHERE chat_id=$1 AND NOT can_deliver
-				AND to_timestamp(event_time) >= date_trunc('second', $4::timestamptz))
-			RETURNING id`, t.ChatID, t.Name, t.PublicKey, p.checked, p.timeZone).Scan(&t.ID)
+				AND update_id IS DISTINCT FROM $6::bigint
+				AND ($6 IS NOT NULL OR to_timestamp(event_time) >= date_trunc('second', $4::timestamptz)))
+			RETURNING id`, t.ChatID, t.Name, t.PublicKey, p.checked, p.timeZone, p.botUpdate).Scan(&t.ID)
 		if errors.Is(err, pgx.ErrNoRows) {
+			if p.firstOnly {
+				return Team{}, ErrBotRights
+			}
 			return Team{}, ErrUnavailable
 		}
 	case err != nil:
 		return Team{}, err
-	case status != "ACTIVE":
+	case p.firstOnly || status != "ACTIVE":
 		return Team{}, ErrNotFound
 	case lostRights:
 		return Team{}, ErrUnavailable
@@ -296,7 +328,8 @@ func BotPermissions(ctx context.Context, tx pgx.Tx, chatID, date, updateID int64
 	_, err := tx.Exec(ctx, `
 		INSERT INTO telegram_unbound_bot AS b(chat_id,event_time,update_id,can_deliver,can_send)
 		SELECT $1,$2,$3,$4,$5 WHERE NOT EXISTS (
-			SELECT FROM telegram_chat_migration WHERE $1 IN (old_chat_id,new_chat_id))
+			SELECT FROM telegram_chat_migration WHERE $1=old_chat_id OR
+				($1=new_chat_id AND EXISTS (SELECT FROM team WHERE chat_id=$1)))
 		ON CONFLICT (chat_id) DO UPDATE SET event_time=excluded.event_time, update_id=excluded.update_id,
 			can_deliver=excluded.can_deliver, can_send=excluded.can_send
 		WHERE (b.event_time,b.update_id) < (excluded.event_time,excluded.update_id)`,

@@ -39,7 +39,7 @@ func (s Updates) processCallback(ctx context.Context, id int64, attempt int, e e
 			for {
 				err = pgx.BeginFunc(ctx, tx, func(sub pgx.Tx) error {
 					var applyErr error
-					answer, applyErr = s.applyCallback(ctx, sub, plan, e, received)
+					answer, applyErr = s.applyCallback(ctx, sub, id, plan, e, received)
 					return applyErr
 				})
 				var busy *pgconn.PgError
@@ -60,6 +60,9 @@ func (s Updates) processCallback(ctx context.Context, id int64, attempt int, e e
 				}
 				diagnostics.Failure("", "callback", err)
 				answer = s.refusal("Не удалось изменить запись. Попробуй ещё раз")
+				if isSetupButton(e.Data) {
+					answer = retrySetup
+				}
 			}
 			e = event{CallbackID: e.CallbackID, Answer: answer}
 			_, err = tx.Exec(ctx, "UPDATE telegram_inbox SET payload=$2,callback_answer=$3 WHERE update_id=$1", id, e, answer)
@@ -113,15 +116,20 @@ func (s Updates) answerCallback(ctx context.Context, id, answer string) error {
 }
 
 type callbackPlan struct {
-	rejection string
-	gameID    string
-	offerID   string
-	member    teams.CallbackMember
-	present   bool
-	name      string
+	rejection  string
+	setup      *teams.SetupPlan
+	welcomeKey string
+	gameID     string
+	offerID    string
+	member     teams.CallbackMember
+	present    bool
+	name       string
 }
 
 func (s Updates) prepareCallback(ctx context.Context, e event) (callbackPlan, error) {
+	if isSetupButton(e.Data) {
+		return s.prepareWelcome(ctx, e)
+	}
 	if e.Date <= 0 || e.ChatID >= 0 || e.UserID <= 0 || e.MessageID <= 0 || len(e.Data) != 34 ||
 		(e.Data[:2] != "j:" && e.Data[:2] != "l:" && e.Data[:2] != "a:" && e.Data[:2] != "d:") {
 		return callbackPlan{rejection: staleButton}, nil
@@ -159,15 +167,24 @@ func (s Updates) prepareCallback(ctx context.Context, e event) (callbackPlan, er
 	return p, nil
 }
 
-func (s Updates) applyCallback(ctx context.Context, tx pgx.Tx, p callbackPlan, e event, received time.Time) (string, error) {
+func (s Updates) applyCallback(ctx context.Context, tx pgx.Tx, id int64, p callbackPlan, e event, received time.Time) (string, error) {
 	if p.rejection != "" {
+		if isSetupButton(e.Data) {
+			return p.rejection, nil
+		}
 		return s.refusal(p.rejection), nil
 	}
 	if err := teams.LockChat(ctx, tx, e.ChatID); err != nil {
 		if errors.Is(err, teams.ErrChatConflict) || errors.Is(err, teams.ErrNotFound) || errors.Is(err, teams.ErrUnavailable) {
+			if p.setup != nil {
+				return staleWelcome, nil
+			}
 			return s.refusal(staleButton), nil
 		}
 		return "", err
+	}
+	if p.setup != nil {
+		return applyWelcome(ctx, tx, id, p, e)
 	}
 	var team, status, booking, date string
 	var publication *string

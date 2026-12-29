@@ -97,9 +97,12 @@ const starterGroups: StarterGroup[] = [
   ] },
 ];
 
-export function editionTitle(title: string, number: string) {
-  const suffix = number.trim().replace(/^[№#]\s*/, '');
-  return suffix ? title + ' №' + suffix : title;
+export function editionTitle(title: string, number: string | null) {
+  const suffix = number?.trim().replace(/^[№#]\s*/, '');
+  if (!suffix) return title;
+  const name = title.trimEnd();
+  if (name.endsWith(suffix) && /[№#]\s*$/.test(name.slice(0, -suffix.length))) return title;
+  return title + ' №' + suffix;
 }
 
 function normalized(value: string) {

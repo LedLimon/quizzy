@@ -1,5 +1,6 @@
 import type { Schema } from '../api/client';
 import { domain, priceText } from './form';
+import { editionTitle } from './series';
 import { when } from './time';
 
 type Game = Schema['Game'];
@@ -37,7 +38,7 @@ export function GameSummary({ game, games }: { game: Game; games: Game[] }) {
   const host = c.organizerUrl && domain(c.organizerUrl);
   return <>
     <small>{when(c.startsAt, timeZone)}{c.endsAt && ' — ' + when(c.endsAt, timeZone)} · {timeZone}</small>
-    <h3>{c.title}{c.number && ' №' + c.number}</h3>
+    <h3>{editionTitle(c.title, c.number)}</h3>
     <p>{c.format === 'ONLINE' ? 'Онлайн · ' + c.instructions : [c.venue, c.address].filter(Boolean).join(' · ')}</p>
     <p>{priceText(c.price)}</p>
     {c.price.sourceText && <details><summary>Исходный текст о цене</summary>{c.price.sourceText}</details>}

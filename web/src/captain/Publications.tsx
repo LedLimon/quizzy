@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { Schema } from '../api/client';
+import { editionTitle } from './series';
 import { when } from './time';
 
 type Publication = Schema['PublicationRecord'];
@@ -30,7 +31,7 @@ export function Publications({ items, selected, select, games, zone, refresh, re
     const game = byId.get(id);
     if (!game) return 'Игра ' + id.slice(-8);
     const { startsAt, title, number } = game.conditions;
-    return when(startsAt, game.timeZone) + ' · ' + title + (number ? ' №' + number : '');
+    return when(startsAt, game.timeZone) + ' · ' + editionTitle(title, number);
   }
   return <section className="cap-panel cap-delivery" aria-label="Публикации">
     <h2>Публикации · {items.length}</h2>
