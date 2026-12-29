@@ -79,6 +79,15 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     await field(page, 'Лимит мест').fill('6');
     await tap('Сохранить черновик');
     await tap('Предпросмотр · 6');
+    const previewPost = modal.getByRole('group', { name: 'Предпросмотр сообщения в Telegram' });
+    await expect(previewPost.getByText('Записаться', { exact: true })).toHaveCount(6);
+    await expect(previewPost.getByText('Выписаться', { exact: true })).toHaveCount(6);
+    await expect(previewPost.getByRole('button')).toHaveCount(0);
+    await expect(previewPost.locator('img[src*="club60"]')).toHaveCount(1);
+    await expect(previewPost.locator('img[src*="microphone"]')).toHaveCount(1);
+    await expect.poll(() => previewPost.locator('img').evaluateAll(imgs =>
+      imgs.every(img => img instanceof HTMLImageElement && img.naturalWidth === 960))).toBe(true);
+    expect(await previewPost.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
     await expect(cards.filter({ hasText: 'К публикации' })).toHaveCount(6);
     await expect(cards).toHaveCount(6);
     await expect(selected).toContainText('Состав 1/2');
@@ -106,6 +115,10 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     expect(published).toHaveLength(8);
     expect(published.every(g => g.status === 'PUBLISHED')).toBe(true);
     const post = bot.post(north.id);
+    const artwork = post.message.rich_message!.blocks.flatMap(b => b.photo ? [b.photo.media] : []);
+    expect(artwork).toEqual(['attach://club60_0', 'attach://microphone_5']);
+    expect(post.buttons.filter(b => b.text === 'Записаться')).toHaveLength(6);
+    expect(post.buttons.filter(b => b.text === 'Выписаться')).toHaveLength(6);
     expect(post.message.message_id).not.toBe(original.message.message_id);
     expect(bot.message(north.id, original.message.message_id)).toEqual(original.message);
     expect(post.text).toContain(jack);

@@ -22,7 +22,7 @@ func TestSchedulePreservesGameZone(t *testing.T) {
 			t.Errorf("game %s lost its original city %s", g.ID, want)
 		}
 	}
-	for _, want := range []string{"01.01 00:30 · Кино", "Europe/Moscow", "Asia/Yekaterinburg"} {
+	for _, want := range []string{"Кино\n📅 Пт, 1 января · 00:30 · Europe/Moscow", "Новая\n📅 Пт, 1 января · 02:30 · Asia/Yekaterinburg"} {
 		if !strings.Contains(p.PinText, want) {
 			t.Errorf("missing %q in mixed-zone pin %s", want, p.PinText)
 		}

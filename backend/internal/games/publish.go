@@ -21,16 +21,17 @@ import (
 )
 
 type Preview struct {
-	Scope          string            `json:"scope,omitempty"`
-	TeamID         string            `json:"teamId"`
-	TeamName       string            `json:"teamName"`
-	PreviewVersion string            `json:"previewVersion"`
-	Games          []Game            `json:"games"`
-	PinText        string            `json:"pinText"`
-	PinSize        *telegram.PinSize `json:"pinSize,omitempty"`
-	AsOf           *time.Time        `json:"asOf,omitempty"`
-	Compact        bool              `json:"compact"`
-	Warnings       []string          `json:"warnings"`
+	Scope          string             `json:"scope,omitempty"`
+	TeamID         string             `json:"teamId"`
+	TeamName       string             `json:"teamName"`
+	PreviewVersion string             `json:"previewVersion"`
+	Games          []Game             `json:"games"`
+	PinText        string             `json:"pinText"`
+	PinCards       []telegram.PinCard `json:"pinCards,omitempty"`
+	PinSize        *telegram.PinSize  `json:"pinSize,omitempty"`
+	AsOf           *time.Time         `json:"asOf,omitempty"`
+	Compact        bool               `json:"compact"`
+	Warnings       []string           `json:"warnings"`
 }
 
 // The ID and delivery are absent only on pre-migration command replays.

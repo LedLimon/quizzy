@@ -2082,6 +2082,31 @@ components:
         previewVersion: {type: string, minLength: 1}
         games: {type: array, minItems: 1, items: {$ref: '#/components/schemas/Game'}}
         pinText: {type: string, minLength: 1}
+        pinCards:
+          description: >-
+            Строки сообщения и подписи кнопок в порядке игр после сокращения.
+            В текстовом режиме все строки кнопок находятся под списком.
+            В прежних ответах доступен только pinText.
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [lines]
+            properties:
+              cover:
+                description: Имя локальной обложки, общей для соседних игр с одинаковой иллюстрацией.
+                type: string
+                pattern: '^[a-z0-9]+$'
+              lines:
+                type: array
+                minItems: 1
+                items:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    bold: {type: string, description: Выделенное начало строки}
+                    text: {type: string, description: Обычный текст после выделенной части}
+              buttons: {type: array, items: {type: string, minLength: 1}}
         asOf:
           description: Время проверки выбранных черновиков. Может отсутствовать в ранее сохранённом ответе.
           $ref: '#/components/schemas/Instant'

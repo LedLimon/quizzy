@@ -33,7 +33,11 @@ type Message = {
   message_id: number;
   chat: { id: number };
   text?: string;
-  rich_message?: { blocks: { text?: string; buttons?: Button[] }[] };
+  rich_message?: { blocks: {
+    text?: string | (string | { type: 'bold'; text: string })[];
+    buttons?: Button[];
+    photo?: { type: 'photo'; media: string };
+  }[] };
   reply_markup?: { inline_keyboard: Button[][] };
 };
 type Call = { method: string; body: {
@@ -111,7 +115,8 @@ async function telegram() {
           m.reply_markup?.inline_keyboard.flat().some(button => button.url)));
       if (!message) throw new Error(`Missing publication in chat ${chat}, message ${id ?? 'latest'}`);
       const blocks = message.rich_message?.blocks;
-      const text = message.text ?? blocks!.map(b => b.text).join('\n');
+      const text = message.text ?? blocks!.map(b => Array.isArray(b.text)
+        ? b.text.map(part => typeof part === 'string' ? part : part.text).join('') : b.text).join('\n');
       const buttons = message.reply_markup?.inline_keyboard.flat() ?? blocks!.flatMap(b => b.buttons ?? []);
       const key = new URL(buttons.find(b => b.url)!.url!).searchParams.get('startapp')!;
       expect(key).toBeTruthy();

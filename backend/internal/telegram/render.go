@@ -23,13 +23,12 @@ const (
 	PinText PinFormat = "text"
 	PinRich PinFormat = "rich"
 
-	pinDays             = 14
+	pinMediaLimit       = 50
 	pinTextLimit        = 4096
 	pinRichTextLimit    = 32768
 	pinRichBlockLimit   = 500
 	pinInlineLimit      = 100
 	pinCompactTitleSize = 64
-	pinButtonTitleSize  = 24
 )
 
 var (
@@ -37,8 +36,7 @@ var (
 	pinAppLink     = regexp.MustCompile(`^https://t\.me/\w+/\w+\?startapp=[\w-]+$`)
 )
 
-// PinSchedule uses the team's calendar for the heading. Only selecting
-// drafts is limited to 14 days. A later move may extend the displayed range.
+// Only draft selection is limited to 14 days. Later moves can extend the schedule.
 type PinSchedule struct {
 	PeriodStart time.Time
 	MyGamesURL  string
@@ -54,6 +52,9 @@ type PinGame struct {
 	StartsAt       time.Time
 	EndsAt         time.Time // An ongoing game may have started before local midnight.
 	Title          string
+	Organizer      string
+	City           string
+	Icon           string
 	Status         string
 	Capacity       int
 	Main           []string
@@ -76,6 +77,7 @@ type PinSize struct {
 type PinPayload struct {
 	Closed      bool            `json:"-"`
 	Size        PinSize         `json:"-"`
+	Cards       []PinCard       `json:"-"`
 	PreviewText string          `json:"-"`
 	Compact     bool            `json:"-"`
 	Text        string          `json:"text,omitempty"`
@@ -95,17 +97,40 @@ type PinRichMessage struct {
 
 type PinRichBlock struct {
 	Type    string      `json:"type"`
-	Text    string      `json:"text,omitempty"`
+	Text    []any       `json:"text,omitempty"`
+	Photo   *pinPhoto   `json:"photo,omitempty"`
+	Align   string      `json:"align,omitempty"`
 	Buttons []PinButton `json:"buttons,omitempty"`
 }
 
+type pinPhoto struct {
+	Type  string `json:"type"`
+	Media string `json:"media"`
+}
+
 type PinButton struct {
+	Style        string `json:"style,omitempty"`
 	Text         string `json:"text"`
 	CallbackData string `json:"callback_data,omitempty"`
 	URL          string `json:"url,omitempty"`
 }
 
+// PinCard is the public preview. Keep callbacks, URLs and Bot API markup
+// out of it. Lines are literal text in both the Mini App and the chat.
+type PinCard struct {
+	Cover   string    `json:"cover,omitempty"`
+	Lines   []PinLine `json:"lines"`
+	Buttons []string  `json:"buttons,omitempty"`
+}
+
+type PinLine struct {
+	Bold string `json:"bold,omitempty"`
+	Text string `json:"text,omitempty"`
+}
+
 type pinEntry struct {
+	cover                               string
+	shortWhen                           string
 	when, title, status, seats, reserve string
 	details, mainNames, reserveNames    string
 	buttons                             []PinButton
@@ -124,7 +149,6 @@ func Render(schedule PinSchedule, format PinFormat) (PinPayload, error) {
 	year, month, day := schedule.PeriodStart.Date()
 	location := schedule.PeriodStart.Location()
 	start := time.Date(year, month, day, 0, 0, 0, 0, location)
-	last := start.AddDate(0, 0, pinDays-1)
 	games := slices.Clone(schedule.Games)
 	slices.SortFunc(games, func(a, b PinGame) int {
 		return cmp.Or(a.StartsAt.Compare(b.StartsAt), strings.Compare(a.ID, b.ID))
@@ -132,7 +156,9 @@ func Render(schedule PinSchedule, format PinFormat) (PinPayload, error) {
 
 	entries := make([]pinEntry, 0, len(games))
 	seen := make(map[string]bool, len(games))
-	mixedZones := false
+	mixedZones := slices.ContainsFunc(games, func(g PinGame) bool {
+		return g.TimeZone != "" && g.TimeZone != location.String()
+	})
 	for _, game := range games {
 		id, err := pinCallbackID(game.ID)
 		if err != nil {
@@ -146,9 +172,6 @@ func Render(schedule PinSchedule, format PinFormat) (PinPayload, error) {
 		if game.StartsAt.IsZero() || (when.Before(start) && !game.EndsAt.After(start)) {
 			return PinPayload{}, fmt.Errorf("игра %q за пределами периода сообщения", id)
 		}
-		if when.After(last) {
-			last = when
-		}
 		title, status := pinDisplayText(game.Title), pinDisplayText(game.Status)
 		if title == "" || status == "" || game.Capacity < 1 {
 			return PinPayload{}, fmt.Errorf("для игры %q нужны название, статус и рабочий лимит", id)
@@ -160,28 +183,64 @@ func Render(schedule PinSchedule, format PinFormat) (PinPayload, error) {
 			if err != nil || game.TimeZone == "Local" {
 				return PinPayload{}, fmt.Errorf("неверная зона игры %q", id)
 			}
-			mixedZones = true
 			when = when.In(zone)
-			status += " · " + game.TimeZone
+		}
+		date := pinDate(when, start.Year())
+		shortDate := when.Format("02.01 15:04")
+		if when.Year() != start.Year() {
+			shortDate = when.Format("02.01.06 15:04")
+		}
+		if mixedZones {
+			date += " · " + when.Location().String()
+			shortDate += " · " + when.Location().String()
 		}
 		entry := pinEntry{
-			when:         when.Format("02.01 15:04"),
+			when:         date,
+			shortWhen:    shortDate,
 			title:        title,
 			status:       status,
 			seats:        fmt.Sprintf("%d/%d", len(game.Main), game.Capacity),
 			reserve:      fmt.Sprintf("Резерв · %d", len(game.Reserve)),
-			details:      pinDisplayList(game.Details, " · "),
+			details:      pinDisplayList(game.Details, "\n"),
 			mainNames:    pinDisplayList(game.Main, ", "),
 			reserveNames: pinDisplayList(game.Reserve, ", "),
 		}
-		entry.buttons = pinActions(game, id, entry, format)
+		if len(game.Reserve) == 0 {
+			switch {
+			case game.CanJoin && len(game.Main) < game.Capacity:
+				entry.reserve = fmt.Sprintf("Свободных мест · %d", game.Capacity-len(game.Main))
+			case !game.ReserveEnabled:
+				entry.reserve = "Резерв выключен"
+			case game.CanJoin:
+				entry.reserve = "Резерв открыт"
+			}
+		}
+		if format == PinRich {
+			entry.cover = pinCover(game)
+		}
+		if org := pinDisplayText(game.Organizer); org != "" && (entry.cover == "" || entry.cover == "bulb" || game.Icon != "") &&
+			!strings.Contains(strings.ToLower(title), strings.ToLower(org)) {
+			entry.title = org + " · " + title
+		}
+		prefix := ""
+		if format == PinText && len(games) > 1 {
+			prefix = fmt.Sprintf("%d · ", len(entries)+1)
+			entry.title = prefix + entry.title
+		}
+		entry.buttons = pinActions(game, id, prefix)
 		entries = append(entries, entry)
 	}
-	header := fmt.Sprintf("Квизы · %s–%s", start.Format("02.01.2006"), last.Format("02.01.2006"))
-	if mixedZones {
-		header += " · " + location.String()
+	return renderPin(entries, PinButton{Text: "Мои игры", URL: schedule.MyGamesURL}, format)
+}
+
+func pinDate(when time.Time, year int) string {
+	days := [...]string{"Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"}
+	months := [...]string{"", "января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"}
+	date := fmt.Sprintf("%s, %d %s", days[when.Weekday()], when.Day(), months[when.Month()])
+	if when.Year() != year {
+		date += when.Format(" 2006")
 	}
-	return renderPin(header, entries, PinButton{Text: "Мои игры", URL: schedule.MyGamesURL}, format)
+	return date + " · " + when.Format("15:04")
 }
 
 func pinCallbackID(id string) (string, error) {
@@ -196,27 +255,24 @@ func pinCallbackID(id string) (string, error) {
 	return id, nil
 }
 
-func pinActions(game PinGame, id string, entry pinEntry, format PinFormat) []PinButton {
+func pinActions(game PinGame, id, prefix string) []PinButton {
 	var buttons []PinButton
 	join, leave := "Записаться", "Выписаться"
 	// Match roster.Join: a pending offer still appears in the reserve.
 	if game.ReserveEnabled && len(game.Main)+len(game.Reserve) >= game.Capacity {
 		join = "В резерв"
 	}
-	if format == PinText {
-		label := entry.when + " " + shortenPinText(entry.title, pinButtonTitleSize)
-		join, leave = label+" +", label+" −"
-	}
+
 	if game.CanJoin {
-		buttons = append(buttons, PinButton{Text: join, CallbackData: "j:" + id})
+		buttons = append(buttons, PinButton{Text: prefix + join, Style: "success", CallbackData: "j:" + id})
 	}
 	if game.CanLeave {
-		buttons = append(buttons, PinButton{Text: leave, CallbackData: "l:" + id})
+		buttons = append(buttons, PinButton{Text: prefix + leave, CallbackData: "l:" + id})
 	}
 	return buttons
 }
 
-func renderPin(header string, entries []pinEntry, appButton PinButton, format PinFormat) (PinPayload, error) {
+func renderPin(entries []pinEntry, appButton PinButton, format PinFormat) (PinPayload, error) {
 	rows := make([][]PinButton, 0, len(entries)+1)
 	buttonCount := 1
 	for _, entry := range entries {
@@ -226,9 +282,21 @@ func renderPin(header string, entries []pinEntry, appButton PinButton, format Pi
 		}
 	}
 	rows = append(rows, []PinButton{appButton})
-	paragraphCount := 1 + len(entries)
-	if format == PinText && buttonCount > pinInlineLimit || format == PinRich && paragraphCount+len(rows) > pinRichBlockLimit {
+	if format == PinText && buttonCount > pinInlineLimit || format == PinRich && len(entries)+len(rows) > pinRichBlockLimit {
 		return PinPayload{}, ErrPinOverflow
+	}
+
+	// Optional photos never displace a game or its buttons. Consecutive
+	// games with the same artwork share one header.
+	budget := min(pinMediaLimit, pinRichBlockLimit-len(entries)-len(rows))
+	previous := ""
+	for i, entry := range entries {
+		if entry.cover == previous || budget <= 0 {
+			entries[i].cover = ""
+		} else {
+			budget--
+		}
+		previous = entry.cover
 	}
 
 	// Remove details first, then names in the roster, then shorten game titles.
@@ -240,8 +308,15 @@ func renderPin(header string, entries []pinEntry, appButton PinButton, format Pi
 		{},
 		{shortTitles: true},
 	} {
-		paragraphs := pinParagraphs(header, entries, fields.details, fields.names, fields.shortTitles)
-		preview := strings.Join(paragraphs, "\n\n")
+		var cards []PinCard
+		for _, entry := range entries {
+			card := entry.card(fields.details, fields.names, fields.shortTitles)
+			cards = append(cards, card)
+		}
+		if len(entries) == 0 {
+			cards = []PinCard{{Lines: []PinLine{{Bold: "Запись закрыта"}}}}
+		}
+		preview := pinText(cards, false)
 		size := PinSize{Format: format}
 		if format == PinText {
 			size.Used, size.Limit = pinUTF16Length(preview), pinTextLimit
@@ -251,53 +326,87 @@ func renderPin(header string, entries []pinEntry, appButton PinButton, format Pi
 		if size.Used > size.Limit {
 			continue
 		}
-		payload := PinPayload{Closed: len(entries) == 0, PreviewText: preview, Compact: !fields.details, Size: size}
+		payload := PinPayload{Closed: len(entries) == 0, PreviewText: preview, Cards: cards, Compact: !fields.details, Size: size}
 		if format == PinText {
-			payload.Text = html.EscapeString(preview)
+			payload.Text = pinText(cards, true)
 			payload.ParseMode = "HTML"
 			payload.ReplyMarkup = &PinKeyboard{Rows: rows}
 			return payload, nil
 		}
 
-		blocks := []PinRichBlock{{Type: "paragraph", Text: paragraphs[0]}}
-		for i, paragraph := range paragraphs[1:] {
-			blocks = append(blocks, PinRichBlock{Type: "paragraph", Text: paragraph})
-			if len(entries) != 0 && len(entries[i].buttons) != 0 {
-				blocks = append(blocks, PinRichBlock{Type: "buttons", Buttons: entries[i].buttons})
+		var blocks []PinRichBlock
+		for i, card := range cards {
+			if card.Cover != "" {
+				blocks = append(blocks, PinRichBlock{Type: "photo", Photo: &pinPhoto{Type: "photo", Media: "attach://" + card.attachment(i)}})
+			}
+			blocks = append(blocks, PinRichBlock{Type: "paragraph", Text: card.richText()})
+			if len(card.Buttons) > 0 {
+				blocks = append(blocks, PinRichBlock{Type: "buttons", Align: "center", Buttons: entries[i].buttons})
 			}
 		}
-		blocks = append(blocks, PinRichBlock{Type: "buttons", Buttons: []PinButton{appButton}})
+		blocks = append(blocks, PinRichBlock{Type: "buttons", Align: "center", Buttons: []PinButton{appButton}})
 		payload.RichMessage = &PinRichMessage{Blocks: blocks, SkipEntityDetection: true}
 		return payload, nil
 	}
 	return PinPayload{}, ErrPinOverflow
 }
 
-func pinParagraphs(header string, entries []pinEntry, details, names, shortTitles bool) []string {
-	paragraphs := []string{header}
-	if len(entries) == 0 {
-		return []string{"Запись закрыта"}
+func (e pinEntry) card(details, names, shortTitles bool) PinCard {
+	if shortTitles {
+		e.title = shortenPinText(e.title, pinCompactTitleSize)
+		e.when = e.shortWhen
 	}
-	for _, entry := range entries {
-		title := entry.title
-		if shortTitles {
-			title = shortenPinText(title, pinCompactTitleSize)
+	card := PinCard{Cover: e.cover, Lines: []PinLine{{Bold: e.title}, {Bold: "📅 " + e.when}}}
+	if details && e.details != "" {
+		card.Lines = append(card.Lines, PinLine{Text: e.details})
+	}
+	card.Lines = append(card.Lines, PinLine{Text: e.status})
+	seats, reserve := e.seats, e.reserve
+	if names && e.mainNames != "" {
+		seats += " · " + e.mainNames
+	}
+	if names && e.reserveNames != "" {
+		reserve += " · " + e.reserveNames
+	}
+	card.Lines = append(card.Lines, PinLine{Bold: "Состав ", Text: seats}, PinLine{Text: reserve})
+	for _, button := range e.buttons {
+		card.Buttons = append(card.Buttons, button.Text)
+	}
+	return card
+}
+
+func pinText(cards []PinCard, markup bool) string {
+	var paragraphs []string
+	for _, card := range cards {
+		var lines []string
+		for _, line := range card.Lines {
+			if markup {
+				if line.Bold != "" {
+					line.Bold = "<b>" + html.EscapeString(line.Bold) + "</b>"
+				}
+				line.Text = html.EscapeString(line.Text)
+			}
+			lines = append(lines, line.Bold+line.Text)
 		}
-		lines := []string{entry.when + " · " + title}
-		if details && entry.details != "" {
-			lines = append(lines, entry.details)
-		}
-		seats, reserve := entry.status+" · "+entry.seats, entry.reserve
-		if names && entry.mainNames != "" {
-			seats += " · " + entry.mainNames
-		}
-		if names && entry.reserveNames != "" {
-			reserve += " · " + entry.reserveNames
-		}
-		lines = append(lines, seats, reserve)
 		paragraphs = append(paragraphs, strings.Join(lines, "\n"))
 	}
-	return paragraphs
+	return strings.Join(paragraphs, "\n\n")
+}
+
+func (card PinCard) richText() []any {
+	var parts []any
+	for i, line := range card.Lines {
+		if i > 0 {
+			parts = append(parts, "\n")
+		}
+		if line.Bold != "" {
+			parts = append(parts, map[string]string{"type": "bold", "text": line.Bold})
+		}
+		if line.Text != "" {
+			parts = append(parts, line.Text)
+		}
+	}
+	return parts
 }
 
 func pinDisplayText(text string) string {

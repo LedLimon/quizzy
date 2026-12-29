@@ -1,10 +1,12 @@
 package telegram
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -40,6 +42,7 @@ const (
 	missingEditTarget
 	missingRights
 	missingChat
+	cannotSendPhotos
 )
 
 // Only retain known Bot API diagnostics. In particular a generic 400 or a
@@ -54,6 +57,9 @@ func rejectionReason(description string) rejectionKind {
 		return missingChat
 	case "message to edit not found":
 		return missingEditTarget
+	case "not enough rights to send photos to the chat", "chat_send_photos_forbidden",
+		"not enough rights to send media messages to the chat":
+		return cannotSendPhotos
 	case "not enough rights to send text messages to the chat", "chat_admin_required", "chat_write_forbidden",
 		"not enough rights to send messages", "not enough rights to send messages to the chat":
 		return missingRights
@@ -63,6 +69,10 @@ func rejectionReason(description string) rejectionKind {
 
 // Never propagate transport errors, response text or redirect the token.
 func (m Membership) call(ctx context.Context, method string, form url.Values, result any, timeout time.Duration) error {
+	return m.callWithPhotos(ctx, method, form, nil, result, timeout)
+}
+
+func (m Membership) callWithPhotos(ctx context.Context, method string, form url.Values, photos map[string][]byte, result any, timeout time.Duration) error {
 	if m.Token == "" {
 		return unavailable
 	}
@@ -73,11 +83,39 @@ func (m Membership) call(ctx context.Context, method string, form url.Values, re
 			return unavailable
 		}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.telegram.org/bot"+m.Token+"/"+method, strings.NewReader(form.Encode()))
+	var input io.Reader
+	contentType := "application/x-www-form-urlencoded"
+	if len(photos) == 0 {
+		input = strings.NewReader(form.Encode())
+	} else {
+		var buf bytes.Buffer
+		writer := multipart.NewWriter(&buf)
+		for key, values := range form {
+			for _, value := range values {
+				if err := writer.WriteField(key, value); err != nil {
+					return unavailable
+				}
+			}
+		}
+		for name, data := range photos {
+			file, err := writer.CreateFormFile(name, name+".jpg")
+			if err != nil {
+				return unavailable
+			}
+			if _, err := file.Write(data); err != nil {
+				return unavailable
+			}
+		}
+		if err := writer.Close(); err != nil {
+			return unavailable
+		}
+		input, contentType = &buf, writer.FormDataContentType()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.telegram.org/bot"+m.Token+"/"+method, input)
 	if err != nil {
 		return unavailable
 	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Content-Type", contentType)
 	client := http.Client{Transport: m.Transport, Timeout: timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)

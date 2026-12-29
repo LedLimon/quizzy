@@ -60,7 +60,7 @@ func TestCatalogPrebooking(t *testing.T) {
 	}
 	batch := `"drafts":[{"gameId":"` + id + `","expectedVersion":2}]`
 	p, err := s.Preview(ctx, testutil.North, s.dima, command("{"+batch+"}"))
-	if err != nil || !strings.Contains(p.PinText, "Бронь подтверждена · 1/6") {
+	if err != nil || !strings.Contains(p.PinText, "Бронь подтверждена\nСостав 1/6") {
 		t.Fatalf("catalog preview: %s, %v", p.PinText, err)
 	}
 	publish(t, s, command("{"+batch+`,"expectedPreviewVersion":"`+p.PreviewVersion+`"}`))

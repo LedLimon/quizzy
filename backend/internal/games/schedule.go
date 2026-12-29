@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -94,6 +95,7 @@ func renderSchedule(a actor, games []scheduledGame, lineups map[string]Lineup, s
 	asOf := now.UTC()
 	p.AsOf, p.PinSize = &asOf, &payload.Size
 	p.PinText, p.Compact = payload.PreviewText, payload.Compact
+	p.PinCards = payload.Cards
 	return p, nil
 }
 
@@ -121,6 +123,23 @@ func (g scheduledGame) scheduleEntry(a actor, lineup Lineup, now time.Time) (Gam
 		TimeZone: g.TimeZone,
 		ID:       g.ID, Title: g.Title, StartsAt: g.StartsAt, EndsAt: g.end(), Capacity: game.Roster.Capacity, ReserveEnabled: g.WaitlistEnabled,
 		CanJoin: join, CanLeave: future, Status: pinStatus(game, future), Details: g.pinDetails(),
+	}
+	if g.Organizer != nil {
+		pin.Organizer = *g.Organizer
+	}
+	if g.Icon != nil {
+		pin.Icon = *g.Icon
+	}
+	if g.City != nil {
+		pin.City = *g.City
+	}
+	if g.Number != nil {
+		// Imported titles often already include the number, with either prefix.
+		number := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(*g.Number), "#№"))
+		title := strings.ReplaceAll(strings.ReplaceAll(g.Title, "#", "№"), "№ ", "№")
+		if number != "" && !strings.Contains(title, "№"+number) {
+			pin.Title += " №" + number
+		}
 	}
 	names := func(players []Participant, status string) []string {
 		names := make([]string, len(players))
@@ -150,42 +169,46 @@ func (g scheduledGame) scheduleEntry(a actor, lineup Lineup, now time.Time) (Gam
 func pinStatus(g Game, future bool) string {
 	switch {
 	case !future:
-		return "Игра идёт"
+		return "▶️ Игра идёт"
 	case g.BookingStatus == "DECLINED":
-		return "В брони отказано, запись приостановлена"
+		return "⛔ В брони отказано, запись приостановлена"
 	case g.BookingStatus == "CONFIRMED":
-		return "Бронь подтверждена"
+		return "✅ Бронь подтверждена"
 	case g.BookingStatus == "REQUESTED":
-		return "Ждём ответ"
+		return "⏳ Ждём ответа по брони"
 	case g.BookingAtRisk:
-		return "Бронь под вопросом"
+		return "⚠️ Бронь под вопросом"
 	case g.Roster.MainCount >= g.MinToBook:
-		return "Пора бронировать"
+		return "📋 Пора бронировать"
 	default:
-		return fmt.Sprintf("До брони ещё %d", g.MinToBook-g.Roster.MainCount)
+		return fmt.Sprintf("📋 До брони ещё %d", g.MinToBook-g.Roster.MainCount)
 	}
 }
 
 func (g scheduledGame) pinDetails() []string {
 	var details []string
 	if g.Format == "ONLINE" {
-		details = append(details, "Онлайн")
+		details = append(details, "💻 Онлайн")
 	} else {
+		var place []string
 		if g.Venue != nil {
-			details = append(details, *g.Venue)
+			place = append(place, *g.Venue)
 		}
 		if g.ShowAddress && g.Address != nil {
-			details = append(details, *g.Address)
+			place = append(place, *g.Address)
+		}
+		if len(place) > 0 {
+			details = append(details, "📍 "+strings.Join(place, " · "))
 		}
 	}
 	if g.ShowPrice {
-		details = append(details, delivery.PriceLabel(g.Price.Unit, g.Price.AmountKopecks))
+		details = append(details, "🎟️ "+delivery.PriceLabel(g.Price.Unit, g.Price.AmountKopecks))
 		if extra := g.Price.Extra; extra != nil {
-			details = append(details, extra.Description+" "+delivery.PriceLabel(extra.Unit, extra.AmountKopecks))
+			details = append(details, "🍽️ "+extra.Description+" "+delivery.PriceLabel(extra.Unit, extra.AmountKopecks))
 		}
 	}
 	if g.Captain != nil {
-		details = append(details, "Капитан "+g.Captain.DisplayName)
+		details = append(details, "👤 Капитан "+g.Captain.DisplayName)
 	}
 	return details
 }

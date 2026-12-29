@@ -12,12 +12,19 @@ function validButtons(rows) {
   }));
 }
 
-function validContent(body, rich) {
+function validContent(body, rich, files) {
   if (rich) {
     const blocks = body.rich_message?.blocks;
     return body.text === undefined && Array.isArray(blocks) && blocks.length > 0
-      && blocks.length <= 500 && blocks.every(block => {
-        if (block?.type === "paragraph") return typeof block.text === "string" && block.text.length > 0;
+      && blocks.length <= 500 && blocks.filter(b => b?.type === "photo").length <= 50 && blocks.every(block => {
+        if (block?.type === "photo") {
+          return block.photo?.type === "photo" && files.has(block.photo.media);
+        }
+        if (block?.type === "paragraph") {
+          const parts = Array.isArray(block.text) ? block.text : [block.text];
+          return parts.length > 0 && parts.every(p => typeof p === "string" ? p.length > 0 :
+            p?.type === "bold" && typeof p.text === "string" && p.text.length > 0);
+        }
         return block?.type === "buttons" && block.buttons?.length <= 8 && validButtons([block.buttons]);
       });
   }
@@ -36,7 +43,7 @@ export async function startMock(port = 0, options = {}) {
   const messageKey = (chatId, messageId) => `${chatId}:${messageId}`;
   let nextMessageId = 1;
 
-  function dispatch(method, body, reply) {
+  function dispatch(method, body, reply, files) {
     const badRequest = description => reply(400, { ok: false, error_code: 400, description });
     const ok = result => reply(200, { ok: true, result });
     const { chat_id: chatId, message_id: messageId, ...content } = body;
@@ -61,7 +68,7 @@ export async function startMock(port = 0, options = {}) {
         if (chatId > 0) {
           return reply(403, { ok: false, error_code: 403, description: "bot can't initiate conversation" });
         }
-        if (!validContent(content, method === "sendRichMessage")) return badRequest("invalid message content");
+        if (!validContent(content, method === "sendRichMessage", files)) return badRequest("invalid message content");
         const message = {
           message_id: nextMessageId++,
           date: 1780272000,
@@ -75,7 +82,7 @@ export async function startMock(port = 0, options = {}) {
       case "editMessageText": {
         const current = messages.get(key);
         if (!current) return badRequest("message to edit not found");
-        if (!validContent(content, content.rich_message !== undefined)) return badRequest("invalid edit content");
+        if (!validContent(content, content.rich_message !== undefined, files)) return badRequest("invalid edit content");
         const { message_id, date, chat, from, ...previousContent } = current;
         if (isDeepStrictEqual(content, previousContent)) {
           return badRequest("message is not modified");
@@ -101,24 +108,34 @@ export async function startMock(port = 0, options = {}) {
     }
 
     let body;
+    const files = new Set();
     try {
-      request.setEncoding("utf8");
-      let json = "";
+      const type = request.headers["content-type"] ?? "";
+      const multipart = type.startsWith("multipart/form-data;");
+      const chunks = [];
+      let size = 0;
       for await (const chunk of request) {
-        json += chunk;
-        if (json.length > 256_000) {
+        size += chunk.length;
+        if (size > (multipart ? 4_000_000 : 256_000)) {
           reply(413, { ok: false, error_code: 413 });
           return;
         }
+        chunks.push(chunk);
       }
-      if (request.headers["content-type"] === "application/x-www-form-urlencoded") {
+      const data = Buffer.concat(chunks);
+      if (multipart || type === "application/x-www-form-urlencoded") {
         // The Go client posts forms, including JSON-encoded keyboard objects.
-        body = Object.fromEntries(new URLSearchParams(json));
+        const fields = await new Response(data, { headers: { "content-type": type } }).formData();
+        body = {};
+        for (const [key, value] of fields) {
+          if (typeof value === "string") body[key] = value;
+          else if (value.size > 0) files.add("attach://" + key);
+        }
         for (const key of ["chat_id", "user_id", "message_id", "rich_message", "reply_markup"]) {
           if (key in body) body[key] = JSON.parse(body[key]);
         }
       } else {
-        body = JSON.parse(json);
+        body = JSON.parse(data.toString());
       }
       if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("expected JSON object");
     } catch {
@@ -128,7 +145,7 @@ export async function startMock(port = 0, options = {}) {
 
     const method = match[1];
     calls.push({ method, body });
-    dispatch(method, body, reply);
+    dispatch(method, body, reply, files);
   });
 
   server.listen(port, "127.0.0.1");

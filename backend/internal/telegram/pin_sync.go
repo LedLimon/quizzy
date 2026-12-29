@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/LedLimon/quizzy/backend/internal/delivery"
@@ -39,13 +40,28 @@ func (s PinSync) Prepare(ctx context.Context, job delivery.Job) (delivery.Reques
 	if err != nil {
 		return delivery.Request{}, err
 	}
-	hash := sha256.Sum256([]byte(form.Encode()))
-	req := delivery.Request{Edit: job.PinMessageID > 0, PinHash: hash[:]}
+	// Hash the actual artwork in card order, independently of multipart boundaries.
+	digest := sha256.New()
+	digest.Write([]byte(form.Encode()))
+	photos := make(map[string][]byte)
+	for i, card := range payload.Cards {
+		if card.Cover == "" {
+			continue
+		}
+		data, err := pinCovers.ReadFile("covers/" + card.Cover + ".jpg")
+		if err != nil {
+			return delivery.Request{}, err
+		}
+		digest.Write(data)
+		photos[card.attachment(i)] = data
+	}
+	hash := digest.Sum(nil)
+	req := delivery.Request{Edit: job.PinMessageID > 0, PinHash: hash}
 	if req.Edit {
 		method = "editMessageText"
 		form.Set("message_id", decimal(job.PinMessageID))
 	}
-	if req.Edit && event.Reason != "repair" && bytes.Equal(job.PinHash, hash[:]) {
+	if req.Edit && event.Reason != "repair" && bytes.Equal(job.PinHash, hash) {
 		req.Send = func(context.Context) (int64, error) {
 			return job.PinMessageID, nil
 		}
@@ -53,9 +69,21 @@ func (s PinSync) Prepare(ctx context.Context, job delivery.Job) (delivery.Reques
 	}
 	req.Send = func(ctx context.Context) (int64, error) {
 		var sent message
-		err := s.Client.call(ctx, method, form, &sent, 10*time.Second)
+		err := s.Client.callWithPhotos(ctx, method, form, photos, &sent, 10*time.Second)
+		var rejected *rejection
+		// Only retry a definite photo permission rejection. A lost response
+		// may already have created a post and must follow normal recovery.
+		if len(photos) > 0 && errors.As(err, &rejected) && rejected.reason == cannotSendPhotos {
+			plain := *payload.RichMessage
+			plain.Blocks = slices.DeleteFunc(slices.Clone(plain.Blocks), func(b PinRichBlock) bool { return b.Photo != nil })
+			data, marshalErr := json.Marshal(plain)
+			if marshalErr != nil {
+				return 0, marshalErr
+			}
+			form.Set("rich_message", string(data))
+			err = s.Client.call(ctx, method, form, &sent, 10*time.Second)
+		}
 		if err != nil {
-			var rejected *rejection
 			if req.Edit && errors.As(err, &rejected) && rejected.code == 400 {
 				switch rejected.reason {
 				case unchangedMessage:

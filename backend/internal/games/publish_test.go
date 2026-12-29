@@ -80,7 +80,7 @@ func TestPublishWeek(t *testing.T) {
 	first := createGame(t, s, command(draftBody)).Game
 	single := preview(t, s, first.ID)
 	if single.TeamID != testutil.North || single.TeamName != "Север" || single.PreviewVersion == "" || len(single.Games) != 1 ||
-		single.Games[0].Status != "DRAFT" || !strings.Contains(single.PinText, "01.01 00:30 · Кино") ||
+		single.Games[0].Status != "DRAFT" || !strings.Contains(single.PinText, "Кино\n📅 Пт, 1 января 2027 · 00:30") ||
 		strings.Contains(single.PinText, *first.Note) || single.Warnings == nil {
 		t.Fatalf("unexpected preview: %+v", single)
 	}
