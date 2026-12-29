@@ -175,6 +175,8 @@ func (p callbackPlan) apply(ctx context.Context, tx pgx.Tx, e event, received ti
 		return "Тебя нет в списке этой игры", nil
 	case roster.ErrStale:
 		return "Запись изменилась. Проверь «Мои игры»", nil
+	case roster.ErrLeaveRequiresCaptain:
+		return roster.LeaveRequiresCaptainMessage, nil
 	case roster.ErrFull:
 		return "Мест нет", nil
 	case roster.ErrClosed:

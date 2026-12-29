@@ -32,12 +32,12 @@ func (s Service) ApplyCallback(ctx context.Context, tx pgx.Tx, m teams.Membershi
 			return g.join(ctx, tx, nil, false)
 		}
 		// A delayed leave from a shared button must never remove a subsequent signup.
-		var id string
+		var id, status string
 		var current bool
 		err := tx.QueryRow(ctx, `
-			SELECT id,joined_at <= $4 FROM registration WHERE team_id=$1 AND game_id=$2 AND member_id=$3
-			AND status IN ('MAIN','WAITLIST')`,
-			g.TeamID, g.GameID, g.memberID, received).Scan(&id, &current)
+			SELECT id, status, joined_at <= $4 FROM registration
+			WHERE team_id=$1 AND game_id=$2 AND member_id=$3 AND status IN ('MAIN','WAITLIST')
+			FOR UPDATE`, g.TeamID, g.GameID, g.memberID, received).Scan(&id, &status, &current)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotRegistered
 		}
@@ -47,7 +47,7 @@ func (s Service) ApplyCallback(ctx context.Context, tx pgx.Tx, m teams.Membershi
 		if !current {
 			return ErrStale
 		}
-		return g.leave(ctx, tx, LeaveCommand{RegistrationID: id})
+		return g.leaveLocked(ctx, tx, LeaveCommand{RegistrationID: id}, status)
 	})
 	return CallbackChange{RosterResult: g.RosterResult,
 		JoinedMain: err == nil && g.Action == "REGISTRATION_JOINED" && g.Registration.Status == "MAIN"}, err

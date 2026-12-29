@@ -87,10 +87,11 @@ func TestPlayerGames(t *testing.T) {
 			'{"format":"ONLINE","instructions":"В чате","price":{"unit":"PER_TEAM","amountKopecks":210000}}',1,4,true,'{}')`,
 			id, team, status, clock.Add(start))
 	}
-	add(a, testutil.North, "PUBLISHED", time.Hour)
-	add(b, testutil.Bridges, "PUBLISHED", time.Hour)
+	const untilEvent = 61 * time.Minute
+	add(a, testutil.North, "PUBLISHED", untilEvent)
+	add(b, testutil.Bridges, "PUBLISHED", untilEvent)
 	exec(`INSERT INTO catalog_event(id,city,time_zone,starts_at,data)
-		VALUES ($1,'Санкт-Петербург','Europe/Moscow',$2,'{"Title":"Квиз"}')`, event, clock.Add(time.Hour))
+		VALUES ($1,'Санкт-Петербург','Europe/Moscow',$2,'{"Title":"Квиз"}')`, event, clock.Add(untilEvent))
 	exec(`UPDATE game SET catalog_event_id=$1`, event)
 	t.Run("player card", func(t *testing.T) {
 		var detail games.Detail
@@ -201,7 +202,7 @@ func TestPlayerGames(t *testing.T) {
 		checkList(t, all+"?available=true", second, moved)
 		checkList(t, all+"?notJoined=true", current, second)
 		checkList(t, all+"?available=true&notJoined=true", second)
-		checkList(t, all+"?from="+clock.Add(time.Hour).Format(time.RFC3339)+"&to="+clock.Add(4*time.Hour).Format(time.RFC3339), a, b)
+		checkList(t, all+"?from="+clock.Add(untilEvent).Format(time.RFC3339)+"&to="+clock.Add(4*time.Hour).Format(time.RFC3339), a, b)
 		var page personalPage
 		get(t, mine, &page)
 		if len(page.Items) != 3 || page.Items[2].Game.ID != moved || page.Items[2].Overlaps == nil || len(page.Items[2].Overlaps) != 0 {
@@ -215,7 +216,7 @@ func TestPlayerGames(t *testing.T) {
 		}
 	})
 	t.Run("current registration closes at kickoff and disappears at the explicit end", func(t *testing.T) {
-		exec(`UPDATE game SET starts_at=$1, ends_at=$2 WHERE id=$3`, clock, clock.Add(time.Hour), moved)
+		exec(`UPDATE game SET starts_at=$1, ends_at=$2 WHERE id=$3`, clock, clock.Add(untilEvent), moved)
 		defer exec(`UPDATE game SET starts_at=$1, ends_at=NULL WHERE id=$2`, clock.Add(20*24*time.Hour+6*time.Hour), moved)
 		var page personalPage
 		get(t, mine, &page)

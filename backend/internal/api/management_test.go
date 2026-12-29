@@ -32,6 +32,7 @@ const (
 
 type management struct {
 	pool                                                 *pgxpool.Pool
+	now                                                  time.Time
 	captain, admin, julia, peter, eva                    client
 	start, captainID, adminID, juliaID, peterID, otherID string
 	absent, offline                                      bool
@@ -49,7 +50,7 @@ func managementAPI(t *testing.T) *management {
 	}
 	testutil.TwoTeams(t, pool)
 	now := time.Now().UTC().Truncate(time.Second)
-	f := &management{pool: pool, start: now.Add(24 * time.Hour).Format(time.RFC3339)}
+	f := &management{pool: pool, now: now, start: now.Add(24 * time.Hour).Format(time.RFC3339)}
 	// Exercise the production router and session exchange. Only getChatMember
 	// is simulated, and any attempt to send a message fails the test.
 	transport := http.DefaultTransport

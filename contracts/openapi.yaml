@@ -288,9 +288,14 @@ paths:
       operationId: leaveGame
       summary: Снять конкретную собственную регистрацию
       description: >-
-        До старта опубликованной игры, включая отказ и конфликт мест. Под блокировкой игры и записи
-        сверить registrationId, статус и необходимость предупреждения (MAIN при CONFIRMED).
-        При несовпадении или уже снятой своей записи с новым ключом вернуть 409 STALE_REGISTRATION.
+        В опубликованной игре из MAIN можно выйти, пока до старта больше 60 минут, из WAITLIST —
+        до самого старта. Правило действует при любом статусе брони, включая отказ и конфликт мест.
+        Под блокировкой игры и записи сервер заново проверяет время до актуального старта,
+        registrationId, статус и необходимость предупреждения, в том числе при позднем подтверждении.
+        Ровно за 60 минут и позже до старта для MAIN вернуть 409 LEAVE_REQUIRES_CAPTAIN.
+        Место, очередь и задачи сохраняются до снятия капитаном через removeRegistration.
+        Со старта вернуть 409 SIGNUP_CLOSED. Устаревший ID или статус своей регистрации,
+        а также изменение предупреждения при доступном выходе дают 409 STALE_REGISTRATION.
         Чужой ID даёт 404. После обрыва связи перечитать карточку. Повтор с исходным ключом допустим
         только при тех же ожиданиях. При изменениях нужно новое действие игрока с новым ключом,
         при warnBeforeLeave также явное подтверждение выхода.
@@ -1026,10 +1031,11 @@ components:
               - {$ref: '#/components/schemas/Error'}
               - type: object
                 properties:
-                  code: {type: string, enum: [GAME_FULL, SIGNUP_CLOSED, VERSION_CONFLICT, CAPACITY_BELOW_ROSTER, WAITLIST_NOT_EMPTY, STALE_REGISTRATION, IDEMPOTENCY_CONFLICT, PIN_TOO_LARGE, LAST_ADMIN, INVALID_STATE]}
+                  code: {type: string, enum: [GAME_FULL, SIGNUP_CLOSED, LEAVE_REQUIRES_CAPTAIN, VERSION_CONFLICT, CAPACITY_BELOW_ROSTER, WAITLIST_NOT_EMPTY, STALE_REGISTRATION, IDEMPOTENCY_CONFLICT, PIN_TOO_LARGE, LAST_ADMIN, INVALID_STATE]}
           examples:
             conflict: {externalValue: './examples/conflict.json'}
             stale-leave: {externalValue: './examples/stale-leave.json'}
+            leave-requires-captain: {externalValue: './examples/leave-requires-captain.json'}
     Invalid:
       description: Исправить указанные поля
       content:
@@ -1223,8 +1229,8 @@ components:
     Roster:
       description: >-
         capacity — рабочий предел. При CONFIRMED с числом мест взять минимум желаемого лимита и
-        подтверждённых мест. При превышении остановить добавление и продвижение, сохранить выход до
-        старта.
+        подтверждённых мест. При превышении остановить добавление и продвижение. Правила выхода
+        остаются теми же, что и для остальных игр.
       type: object
       additionalProperties: false
       required: [mainCount, capacity, waitingCount]
@@ -1268,19 +1274,24 @@ components:
     Actions:
       description: >-
         canJoin включает резерв и всегда false при DECLINED и превышении рабочего предела.
-        До старта при CONFIRMED предупреждать основного участника о
-        последствиях выхода. Поля вычисляет сервер с учётом времени, состояний и
-        прав.
+        Поля вычисляет сервер с учётом времени, статуса участия и прав.
       type: object
       additionalProperties: false
       required: [canJoin, canLeave, canManage, canRemind, canCancel, warnBeforeLeave]
       properties:
         canJoin: {type: boolean}
-        canLeave: {type: boolean}
+        canLeave:
+          type: boolean
+          description: >-
+            Самостоятельный выход из опубликованной игры с открытым составом доступен для MAIN
+            строго более чем за час до старта, для WAITLIST — до старта. Без своей активной
+            регистрации всегда false. Право капитана снять игрока проверяется отдельно.
         canManage: {type: boolean}
         canRemind: {type: boolean}
         canCancel: {type: boolean}
-        warnBeforeLeave: {type: boolean}
+        warnBeforeLeave:
+          type: boolean
+          description: Предупреждать о последствиях выхода только при canLeave, MAIN и CONFIRMED.
     Person:
       type: object
       additionalProperties: false

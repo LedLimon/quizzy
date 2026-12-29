@@ -57,6 +57,8 @@ func writeRegistrationError(w http.ResponseWriter, err error) {
 		message = "Мест нет"
 	case roster.ErrClosed:
 		message = "Запись закрыта"
+	case roster.ErrLeaveRequiresCaptain:
+		message = roster.LeaveRequiresCaptainMessage
 	case roster.ErrStale:
 		message = "Запись изменилась. Обнови карточку игры и проверь её ещё раз"
 	default:

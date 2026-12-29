@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/LedLimon/quizzy/backend/internal/delivery"
+	"github.com/LedLimon/quizzy/backend/internal/roster"
 	"github.com/LedLimon/quizzy/backend/internal/telegram"
 )
 
@@ -120,6 +121,7 @@ func (g scheduledGame) scheduleEntry(a actor, lineup Lineup, now time.Time) (Gam
 		game.Actions.CanRemind = game.Actions.CanManage && future && g.BookingStatus != "DECLINED"
 		game.Actions.CanJoin = join
 	}
+	// The shared button stays available to waitlisted players until kickoff.
 	pin := telegram.PinGame{
 		TimeZone: g.TimeZone,
 		ID:       g.ID, Title: g.Title, StartsAt: g.StartsAt, EndsAt: g.end(), Capacity: game.Roster.Capacity, ReserveEnabled: g.WaitlistEnabled,
@@ -136,7 +138,7 @@ func (g scheduledGame) scheduleEntry(a actor, lineup Lineup, now time.Time) (Gam
 				}
 				game.MyRegistration, _ = json.Marshal(map[string]any{"registrationId": p.RegistrationID, "status": status, "position": position})
 				game.Actions.CanJoin = false
-				game.Actions.CanLeave = future && g.Status == "PUBLISHED"
+				game.Actions.CanLeave = !g.Frozen && g.Status == "PUBLISHED" && roster.CanLeave(status, g.StartsAt.Sub(now))
 				game.Actions.WarnBeforeLeave = game.Actions.CanLeave && status == "MAIN" && g.BookingStatus == "CONFIRMED"
 			}
 		}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -81,13 +82,28 @@ type Conflict string
 func (c Conflict) Error() string { return string(c) }
 
 const (
-	ErrClosed           Conflict = "SIGNUP_CLOSED"
-	ErrFull             Conflict = "GAME_FULL"
-	ErrStale            Conflict = "STALE_REGISTRATION"
-	ErrVersion          Conflict = "VERSION_CONFLICT"
-	ErrCapacity         Conflict = "CAPACITY_BELOW_ROSTER"
-	ErrWaitlistNotEmpty Conflict = "WAITLIST_NOT_EMPTY"
+	ErrClosed               Conflict = "SIGNUP_CLOSED"
+	ErrLeaveRequiresCaptain Conflict = "LEAVE_REQUIRES_CAPTAIN"
+	ErrFull                 Conflict = "GAME_FULL"
+	ErrStale                Conflict = "STALE_REGISTRATION"
+	ErrVersion              Conflict = "VERSION_CONFLICT"
+	ErrCapacity             Conflict = "CAPACITY_BELOW_ROSTER"
+	ErrWaitlistNotEmpty     Conflict = "WAITLIST_NOT_EMPTY"
 )
+
+const LeaveRequiresCaptainMessage = "До игры час или меньше. Чтобы выписаться, напиши капитану"
+
+// CanLeave applies to the player's own registration in an open game.
+func CanLeave(status string, untilStart time.Duration) bool {
+	switch status {
+	case "MAIN":
+		return untilStart > time.Hour
+	case "WAITLIST":
+		return untilStart > 0
+	default:
+		return false
+	}
+}
 
 func validID(s string) bool { return len(s) == 36 && uuid.Validate(s) == nil }
 
@@ -187,31 +203,40 @@ func (s Service) Leave(ctx context.Context, cmd LeaveCommand) (RosterResult, err
 		return RosterResult{}, ErrInvalid
 	}
 	return s.run(ctx, cmd.Command, op, cmd, cmd.Reason != "", func(tx pgx.Tx, g *game) error {
-		return g.leave(ctx, tx, cmd)
+		var status string
+		err := tx.QueryRow(ctx, `
+			SELECT status FROM registration WHERE team_id=$1 AND game_id=$2 AND id=$3
+				AND ($4 OR member_id=$5) FOR UPDATE`,
+			g.TeamID, g.GameID, cmd.RegistrationID, cmd.Reason != "", g.memberID).Scan(&status)
+		if err != nil {
+			return lookup(err)
+		}
+		return g.leaveLocked(ctx, tx, cmd, status)
 	})
 }
 
-func (g *game) leave(ctx context.Context, tx pgx.Tx, cmd LeaveCommand) error {
+// Both transports hold the game and registration locks. A wait for either
+// row can cross the cutoff or kickoff, even for an earlier confirmation.
+func (g *game) leaveLocked(ctx context.Context, tx pgx.Tx, cmd LeaveCommand, status string) error {
 	manual := cmd.Reason != ""
-	var status string
-	err := tx.QueryRow(ctx, `
-		SELECT status FROM registration WHERE team_id=$1 AND game_id=$2 AND id=$3
-			AND ($4 OR member_id=$5) FOR UPDATE`,
-		g.TeamID, g.GameID, cmd.RegistrationID, manual, g.memberID).Scan(&status)
-	if err != nil {
-		return lookup(err)
-	}
-	if status == "LEFT" {
+	if status == "LEFT" || !manual && cmd.ExpectedStatus != "" && status != cmd.ExpectedStatus {
 		return ErrStale
 	}
-	if !manual && cmd.ExpectedStatus != "" {
+	var now time.Time
+	if err := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
+		return err
+	}
+	if !g.StartsAt.After(now) {
+		return ErrClosed
+	}
+	if !manual {
+		if !CanLeave(status, g.StartsAt.Sub(now)) {
+			return ErrLeaveRequiresCaptain
+		}
 		warn := status == "MAIN" && g.BookingStatus == "CONFIRMED"
-		if status != cmd.ExpectedStatus || warn != cmd.ExpectedWarnBeforeLeave {
+		if cmd.ExpectedStatus != "" && warn != cmd.ExpectedWarnBeforeLeave {
 			return ErrStale
 		}
-	}
-	if err := g.requireOpen(ctx, tx); err != nil {
-		return err
 	}
 	return g.Remove(ctx, tx, cmd.RegistrationID, status, cmd.Reason)
 }
