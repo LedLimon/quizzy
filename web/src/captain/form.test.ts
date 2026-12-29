@@ -31,7 +31,14 @@ test('заготовки Петербурга не попадают в друг�
   expect(form).toMatchObject({
     clock: '15:00', day: '', captainId: data.team.memberId, joinCreator: false, showPrice: false, showAddress: false,
   });
+});
+
+test('заголовок показывает номер выпуска один раз', () => {
   expect(editionTitle('Игра', '#12.1')).toBe('Игра №12.1');
+  expect(editionTitle('Блиц №14', '14')).toBe('Блиц №14');
+  expect(editionTitle('Игра #5', '5')).toBe('Игра #5');
+  expect(editionTitle('Топ 5', '5')).toBe('Топ 5 №5');
+  expect(editionTitle('Классика', null)).toBe('Классика');
 });
 
 test('все серии «Квиз, плиз!» дают разные очные черновики после выбора даты', () => {
