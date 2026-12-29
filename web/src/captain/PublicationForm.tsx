@@ -54,7 +54,7 @@ export function PublicationForm({ defaults, children, submit, label }: {
         defaultChecked={defaults.reminders.twoHoursBefore} />За два часа</label>
     </section>
     <section className="cap-panel settings-checks">
-      <h2>В закрепе</h2>
+      <h2>В сообщении с играми</h2>
       <label className="cap-check"><input type="checkbox" name="showPrice"
         defaultChecked={defaults.showPrice} />Показывать цену</label>
       <label className="cap-check"><input type="checkbox" name="showAddress"

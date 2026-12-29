@@ -62,7 +62,7 @@ test('distinguishes a failed membership check from a profile without teams', asy
   await expect(page.getByRole('alert')).toContainText('проверить членство');
   await page.getByRole('button', { name: 'Повторить' }).tap();
   await expect(page.getByText('Как подключиться')).toBeVisible();
-  await expect(page.getByText(/закреп/)).toBeVisible();
+  await expect(page.getByText(/Откройте сообщение с играми в чате команды/)).toBeVisible();
   await expect(page.getByRole('navigation')).toHaveCount(0);
 });
 

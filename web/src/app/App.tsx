@@ -38,7 +38,7 @@ export function App() {
         const session = await state.login(signal);
         if (signal.aborted) return;
         if (!session) {
-          setState({ status: 'notice', title: 'Откройте Quizzy в Telegram из закрепа командного чата.' });
+          setState({ status: 'notice', title: 'Откройте Quizzy в Telegram из сообщения в командном чате.' });
         } else if (!Number.isFinite(session.expiresAt) || session.expiresAt <= Date.now()) {
           expire();
         } else {

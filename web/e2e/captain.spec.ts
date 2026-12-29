@@ -82,6 +82,7 @@ async function setup(page: Page) {
           reminders: management.reminders, showPrice: true, showAddress: true },
       });
       case '/manage/games': return ok({ items: [game] });
+      case '/publications': return ok({ items: [{ ...published, gameIds: [game.gameId] }] });
       case '/tasks': return ok({ items });
       case '/members': return ok({ items: members });
       case path: {

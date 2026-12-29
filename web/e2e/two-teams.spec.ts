@@ -226,7 +226,7 @@ test('A05 · после выхода первого из трёх ожидающ
   await Promise.all([a.close(), b.close()]);
 });
 
-test('Права двух команд, передача задачи, уход администратора и восстановление закрепа', async ({ backend, page, browser }) => {
+test('Права двух команд, передача задачи, уход администратора и восстановление публикации', async ({ backend, page, browser }) => {
   const { a, b, a2, b1 } = await week(backend);
   const { url, webhook, bot, idle } = backend;
   const before = await b.api(b1);
@@ -294,18 +294,20 @@ test('Права двух команд, передача задачи, уход 
   await expect(recovered.getByLabel('Роль · Петя')).toBeEnabled();
 
   const original = bot.pin(id);
+  await tap(page, '‹ Все игры');
+  await tap(page, 'Управление');
   bot.deletePin(id);
   await membership(backend, north, 52, botUser, 'member');
   await tap(page, 'Проверить доставку');
   await expect(page.getByRole('dialog')).toContainText('Боту нужны права');
-  await expect(page.getByRole('button', { name: 'Восстановить закреп' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Восстановить сообщение' })).toHaveCount(0);
   await membership(backend, north, 53, botUser, 'administrator');
   await tap(page, 'Проверить доставку');
-  await tap(page, 'Восстановить закреп');
-  await expect(page.getByRole('dialog')).toContainText('обновляем закреп');
+  await tap(page, 'Восстановить сообщение');
+  await expect(page.getByRole('dialog')).toContainText('Обновляем сообщение');
   await idle();
   await tap(page, 'Проверить доставку');
-  await expect(page.getByRole('dialog')).toContainText('Закреп в чате');
+  await expect(page.getByRole('dialog')).toContainText('Сообщение в чате');
   const current = bot.pin(id);
   expect(current.message.message_id).not.toBe(original.message.message_id);
   expect(current.text).toBe(original.text);

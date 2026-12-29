@@ -10,7 +10,7 @@ export function TeamRoles({ members, team, save }: {
 }) {
   const admins = members.filter(m => m.role === 'ADMIN').length;
   return <>
-    <p>Если участника нет в списке, попросите его открыть закреп этой команды и нажать «Мои игры».</p>
+    <p>Если участника нет в списке, попросите его открыть сообщение с играми команды и нажать «Мои игры».</p>
     <small>Для личных уведомлений нужно нажать Start в диалоге с ботом.</small>
     {!admins && <p className="cap-warning">Администратор Telegram может вернуть управление через /setup в чате.</p>}
     {!team.canChangeRoles && <small>Только администратор команды может менять роли.</small>}

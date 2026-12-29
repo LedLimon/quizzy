@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 import me from '../../../contracts/examples/me.json';
 import { initialForm, readForm } from './form';
 import type { EditorData } from './form';
-import { pinPeriod, toInstant } from './time';
+import { schedulePeriod, toInstant } from './time';
 
 const data: EditorData = {
   team: { ...me.teams[0], role: 'CAPTAIN' },
@@ -26,7 +26,7 @@ test('командное время и календарный год не зав
   });
   expect(readForm({ ...online, instructions: ' ' }, data).errors.instructions).toBeTruthy();
   expect(toInstant('2026-03-29T02:30', 'Europe/Berlin')).toBeNull();
-  const period = pinPeriod('2026-03-25', 'Europe/Berlin');
+  const period = schedulePeriod('2026-03-25', 'Europe/Berlin');
   expect(period.weeks.map(week => week.length)).toEqual([5, 7, 2]);
   expect(period.from).toBe('2026-03-24T23:00:00.000Z');
   expect(period.to).toBe('2026-04-07T22:00:00.000Z');

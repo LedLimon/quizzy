@@ -7,7 +7,6 @@ import { Icon } from '../shared/Icon';
 import { Preferences } from './PublicationForm';
 import { PublishedSettings, gameLabel } from './PublishedSettings';
 import type { Edit } from './PublishedSettings';
-import { Delivery } from './SchedulePreview';
 import { TeamRoles, roles } from './TeamRoles';
 import { Templates } from './Templates';
 import './settings.css';
@@ -100,10 +99,9 @@ function SettingsDialog({ api, team, accessError, refreshProfile, close }: Props
           : code === 'LAST_ADMIN' ? 'Нельзя снять последнего администратора. Назначьте другого.'
           : code === 'WAITLIST_NOT_EMPTY' ? 'В резерве есть игроки. Отключение отменено.'
           : code === 'CAPACITY_BELOW_ROSTER' ? 'Лимит меньше текущего состава.'
-          : code === 'PIN_TOO_LARGE' ? 'Закреп не помещается. Сократите текст или скройте часть полей.'
-          : page === 'home' ? 'Статус закрепа изменился. Проверьте доставку ещё раз.'
+          : code === 'PIN_TOO_LARGE' ? 'Сообщение не помещается. Сократите текст или скройте часть полей.'
           : 'Данные изменились. Проверьте актуальные значения и подтвердите изменения заново.';
-        // Discard the stale version, selected dates and any pin decision before allowing a new intent.
+        // Discard the stale version and selected dates before allowing a new intent.
         const next = page === 'disconnect' ? 'home' : page;
         setSettings(undefined);
         setPage(next);
@@ -220,14 +218,6 @@ function SettingsDialog({ api, team, accessError, refreshProfile, close }: Props
     });
   }
 
-  function repair(body?: Schema['PinDecision']) {
-    const send = service.repair(body);
-    void run(async signal => {
-      const pin = await send(signal);
-      setSettings(current => current && { ...current, pin });
-    });
-  }
-
   return <dialog ref={dialog} className="captain shell team-settings" aria-label="Настройки команды"
     onCancel={e => { e.preventDefault(); if (!busy) back(); }}>
     <div className="shell-content cap-stack">
@@ -252,8 +242,6 @@ function SettingsDialog({ api, team, accessError, refreshProfile, close }: Props
             <button onClick={() => go('published')}><Icon name="calendar" />{titles.published}</button>
             <button onClick={() => go('roles')}><Icon name="star" />{titles.roles}</button>
           </div>
-          <Delivery key={settings.pin.review?.jobId + ':' + settings.pin.review?.attempt}
-            pin={settings.pin} zone={settings.timeZone} repair={repair} refresh={() => go('home')} />
           {team.canDisconnect && <button className="cap-error" onClick={() => show('disconnect')}>Отключить чат</button>}
         </>}
         {page === 'preferences' && <Preferences settings={settings} save={save} />}
@@ -263,7 +251,7 @@ function SettingsDialog({ api, team, accessError, refreshProfile, close }: Props
         {page === 'published' && <PublishedSettings defaults={settings.defaults} games={games} apply={apply} />}
         {page === 'disconnect' && team.canDisconnect && <section className="cap-panel">
           <h2>Отключить «{team.teamName}»?</h2>
-          <p>Бот перестанет обновлять закреп и отправлять уведомления. Команда исчезнет из приложения у всех участников.</p>
+          <p>Бот перестанет обновлять публикации и отправлять уведомления. Команда исчезнет из приложения у всех участников.</p>
           <button className="action" onClick={back}>Оставить подключённым</button>
           <button className="cap-danger" onClick={() => save({ expectedVersion: settings.version, disconnect: true })}>
             Подтвердить отключение

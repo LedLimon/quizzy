@@ -47,10 +47,6 @@ async function start(page: Page) {
         Object.assign(config, update, { version: expectedVersion + 1 });
         return route.fulfill({ json: config });
       }
-      if (path === 'pin/repair') {
-        config.pin.status = 'PENDING';
-        return route.fulfill({ status: 202, json: config.pin });
-      }
       if (path.startsWith('templates/')) {
         const { expectedVersion, ...template } = body;
         return route.fulfill({ json: { ...template, key: decodeURIComponent(path.slice(10)), version: expectedVersion + 1 } });
@@ -302,28 +298,6 @@ test('409 загружает новую версию без автоматиче
   expect(writes[0].body).toMatchObject({ expectedVersion: 8 });
 });
 
-test('права и время синхронизации, явное восстановление без тела и проверка доставки', async ({ page }) => {
-  const { configs, writes } = await start(page);
-  const pin = configs.get(north.teamId)!.pin;
-  pin.canPin = false;
-  await button(page, 'Настройки').tap();
-  await expect(dialog(page)).toContainText('Боту нужны права');
-  await expect(dialog(page)).toContainText('14:25');
-  await expect(button(page, 'Восстановить закреп')).toHaveCount(0);
-  pin.canPin = true;
-  await button(page, 'Проверить доставку').tap();
-  await expect(dialog(page)).toContainText('У бота есть права');
-  expect(writes).toHaveLength(0);
-  await button(page, 'Восстановить закреп').tap();
-  await expect(dialog(page)).toContainText('обновляем закреп');
-  expect(writes).toHaveLength(1);
-  expect(writes[0]).toMatchObject({ method: 'POST', path: 'pin/repair', body: null, team: north.teamId });
-  pin.status = 'DELIVERED';
-  pin.renderedRevision = pin.scheduleRevision;
-  await button(page, 'Проверить доставку').tap();
-  await expect(dialog(page)).toContainText('Закреп в чате');
-});
-
 test('новый шаблон и правка существующего используют собственную версию и полный набор полей', async ({ page }) => {
   const { writes } = await start(page);
   await button(page, 'Настройки').tap();
@@ -394,23 +368,13 @@ test('выбранные поля и даты подтверждаются от�
     fields: { showPrice: false, bookingDeadlineAt: '2026-12-22T15:00:00.000Z' } });
 });
 
-test('неизвестную доставку нельзя повторить без проверки, потеря ответа сохраняет ключ', async ({ page }) => {
+test('статус прежнего общего сообщения не управляет настройками', async ({ page }) => {
   const { configs, writes } = await start(page);
-  const review = { jobId: '00000000-0000-4000-8000-000000000057', attempt: 2 };
-  Object.assign(configs.get(north.teamId)!.pin, { status: 'UNKNOWN', review });
+  Object.assign(configs.get(north.teamId)!.pin, { status: 'UNKNOWN', review: { jobId: crypto.randomUUID(), attempt: 2 } });
   await button(page, 'Настройки').tap();
-  await expect(dialog(page)).toContainText('Доставка не подтверждена');
-  await expect(button(page, 'Восстановить закреп')).toHaveCount(0);
-  let key = '';
-  await page.route('**/pin/repair', route => {
-    key = route.request().headers()['idempotency-key'];
-    return route.abort('timedout');
-  }, { times: 1 });
-  await page.getByLabel(/Номер найденного сообщения/).fill('184');
-  await button(page, 'Сообщение найдено. Использовать его').tap();
-  await button(page, 'Повторить запрос').tap();
-  await expect(dialog(page)).toContainText('обновляем закреп');
-  expect(writes[0]).toMatchObject({ key, body: { ...review, decision: 'FOUND', messageId: 184 } });
+  await expect(button(page, 'Команда и игры')).toBeVisible();
+  await expect(dialog(page)).not.toContainText(/закреп|Проверить доставку|Номер найденного сообщения/i);
+  expect(writes).toHaveLength(0);
 });
 
 test('потеря прав при обновлении профиля закрывает открытые настройки', async ({ page }) => {
