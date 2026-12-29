@@ -1,7 +1,7 @@
 import { ApiError } from './client';
 import type { Client, Schema } from './client';
 
-export type ScheduleItem = { game: Schema['Game']; overlaps?: Schema['PersonalPage']['items'][number]['overlaps'] };
+export type ScheduleItem = { game: Schema['Game'] };
 export type GameTarget = Pick<Schema['Game'], 'teamId' | 'gameId'>;
 
 const gameRoute = '/teams/{teamId}/games/{gameId}';
@@ -67,7 +67,7 @@ export async function loadGames(api: Client, tab: 'mine' | 'all', teamId: string
   do {
     if (tab === 'mine') {
       const page = await api.get('/me/games', { query: { cursor } }, signal);
-      games.push(...page.items);
+      games.push(...page.items.map(({ game }) => ({ game })));
       cursor = page.nextCursor ?? undefined;
     } else {
       const page = await api.get('/games', { query: { teamId: teamId || undefined, cursor } }, signal);
