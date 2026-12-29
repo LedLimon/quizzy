@@ -140,6 +140,10 @@ func (n *notification) bind(ctx context.Context, tx pgx.Tx, l lease) (string, er
 // Lock the current recipient before checking the clock. A concurrent change
 // to their membership or task can hold this statement up past kickoff.
 func (n *notification) render(ctx context.Context, tx pgx.Tx, j Job) error {
+	if j.Kind == "BOOK_NOW" {
+		// Retire jobs queued before the threshold became Mini App only.
+		return pgx.ErrNoRows
+	}
 	if j.Kind == "REMINDER" || j.Kind == "GAME_CHANGED" || j.Kind == "GAME_CANCELLED" {
 		return n.renderGame(ctx, tx, j)
 	}
@@ -175,18 +179,17 @@ func (n *notification) render(ctx context.Context, tx pgx.Tx, j Job) error {
 
 	var title, when, key, booking string
 	var count, minimum, capacity int
-	var cycle int64
 	var deadline *time.Time
 	now := n.now()
 	err = tx.QueryRow(ctx, `
 		SELECT g.title, to_char(g.starts_at AT TIME ZONE g.time_zone,'DD.MM.YYYY HH24:MI'), t.public_key,
-			g.booking_status, g.min_to_book, g.threshold_cycle, g.booking_deadline_at,
+			g.booking_status, g.min_to_book, g.booking_deadline_at,
 			CASE WHEN g.booking_status='CONFIRMED' THEN least(g.capacity,g.confirmed_seats) ELSE g.capacity END,
 			(SELECT count(*) FROM registration WHERE team_id=g.team_id AND game_id=g.id AND status='MAIN')
 		FROM game g JOIN team t ON t.id=g.team_id
 		WHERE g.team_id=$1 AND g.id=$2 AND g.status='PUBLISHED' AND g.roster_frozen_at IS NULL
 		  AND g.archived_at IS NULL AND g.starts_at>$3`, j.TeamID, j.GameID, now).
-		Scan(&title, &when, &key, &booking, &minimum, &cycle, &deadline, &capacity, &count)
+		Scan(&title, &when, &key, &booking, &minimum, &deadline, &capacity, &count)
 	if err != nil {
 		return err
 	}
@@ -206,9 +209,6 @@ func (n *notification) render(ctx context.Context, tx pgx.Tx, j Job) error {
 		if guest != "" {
 			body = fmt.Sprintf("освободилось место! Подтверди участие легионера «%s».", visible(guest))
 		}
-	case j.Kind == "BOOK_NOW" && booking == "NOT_REQUESTED" && count >= minimum &&
-		cycle > 0 && j.DedupeKey == fmt.Sprintf("book:%s:%d", *j.GameID, cycle):
-		body = fmt.Sprintf("пора бронировать игру. В составе %d.", count)
 	case j.Kind == "LOW_ROSTER" && (booking == "REQUESTED" || booking == "CONFIRMED") && count < min(minimum, capacity):
 		body = fmt.Sprintf("в составе %d при минимуме %d. Проверь число мест.", count, min(minimum, capacity))
 	case j.Kind == "BOOKING_DECLINED" && booking == "DECLINED":

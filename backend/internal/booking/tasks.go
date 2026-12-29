@@ -104,7 +104,7 @@ func readTask(row pgx.Row) (Task, error) {
 			t.Decisions = []string{"DONE", "DISMISS"}
 		}
 	case "BOOK_NOW":
-		t.Message = fmt.Sprintf("В составе %d. Пора бронировать", data.MainCount)
+		t.Message = fmt.Sprintf("В составе %d. Минимум для брони набран", data.MainCount)
 	case "LOW_ROSTER":
 		t.Message = fmt.Sprintf("В составе %d при минимуме %d. Проверь число мест", data.MainCount, data.Minimum)
 		if t.Status == "OPEN" {

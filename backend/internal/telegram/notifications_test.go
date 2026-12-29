@@ -93,12 +93,11 @@ func TestNotificationWebhook(t *testing.T) {
 	press(2, 7, "j")
 	press(3, 8, "j")
 	press(4, 7, "l")
-	wait(`SELECT count(*)=2 FROM delivery_job WHERE kind IN ('BOOK_NOW','PROMOTED') AND status='SENT' AND message_id=73`)
+	wait(`SELECT count(*)=1 FROM delivery_job WHERE kind='PROMOTED' AND status='SENT' AND message_id=73`)
 	mu.Lock()
 	defer mu.Unlock()
-	dm, group := posts["5000000003"], posts["-1000000000001"]
-	if len(posts) != 2 || len(dm) != 1 || !strings.Contains(dm[0], "пора бронировать") ||
-		len(group) != 1 || !strings.Contains(group[0], `href="tg://user?id=8"`) || strings.Contains(group[0], "5000000003") {
+	group := posts["-1000000000001"]
+	if len(posts) != 1 || len(group) != 1 || !strings.Contains(group[0], `href="tg://user?id=8"`) || strings.Contains(group[0], "5000000003") {
 		t.Fatalf("unexpected Telegram delivery: %v", posts)
 	}
 }

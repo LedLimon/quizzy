@@ -203,7 +203,7 @@ func (f fixture) check(t *testing.T, id, query string) {
 
 func TestThreshold(t *testing.T) {
 	f := setup(t)
-	t.Run("A09 one signal per cycle and no booking on reading the link", func(t *testing.T) {
+	t.Run("A09 one in-app task per cycle and no booking on reading the link", func(t *testing.T) {
 		id := f.publish(t, 8)
 		for _, p := range []int{7, 8, 10} {
 			f.join(t, id, p)
@@ -229,8 +229,7 @@ func TestThreshold(t *testing.T) {
 		}
 		f.check(t, id, `SELECT threshold_cycle=2 AND booking_status='NOT_REQUESTED' AND booking_updated_by IS NULL
 			AND (SELECT count(*) FROM captain_task WHERE game_id=$1 AND status='DISMISSED')=1
-			AND (SELECT count(*) FROM delivery_job j JOIN captain_task c ON c.reason_key=j.dedupe_key
-				WHERE j.game_id=$1 AND j.kind='BOOK_NOW' AND j.payload->>'taskId'=c.id::text)=2
+			AND NOT EXISTS (SELECT FROM delivery_job WHERE game_id=$1 AND kind='BOOK_NOW')
 			FROM game WHERE id=$1`)
 	})
 

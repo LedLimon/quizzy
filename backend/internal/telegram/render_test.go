@@ -213,6 +213,18 @@ func TestPinRendererLiteralText(t *testing.T) {
 	}
 }
 
+func TestPinRendererWithoutBookingStatus(t *testing.T) {
+	schedule := pinTestSchedule(1)
+	schedule.Games[0].Status = ""
+	for _, format := range []PinFormat{PinText, PinRich} {
+		payload := mustRenderPin(t, schedule, format)
+		pinTestRows(t, payload, format)
+		if !strings.Contains(payload.PreviewText, "700 ₽/чел.\nСостав 2/2 · Аня, Витя\nРезерв · 1 · Саша") {
+			t.Fatalf("%s: unexpected lineup or blank status line: %q", format, payload.PreviewText)
+		}
+	}
+}
+
 func TestPinRendererCompaction(t *testing.T) {
 	for _, format := range []PinFormat{PinText, PinRich} {
 		t.Run(string(format), func(t *testing.T) {
@@ -268,17 +280,17 @@ func TestPinRendererLegacyTextEdit(t *testing.T) {
 				g.Title += strings.Repeat("а", 56)
 			}
 			g.Main, g.Reserve, g.Capacity = nil, nil, 6
-			g.Status = "📋 До брони ещё 4"
+			g.Status = "⏳ Ждём ответа по брони"
 		}
 		schedule.Games[0].Organizer = strings.Repeat("а", 100)
+		schedule.Games[0].Status = ""
 		before := mustRenderPin(t, schedule, PinText)
 		schedule.Games[0].Main = []string{"Аня"}
-		schedule.Games[0].Status = "📋 До брони ещё 3"
 		after := mustRenderPin(t, schedule, PinText)
 		rows := pinTestRows(t, after, PinText)
 		if !after.Compact || len(rows) != count+1 || !reflect.DeepEqual(rows, pinTestRows(t, before, PinText)) ||
 			strings.Count(after.PreviewText, "Классика") != count || !strings.Contains(after.PreviewText, "23.12 18:00") ||
-			!strings.Contains(before.PreviewText, "0/6 · Резерв 0") || !strings.Contains(after.PreviewText, "1/6 · Резерв 0") {
+			!strings.Contains(before.PreviewText, "0/6 · Резерв 0") || !strings.Contains(after.PreviewText, "23.12 18:00\n1/6 · Резерв 0") {
 			t.Fatalf("lost game, seats or buttons on edit of %d games: %s", count, after.PreviewText)
 		}
 	}

@@ -94,7 +94,7 @@ func TestRosterLeaveCutoffAfterLock(t *testing.T) {
 			AND (SELECT status='MAIN' FROM registration WHERE id=$2)
 			AND (SELECT status='WAITLIST' AND queue_seq=2 FROM registration WHERE id=$3)
 			AND (SELECT count(*)=1 FROM captain_task WHERE game_id=$1 AND kind='BOOK_NOW' AND status='OPEN' AND version=1)
-			AND NOT EXISTS (SELECT FROM delivery_job WHERE game_id=$1 AND kind NOT IN ('BOOK_NOW','REFRESH_PIN'))
+			AND NOT EXISTS (SELECT FROM delivery_job WHERE game_id=$1 AND kind<>'REFRESH_PIN')
 			AND NOT EXISTS (SELECT FROM audit_log WHERE entity_id=$1 AND action='REGISTRATION_LEFT')
 		FROM game g JOIN team t ON t.id=g.team_id WHERE g.id=$1`,
 		id, main.Registration.ID, waiting.Registration.ID).Scan(&unchanged)

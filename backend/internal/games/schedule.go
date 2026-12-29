@@ -189,10 +189,8 @@ func pinStatus(g Game, future bool) string {
 		return "⏳ Ждём ответа по брони"
 	case g.BookingAtRisk:
 		return "⚠️ Бронь под вопросом"
-	case g.Roster.MainCount >= g.MinToBook:
-		return "📋 Пора бронировать"
 	default:
-		return fmt.Sprintf("📋 До брони ещё %d", g.MinToBook-g.Roster.MainCount)
+		return ""
 	}
 }
 
