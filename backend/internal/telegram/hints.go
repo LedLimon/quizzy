@@ -15,7 +15,8 @@ import (
 
 var setupHints = map[string]string{
 	"ROLE_REQUIRED": "Попросите администратора группы выполнить /setup.",
-	"BOT_RIGHTS":    "Назначьте бота администратором, разрешите отправлять и закреплять сообщения и повторите /setup.",
+	"BOT_RIGHTS":    "Назначьте бота администратором, разрешите отправлять сообщения и повторите /setup.",
+	"CONNECTED":     "Чат подключён к Quizzy.",
 	"ADMIN_EXISTS":  "Чат уже подключён. Для передачи прав обратитесь к администратору команды.",
 }
 
@@ -51,7 +52,7 @@ func cancelUnboundHints(ctx context.Context, tx pgx.Tx, chatID int64) error {
 // a confirmed rate limit can make the same update eligible for another send.
 func (s Updates) sendSetupHint(ctx context.Context) (bool, error) {
 	var id, chatID int64
-	var reason string
+	var reason, text string
 	var send bool
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `
@@ -79,12 +80,20 @@ func (s Updates) sendSetupHint(ctx context.Context) (bool, error) {
 			if paused {
 				return pgx.ErrNoRows
 			}
-			err = tx.QueryRow(ctx, `SELECT status='ACTIVE' AND bot_can_send
-				FROM team WHERE chat_id=$1 FOR SHARE`, chatID).Scan(&send)
+			var key string
+			err = tx.QueryRow(ctx, `SELECT status='ACTIVE' AND bot_can_send, public_key
+				FROM team WHERE chat_id=$1 FOR SHARE`, chatID).Scan(&send, &key)
 			if errors.Is(err, pgx.ErrNoRows) {
 				send = true // a first /setup may fail before creating a team
 			} else if err != nil {
 				return err
+			}
+			text = setupHints[reason]
+			if reason == "CONNECTED" || reason == "ADMIN_EXISTS" {
+				// Resolve the current binding under the chat lock, including
+				// after a rate limit. Never reuse a link from an earlier send.
+				send = send && key != "" && s.MiniAppURL != ""
+				text += "\n" + s.MiniAppURL + "?startapp=" + url.QueryEscape(key)
 			}
 		}
 		_, err = tx.Exec(ctx, `UPDATE telegram_setup_hint SET
@@ -106,7 +115,7 @@ func (s Updates) sendSetupHint(ctx context.Context) (bool, error) {
 		MessageID int64 `json:"message_id"`
 	}
 	err = s.Client.call(ctx, "sendMessage", url.Values{
-		"chat_id": {decimal(chatID)}, "text": {setupHints[reason]},
+		"chat_id": {decimal(chatID)}, "text": {text},
 	}, &result, 4*time.Second)
 
 	var rejected *rejection

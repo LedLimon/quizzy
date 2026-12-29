@@ -29,7 +29,6 @@ type member struct {
 	User     user   `json:"user"`
 	Status   string `json:"status"`
 	IsMember *bool  `json:"is_member"`
-	CanPin   bool   `json:"can_pin_messages"`
 	CanSend  *bool  `json:"can_send_messages"`
 }
 
@@ -65,7 +64,7 @@ func (m member) canSend() bool {
 }
 
 func (m member) canDeliver() bool {
-	return m.Status == "administrator" && m.CanPin && m.canSend()
+	return m.Status == "administrator" && m.canSend()
 }
 
 func (m Membership) lookup(ctx context.Context, chatID, userID int64) (member, error) {

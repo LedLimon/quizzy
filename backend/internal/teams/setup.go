@@ -9,12 +9,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/LedLimon/quizzy/backend/internal/delivery"
 )
 
 var (
-	ErrBotRights     = errors.New("bot needs administrator and pin rights")
+	ErrBotRights     = errors.New("bot needs administrator and send rights")
 	ErrBotCannotSend = fmt.Errorf("bot cannot send a setup reply: %w", ErrBotRights)
 	ErrAdminExists   = errors.New("team already has an administrator")
 )
@@ -37,13 +35,12 @@ type SetupChecker interface {
 type Connector struct {
 	Pool            *pgxpool.Pool
 	Telegram        SetupChecker
-	Delivery        delivery.Enqueuer
 	Now             func() time.Time
 	DefaultTimeZone *time.Location
 }
 
 // Setup takes Telegram IDs. The inbox uses the same two steps to commit the
-// team, role, audit and pin request together with completion of the update.
+// team, role, audit and reply together with completion of the update.
 func (c Connector) Setup(ctx context.Context, chatID, actorID int64) (Team, error) {
 	plan, err := c.PrepareSetup(ctx, chatID, actorID)
 	if err != nil {
@@ -66,8 +63,7 @@ type SetupPlan struct {
 	info            SetupInfo
 	checked         time.Time
 	candidate       setupCandidate
-	alreadyAdmin    bool
-	delivery        delivery.Enqueuer
+	replay          bool
 	timeZone        string
 }
 
@@ -120,13 +116,13 @@ func (c Connector) PrepareSetup(ctx context.Context, chatID, actorID int64) (Set
 	}
 	p := SetupPlan{chatID: chatID, actorID: actorID, origin: origin,
 		info: info, checked: checked, candidate: candidate,
-		delivery: c.Delivery, timeZone: "Europe/Moscow"}
+		timeZone: "Europe/Moscow"}
 	if c.DefaultTimeZone != nil {
 		p.timeZone = c.DefaultTimeZone.String()
 	}
 	for _, a := range current {
 		if a.TelegramID == actorID {
-			p.alreadyAdmin = true
+			p.replay = true
 			return p, nil
 		}
 	}
@@ -138,7 +134,10 @@ func (c Connector) PrepareSetup(ctx context.Context, chatID, actorID int64) (Set
 			return SetupPlan{}, ErrUnavailable
 		}
 		if present {
-			return SetupPlan{}, ErrAdminExists
+			// A repeat can restore the bot's permissions and return the link,
+			// but it must never become a grant if this admin leaves.
+			p.replay = true
+			return p, nil
 		}
 		// A confirmed absence stands on its own, even if a different
 		// administrator is present, the lease expires or the candidate
@@ -171,10 +170,17 @@ func (p SetupPlan) Apply(ctx context.Context, tx pgx.Tx) (Team, error) {
 	switch {
 	case create:
 		t.ChatID, t.Name, t.PublicKey = p.chatID, p.info.Title, uuid.NewString()
+		// A demotion can arrive after getChatMember but before a team
+		// exists. The chat lock also serializes us with BotPermissions.
 		err = tx.QueryRow(ctx, `
-			INSERT INTO team(chat_id, name, public_key, schedule_revision, bot_checked_at, time_zone, migrated_from_chat_id)
-			VALUES ($1, $2, $3, 1, $4, $5, (SELECT old_chat_id FROM telegram_chat_migration WHERE new_chat_id=$1))
+			INSERT INTO team(chat_id, name, public_key, bot_checked_at, time_zone, migrated_from_chat_id)
+			SELECT $1, $2, $3, $4, $5, (SELECT old_chat_id FROM telegram_chat_migration WHERE new_chat_id=$1)
+			WHERE NOT EXISTS (SELECT FROM telegram_unbound_bot WHERE chat_id=$1 AND NOT can_deliver
+				AND to_timestamp(event_time) >= date_trunc('second', $4::timestamptz))
 			RETURNING id`, t.ChatID, t.Name, t.PublicKey, p.checked, p.timeZone).Scan(&t.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Team{}, ErrUnavailable
+		}
 	case err != nil:
 		return Team{}, err
 	case status != "ACTIVE":
@@ -205,7 +211,7 @@ func (p SetupPlan) Apply(ctx context.Context, tx pgx.Tx) (Team, error) {
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return Team{}, err
 		}
-		if p.alreadyAdmin {
+		if p.replay {
 			// A departure raced the checks. Never turn a replay into recovery.
 			return Team{}, ErrUnavailable
 		}
@@ -255,10 +261,7 @@ func (p SetupPlan) grant(ctx context.Context, tx pgx.Tx, teamID string, create b
 		return err
 	}
 	if create {
-		return p.delivery.Enqueue(ctx, tx, delivery.Job{
-			TeamID: teamID, Kind: "REFRESH_PIN", DedupeKey: "setup:" + teamID,
-			Payload: []byte(`{"revision":1,"reason":"setup"}`),
-		})
+		return nil
 	}
 	// A vacancy can outlive the last administrator. Give the recovered
 	// admin the open work that could not be routed at departure.

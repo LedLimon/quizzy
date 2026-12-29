@@ -19,9 +19,10 @@ import (
 )
 
 type Updates struct {
-	Pool   *pgxpool.Pool
-	Client Client
-	Teams  teams.Connector
+	Pool       *pgxpool.Pool
+	Client     Client
+	Teams      teams.Connector
+	MiniAppURL string
 }
 
 type message struct {

@@ -115,8 +115,8 @@ func boot(t *testing.T, db *postgres.PostgresContainer, bot *botAPI, at time.Tim
 		MiniAppURL: "https://t.me/quiz_bot/demo", PinFormat: telegram.PinRich,
 	}
 	f.inbox = telegram.Updates{
-		Pool: pool, Client: client,
-		Teams: teams.Connector{Pool: pool, Telegram: client, Delivery: delivery.Queue{}, Now: now, DefaultTimeZone: time.UTC},
+		Pool: pool, Client: client, MiniAppURL: f.MiniAppURL,
+		Teams: teams.Connector{Pool: pool, Telegram: client, Now: now, DefaultTimeZone: time.UTC},
 	}
 	sync := telegram.PinSync{Client: client, Render: f.RenderPin}
 	f.pins = delivery.Worker{Pool: pool, Kind: "REFRESH_PIN", Prepare: sync.Prepare}
@@ -420,12 +420,12 @@ func TestRecoveryRestart(t *testing.T) {
 	delete(bot.posts, chatA)
 	rights := func(update int, allowed bool) {
 		f.process(fmt.Sprintf(`{"update_id":%d,"my_chat_member":{"chat":{"id":%d,"type":"group"},"date":%d,
-            "new_chat_member":{"user":{"id":42,"is_bot":true},"status":"administrator","can_pin_messages":%t}}}`,
+            "new_chat_member":{"user":{"id":42,"is_bot":true},"status":"administrator","can_send_messages":%t}}}`,
 			update, chatA, f.now.Unix()+int64(update), allowed))
 	}
 	rights(2, false)
 	if f.pin(north, "FAILED").CanPin {
-		t.Fatal("pin rights survived revocation")
+		t.Fatal("delivery survived revocation of send rights")
 	}
 	_, err = f.RepairPin(ctx, north, captain, command(""))
 	check(t, err)
@@ -610,7 +610,8 @@ func TestRecoveryArchive(t *testing.T) {
 	f.tick()
 	f.current(north, chatA)
 	if !strings.Contains(post.payload, "игр нет") || strings.Contains(post.payload, "Кино") ||
-		f.bot.sends != 1 || f.bot.edits != 1 || f.bot.pins != 2 || len(f.bot.notices) != 0 {
+		f.bot.sends != 1 || f.bot.edits != 1 || f.bot.pins != 2 || len(f.bot.notices) != 1 ||
+		!strings.Contains(f.bot.notices[0], f.MiniAppURL+"?startapp=north") {
 		t.Fatal("restored pin stale, duplicated or old messages sent")
 	}
 	f.require(`SELECT NOT EXISTS(SELECT FROM delivery_job WHERE status NOT IN ('SENT','SUPERSEDED'))`)

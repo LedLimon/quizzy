@@ -174,31 +174,24 @@ func replayMembership(ctx context.Context, tx pgx.Tx, oldID, newID int64) error 
 }
 
 // Only undo the exact artifacts of a first /setup. Never transfer its grant
-// to the original team or discard a pin that may have reached Telegram.
+// to the original team or discard a team that has already been used.
 func discardEmptySetup(ctx context.Context, tx pgx.Tx, chatID int64) error {
 	err := pgx.BeginFunc(ctx, tx, func(sub pgx.Tx) error {
-		var team, member, pin string
+		var team, member string
 		err := sub.QueryRow(ctx, `
-			SELECT t.id,m.id,j.id FROM team t
+			SELECT t.id,m.id FROM team t
 			JOIN team_member m ON m.team_id=t.id
-			JOIN delivery_job j ON j.team_id=t.id
 			WHERE t.chat_id=$1 AND t.migrated_from_chat_id IS NULL
-			  AND t.status='ACTIVE' AND t.version=1 AND t.schedule_revision=1
+			  AND t.status='ACTIVE' AND t.version=1 AND t.schedule_revision=0
 			  AND t.bot_can_deliver AND t.bot_can_send
 			  AND m.active AND m.role='ADMIN' AND m.version=1 AND m.member_event_at IS NULL
-			  AND m.created_at=t.created_at AND j.created_at=t.created_at
-			  AND j.dedupe_key='setup:'||t.id AND j.kind='REFRESH_PIN'
-			  AND j.payload='{"revision":1,"reason":"setup"}' AND j.game_id IS NULL
-			  AND j.status='PENDING' AND j.attempts=0 AND j.message_id IS NULL AND j.pin_absent_at IS NULL
+			  AND m.created_at=t.created_at AND m.role_granted_at=m.joined_at AND t.bot_checked_at IS NOT NULL
 			  AND NOT EXISTS (SELECT FROM app_session WHERE suggested_team_id=t.id)
-			FOR UPDATE OF m,j`, chatID).Scan(&team, &member, &pin)
+			FOR UPDATE OF m`, chatID).Scan(&team, &member)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrChatConflict
 		}
 		if err != nil {
-			return err
-		}
-		if _, err := sub.Exec(ctx, "DELETE FROM delivery_job WHERE id=$1", pin); err != nil {
 			return err
 		}
 		if _, err := sub.Exec(ctx, "DELETE FROM team_member WHERE id=$1", member); err != nil {
@@ -208,7 +201,7 @@ func discardEmptySetup(ctx context.Context, tx pgx.Tx, chatID int64) error {
 		return err
 	})
 	// Any additional member, delivery, game, settings, audit or other team
-	// reference vetoes deletion. The savepoint restores all three rows.
+	// reference vetoes deletion. The savepoint restores both rows.
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23503" {
 		return ErrChatConflict

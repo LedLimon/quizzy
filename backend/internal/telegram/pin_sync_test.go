@@ -65,7 +65,7 @@ func TestPinSyncWebhook(t *testing.T) {
 	old := http.DefaultTransport
 	defer func() { http.DefaultTransport = old }()
 	var mu sync.Mutex
-	sends, pins := map[string]int{}, map[string]int{}
+	links, sends, pins := map[string]int{}, map[string]int{}, map[string]int{}
 	var edits int
 	http.DefaultTransport = botAPI(func(r *http.Request) string {
 		mu.Lock()
@@ -84,17 +84,20 @@ func TestPinSyncWebhook(t *testing.T) {
 				return success(`{"user":{"id":42,"is_bot":true},"status":"administrator","can_pin_messages":true}`)
 			}
 			return success(`{"user":{"id":1,"first_name":"Ada"},"status":"administrator"}`)
+		case "sendMessage":
+			links[chat]++
+			if !strings.Contains(r.PostFormValue("text"), "https://t.me/quiz_bot/demo?startapp=") {
+				t.Error("missing setup link")
+			}
+			return message(chat, fmt.Sprint(links[chat]))
 		case "sendRichMessage":
 			sends[chat]++
 			payload := r.PostFormValue("rich_message")
 			if !strings.Contains(payload, "Мои игры") || !strings.Contains(payload, "https://t.me/quiz_bot/demo?startapp=") {
 				t.Errorf("missing link: %s", payload)
 			}
-			if sends[chat] == 1 && !strings.Contains(payload, "игр нет") {
-				t.Error("expected empty schedule")
-			}
-			if sends[chat] == 2 && !strings.Contains(payload, "Онлайн") {
-				t.Error("replacement lost the game")
+			if !strings.Contains(payload, "Онлайн") {
+				t.Error("sent an empty schedule")
 			}
 			return message(chat, fmt.Sprint(40+sends[chat]))
 		case "pinChatMessage":
@@ -107,9 +110,6 @@ func TestPinSyncWebhook(t *testing.T) {
 			edits++
 			if chat != "-1" || r.PostFormValue("message_id") != "41" || !strings.Contains(r.PostFormValue("rich_message"), "Онлайн") {
 				t.Error("edited wrong message or missing published game")
-			}
-			if edits == 1 {
-				return message(chat, "41")
 			}
 			return rejected(400, "Bad Request: message to edit not found")
 		}
@@ -136,7 +136,7 @@ func TestPinSyncWebhook(t *testing.T) {
 		t.Helper()
 		var done, sent int
 		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-			err := pool.QueryRow(t.Context(), `SELECT (SELECT count(*) FROM telegram_inbox WHERE status='DONE'),
+			err := pool.QueryRow(t.Context(), `SELECT (SELECT count(*) FROM telegram_setup_hint WHERE status='SENT'),
 				count(*) FROM delivery_job WHERE kind='REFRESH_PIN' AND status='SENT'`).Scan(&done, &sent)
 			if err != nil {
 				t.Fatal(err)
@@ -145,9 +145,9 @@ func TestPinSyncWebhook(t *testing.T) {
 				return
 			}
 		}
-		t.Fatalf("after /setup: %d updates processed, %d pins sent, want %d", done, sent, count)
+		t.Fatalf("%d setup replies, %d pins sent, want %d", done, sent, count)
 	}
-	wait(2)
+	wait(0)
 	var team, key string
 	if err := pool.QueryRow(t.Context(), "SELECT id,public_key FROM team WHERE chat_id=-1").Scan(&team, &key); err != nil {
 		t.Fatal(err)
@@ -185,20 +185,20 @@ func TestPinSyncWebhook(t *testing.T) {
 	var preview games.Preview
 	call("POST", base+"/schedule/preview", drafts+"}", 200, &preview)
 	call("POST", base+"/schedule/publish", drafts+`,"expectedPreviewVersion":"`+preview.PreviewVersion+`"}`, 200, nil)
-	wait(3)
+	wait(1)
 	call("POST", base+"/pin/repair", "", 202, nil)
-	wait(4)
+	wait(2)
 	var settings teams.Settings
 	call("GET", base+"/settings", "", 200, &settings)
 	p := settings.Pin
-	if p.Status != "DELIVERED" || p.RenderedRevision == nil || *p.RenderedRevision != 2 || !p.CanPin || p.LastSuccessAt == nil {
+	if p.Status != "DELIVERED" || p.RenderedRevision == nil || *p.RenderedRevision != 1 || !p.CanPin || p.LastSuccessAt == nil {
 		t.Fatalf("settings: %+v", p)
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	for chat, n := range map[string]int{"-1": 2, "-2": 1} {
-		if sends[chat] != n || pins[chat] != n || edits != 2 {
-			t.Fatalf("created: %v, pinned: %v, edits: %d", sends, pins, edits)
+	for chat, n := range map[string]int{"-1": 2, "-2": 0} {
+		if links[chat] != 2 || sends[chat] != n || pins[chat] != n || edits != 1 {
+			t.Fatalf("links: %v, created: %v, pinned: %v, edits: %d", links, sends, pins, edits)
 		}
 	}
 }

@@ -35,8 +35,8 @@ func StartTelegram(ctx context.Context, mux *http.ServeMux, db *pgxpool.Pool, cf
 		return nil, err
 	}
 	updates := telegram.Updates{
-		Pool: db, Client: client,
-		Teams: teams.Connector{Pool: db, Telegram: client, Delivery: delivery.Queue{}, Now: time.Now, DefaultTimeZone: cfg.DefaultTimeZone},
+		Pool: db, Client: client, MiniAppURL: cfg.MiniAppURL(),
+		Teams: teams.Connector{Pool: db, Telegram: client, Now: time.Now, DefaultTimeZone: cfg.DefaultTimeZone},
 	}
 	schedule := games.Service{
 		Pool: db, Access: teams.Access{Now: time.Now},
