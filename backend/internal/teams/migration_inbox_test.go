@@ -18,10 +18,10 @@ import (
 func TestMigrationInbox(t *testing.T) {
 	f := setup(t)
 	ctx := t.Context()
-	api := &bot{pin: true, status: map[string]string{"1": "creator", "2": "creator"}}
+	api := &bot{status: map[string]string{"1": "creator", "2": "creator"}}
 	client := telegram.Client{BotID: 42, Membership: telegram.Membership{Token: "fake", Transport: api}}
-	c := teams.Connector{Pool: f.pool, Telegram: client, Delivery: delivery.Queue{}, Now: f.sessions.Now}
-	w := telegram.Updates{Pool: f.pool, Client: client, Teams: c}
+	c := teams.Connector{Pool: f.pool, Telegram: client, Now: f.sessions.Now}
+	w := telegram.Updates{Pool: f.pool, Client: client, Teams: c, MiniAppURL: "https://t.me/QuizBot/quiz"}
 	post := func(t *testing.T, id int, message string) {
 		t.Helper()
 		body := fmt.Sprintf(`{"update_id":%d,"message":%s}`, id, message)
@@ -123,8 +123,8 @@ func TestMigrationInbox(t *testing.T) {
 			if i == 0 {
 				f.exec(t, "INSERT INTO team_settings(team_id,capacity) VALUES ($1,14)", other.ID)
 			} else {
-				f.exec(t, `UPDATE delivery_job SET status='UNKNOWN',attempts=1,last_error='timeout'
-					WHERE team_id=$1`, other.ID)
+				f.exec(t, `INSERT INTO delivery_job(team_id,kind,dedupe_key,status,attempts,last_error)
+					VALUES ($1,'REFRESH_PIN','attempted','UNKNOWN',1,'timeout')`, other.ID)
 			}
 			id := 30 + 3*i
 			post(t, id, move(src, dst))
@@ -139,7 +139,7 @@ func TestMigrationInbox(t *testing.T) {
 			check(t, `SELECT count(*)=1 FROM telegram_chat_conflict WHERE old_chat_id=$1 AND new_chat_id=$2`, src, dst)
 			check(t, `SELECT count(*)=2 AND bool_and(t.status='CHAT_CONFLICT' AND NOT t.bot_can_deliver
 				AND NOT t.bot_can_send AND t.migrated_from_chat_id IS NULL AND m.role='ADMIN')
-				FROM team t JOIN team_member m ON m.team_id=t.id JOIN delivery_job j ON j.team_id=t.id
+				FROM team t JOIN team_member m ON m.team_id=t.id
 				WHERE (t.id,t.chat_id) IN (($1,$2),($3,$4))`, original.ID, src, other.ID, dst)
 			if i == 0 {
 				check(t, `SELECT count(*)=2 FROM team_settings WHERE (team_id,capacity) IN (($1,11),($2,14))`,

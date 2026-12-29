@@ -25,7 +25,7 @@ func TestSetupHintPermissions(t *testing.T) {
 	}
 	testutil.TwoTeams(t, pool)
 	const connected int64 = -1000000000001
-	const pinMissing = `"status":"administrator","can_pin_messages":false`
+	const notAdmin = `"status":"member","can_send_messages":true`
 	const noSend = `"status":"administrator","can_pin_messages":true,"can_send_messages":false`
 	var sends []string
 	var permissions string
@@ -43,7 +43,7 @@ func TestSetupHintPermissions(t *testing.T) {
 			}
 			return reply(`{"user":{"id":42,"is_bot":true},` + permissions + `}`)
 		case "/bottest/sendMessage":
-			if !strings.Contains(r.PostFormValue("text"), "закреплять") {
+			if !strings.Contains(r.PostFormValue("text"), "отправлять") || strings.Contains(r.PostFormValue("text"), "закреп") {
 				t.Fatal("missing instructions")
 			}
 			sends = append(sends, id)
@@ -86,11 +86,11 @@ func TestSetupHintPermissions(t *testing.T) {
 		}
 		check(id, want)
 	}
-	setup(1, -2, pinMissing, "SENT")
-	setup(2, connected, pinMissing, "SENT")
+	setup(1, -2, notAdmin, "SENT")
+	setup(2, connected, notAdmin, "SENT")
 	var paused bool
 	if err := pool.QueryRow(ctx, "SELECT NOT bot_can_deliver AND bot_can_send FROM team WHERE chat_id=$1", connected).Scan(&paused); err != nil || !paused {
-		t.Fatalf("pin delivery was not paused: %v", err)
+		t.Fatalf("delivery was not paused: %v", err)
 	}
 	setup(3, connected, noSend, "FAILED")
 	setup(4, -2, noSend, "FAILED")
@@ -107,10 +107,10 @@ func TestSetupHintPermissions(t *testing.T) {
 		step(true)
 	}
 	rateLimited = true
-	setup(6, connected, pinMissing, "PENDING")
-	setup(7, -2, pinMissing, "PENDING")
+	setup(6, connected, notAdmin, "PENDING")
+	setup(7, -2, notAdmin, "PENDING")
 	rateLimited = false
-	setup(13, -2, pinMissing, "PENDING")
+	setup(13, -2, notAdmin, "PENDING")
 	revoke(8, connected)
 	revoke(9, -2)
 	check(7, "FAILED")
@@ -123,12 +123,12 @@ func TestSetupHintPermissions(t *testing.T) {
 	if _, err := pool.Exec(ctx, "UPDATE team SET status='DISCONNECTED',bot_can_send=true WHERE chat_id=$1", connected); err != nil {
 		t.Fatal(err)
 	}
-	setup(10, connected, pinMissing, "FAILED")
+	setup(10, connected, notAdmin, "FAILED")
 	// A second worker may process the revocation after UNKNOWN was
 	// committed but before the first worker receives the rate limit.
 	rateLimited = true
 	duringSend = func() { revoke(12, -3) }
-	setup(11, -3, pinMissing, "FAILED")
+	setup(11, -3, notAdmin, "FAILED")
 	if got := strings.Join(sends, ","); got != "-2,-1000000000001,-1000000000001,-2,-3" {
 		t.Fatalf("unexpected hint sends: %s", got)
 	}
@@ -142,7 +142,7 @@ func TestSetupHintPermissions(t *testing.T) {
 	SELECT id,1,-1000000000002,now()+interval '1 minute' FROM job`); err != nil {
 		t.Fatal(err)
 	}
-	setup(14, -1000000000002, pinMissing, "PENDING")
+	setup(14, -1000000000002, notAdmin, "PENDING")
 	if _, err := pool.Exec(ctx, "UPDATE delivery_attempt SET retry_at=now()"); err != nil {
 		t.Fatal(err)
 	}

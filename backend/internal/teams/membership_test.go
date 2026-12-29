@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/LedLimon/quizzy/backend/internal/config"
-	"github.com/LedLimon/quizzy/backend/internal/delivery"
 	"github.com/LedLimon/quizzy/backend/internal/teams"
 	"github.com/LedLimon/quizzy/backend/internal/telegram"
 	"github.com/LedLimon/quizzy/backend/internal/testutil"
@@ -64,9 +63,9 @@ func TestDelayedDeparture(t *testing.T) {
 		}
 	}
 	f.checkMember(t, bridgesDima, "PLAYER:true")
-	api := &bot{pin: true, status: map[string]string{"1": "creator"}}
+	api := &bot{status: map[string]string{"1": "creator"}}
 	c := teams.Connector{Pool: f.pool, Telegram: telegram.Client{BotID: 42, Membership: telegram.Membership{Token: "fake", Transport: api}},
-		Delivery: delivery.Queue{}, Now: access.Now}
+		Now: access.Now}
 	if team, err := c.Setup(ctx, northChat, 1); err != nil || team.ID != testutil.North {
 		t.Fatalf("admin recovery: %+v %v", team, err)
 	}
@@ -191,10 +190,10 @@ func TestFirstSetupDuringMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	api := &bot{pin: true, status: map[string]string{"1": "creator"}}
+	api := &bot{status: map[string]string{"1": "creator"}}
 	client := telegram.Client{Membership: telegram.Membership{Token: "fake", Transport: api}, BotID: 42}
 	connector := func() teams.Connector {
-		return teams.Connector{Pool: f.pool, Telegram: client, Delivery: delivery.Queue{}, Now: f.sessions.Now, DefaultTimeZone: cfg.DefaultTimeZone}
+		return teams.Connector{Pool: f.pool, Telegram: client, Now: f.sessions.Now, DefaultTimeZone: cfg.DefaultTimeZone}
 	}
 	stale, err := connector().PrepareSetup(ctx, -100, 1)
 	if err != nil {
@@ -233,10 +232,12 @@ func TestFirstSetupDuringMigration(t *testing.T) {
 	for _, query := range []string{
 		"SELECT count(*)::text FROM team WHERE chat_id IN (-100,-101)",
 		"SELECT count(*)::text FROM team_member WHERE team_id=(SELECT id FROM team WHERE chat_id=-101) AND active AND role='ADMIN'",
-		"SELECT count(*)::text FROM delivery_job WHERE kind='REFRESH_PIN'",
 	} {
 		if count := f.scalar(t, query); count != "1" {
 			t.Errorf("%s: got %s", query, count)
 		}
+	}
+	if count := f.scalar(t, "SELECT count(*)::text FROM delivery_job WHERE kind='REFRESH_PIN'"); count != "0" {
+		t.Errorf("unexpected setup jobs: %s", count)
 	}
 }

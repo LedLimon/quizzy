@@ -57,13 +57,21 @@ export async function login(url: string, user: User, key: string) {
 
 async function setup({ url, bot, webhook, idle }: Backend, team: typeof north, offset: number) {
   const { id, title, type, admin } = team;
+  const start = bot.calls.length;
   for (const update_id of [offset, offset + 1]) {
     await webhook({ update_id, message: {
       message_id: update_id, chat: { id, title, type }, from: admin, text: '/setup',
     } });
     await idle();
   }
-  const { key } = bot.pin(id);
+  const replies = bot.calls.slice(start).filter(c => /^(send|edit|pin|unpin)/.test(c.method));
+  expect(replies.map(c => c.method)).toEqual(['sendMessage', 'sendMessage']);
+  const [key, repeated] = replies.map(({ body }) => {
+    expect(body.chat_id).toBe(id);
+    return body.text.match(/https:\/\/t\.me\/quizzy_fixture_bot\/probe\?startapp=([\w-]+)/)?.[1];
+  });
+  if (!key) throw new Error('Missing Mini App link in /setup reply');
+  expect(repeated).toBe(key);
   const manager = await login(url, admin, key);
   const me = await manager.api<Schema['Me']>('/me');
   const teamId = me.suggestedTeamId!;
@@ -115,8 +123,8 @@ export async function week(backend: Backend, anchor?: Date) {
     { ...shared, capacity: 8 },
     { title: 'Кино', startsAt: date(3, '20:00'), capacity: 7, price },
   ]);
-  // Exercise an edit in each chat even when the worker would otherwise
-  // coalesce the first registration with the initial publication.
+  // The first post now comes from publication. Let both posts arrive
+  // before signing up so each team exercises an edit of its own message.
   await backend.idle();
   await a.api(b1 + '/registrations/me', 'PUT');
   await a.api(a2 + '/registrations/me', 'PUT');

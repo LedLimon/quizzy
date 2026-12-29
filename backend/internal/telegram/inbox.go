@@ -44,25 +44,23 @@ func (s Updates) prepare(ctx context.Context, id int64, kind string, e event) (o
 			return queueSetupHint(id, e.ChatID, "BOT_RIGHTS", "FAILED"), nil
 		case errors.Is(err, teams.ErrBotRights):
 			return queueSetupHint(id, e.ChatID, "BOT_RIGHTS", "PENDING"), nil
-		case errors.Is(err, teams.ErrAdminExists):
-			return queueSetupHint(id, e.ChatID, "ADMIN_EXISTS", "PENDING"), nil
 		case err != nil:
 			return nil, err
 		}
 		return func(ctx context.Context, tx pgx.Tx) error {
-			// A competing setup may win after the check. Roll back this plan's
-			// changes to the savepoint and commit only the rejection.
-			err := pgx.BeginFunc(ctx, tx, func(sub pgx.Tx) error {
-				_, err := plan.Apply(ctx, sub)
-				return err
-			})
-			if errors.Is(err, teams.ErrAdminExists) {
+			_, err := plan.Apply(ctx, tx)
+			switch {
+			case err == nil:
+				return queueSetupHint(id, e.ChatID, "CONNECTED", "PENDING")(ctx, tx)
+			case errors.Is(err, teams.ErrAdminExists):
+				// Keep the verified bot permissions even when another admin
+				// won a concurrent first setup. No role was granted.
 				return queueSetupHint(id, e.ChatID, "ADMIN_EXISTS", "PENDING")(ctx, tx)
-			}
-			if err == teams.ErrNotFound {
+			case err == teams.ErrNotFound:
 				return nil // disconnected team; a migration must retry the checks
+			default:
+				return err
 			}
-			return err
 		}, nil
 	case "migrate":
 		return func(ctx context.Context, tx pgx.Tx) error {

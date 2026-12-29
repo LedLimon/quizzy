@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/LedLimon/quizzy/backend/internal/delivery"
 	"github.com/LedLimon/quizzy/backend/internal/storage"
 	"github.com/LedLimon/quizzy/backend/internal/teams"
 	"github.com/LedLimon/quizzy/backend/internal/testutil"
@@ -243,7 +242,7 @@ func TestInboxRechecksSetupAfterMigration(t *testing.T) {
 		return nil, errors.New("unexpected request")
 	})}}
 	worker := func() Updates {
-		return Updates{Pool: pool, Client: client, Teams: teams.Connector{Pool: pool, Telegram: client, Now: time.Now, Delivery: delivery.Queue{}}}
+		return Updates{Pool: pool, Client: client, Teams: teams.Connector{Pool: pool, Telegram: client, Now: time.Now}}
 	}
 	id := int64(11)
 	if err := worker().save(ctx, update{ID: &id, Message: &message{Text: "/setup", Chat: chat{ID: -1, Type: "group"}, From: user{ID: 1}}}); err != nil {

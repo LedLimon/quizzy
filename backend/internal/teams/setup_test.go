@@ -25,8 +25,8 @@ import (
 
 // The real Telegram adapter runs against a local transport, including reads.
 type bot struct {
-	pin    bool
-	status map[string]string
+	demoted bool
+	status  map[string]string
 }
 
 func (b *bot) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -34,10 +34,16 @@ func (b *bot) RoundTrip(r *http.Request) (*http.Response, error) {
 	switch r.URL.Path {
 	case "/botfake/getChat":
 		result = fmt.Sprintf(`{"id":%s,"type":"supergroup","title":"Север"}`, r.PostFormValue("chat_id"))
+	case "/botfake/sendMessage":
+		result = `{"message_id":77}`
 	case "/botfake/getChatMember":
 		id := r.PostFormValue("user_id")
 		if id == "42" {
-			result = fmt.Sprintf(`{"user":{"id":42,"is_bot":true},"status":"administrator","can_pin_messages":%t}`, b.pin)
+			status := "administrator"
+			if b.demoted {
+				status = "member"
+			}
+			result = fmt.Sprintf(`{"user":{"id":42,"is_bot":true},"status":%q,"can_send_messages":true}`, status)
 		} else {
 			status := b.status[id]
 			if status == "" {
@@ -86,18 +92,25 @@ func TestSetup(t *testing.T) {
 		t.Fatal(err)
 	}
 	exec(`UPDATE team SET migrated_from_chat_id=-98 WHERE chat_id=-99`)
+	if _, err := provider.UpTo(ctx, 29); err != nil {
+		t.Fatal(err)
+	}
+	exec(`UPDATE team SET schedule_revision=1 WHERE chat_id=-99;
+		INSERT INTO delivery_job(team_id,kind,dedupe_key,payload)
+		SELECT id,'REFRESH_PIN','setup:'||id,'{"revision":1,"reason":"setup"}' FROM team WHERE chat_id=-99`)
 	if err := storage.Migrate(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
-	check(`SELECT bot_can_deliver FROM team WHERE public_key='existing' AND chat_id=-99`)
+	check(`SELECT bot_can_deliver AND schedule_revision=0 FROM team WHERE public_key='existing' AND chat_id=-99`)
+	check(`SELECT NOT EXISTS(SELECT FROM delivery_job)`)
 	check(`SELECT new_chat_id=-99 FROM telegram_chat_migration WHERE old_chat_id=-98`)
 
-	api := &bot{pin: true, status: map[string]string{"1": "creator", "2": "administrator", "3": "member", "4": "administrator"}}
+	api := &bot{status: map[string]string{"1": "creator", "2": "administrator", "3": "member", "4": "administrator"}}
 	client := telegram.Client{Membership: telegram.Membership{Token: "fake", Transport: api}, BotID: 42, Username: "QuizBot"}
 	now := int64(100)
 	clock := func() time.Time { return time.Unix(now, 0) }
-	c := teams.Connector{Pool: pool, Telegram: client, Delivery: delivery.Queue{}, Now: clock}
-	inbox := telegram.Updates{Pool: pool, Client: client, Teams: c}
+	c := teams.Connector{Pool: pool, Telegram: client, Now: clock}
+	inbox := telegram.Updates{Pool: pool, Client: client, Teams: c, MiniAppURL: "https://t.me/QuizBot/quiz"}
 	update := func(id int64, data string) {
 		t.Helper()
 		body := fmt.Sprintf(`{"update_id":%d,%s}`, id, data)
@@ -124,28 +137,48 @@ func TestSetup(t *testing.T) {
 		return team
 	}
 
-	t.Run("only verified group admins and bots with pin rights", func(t *testing.T) {
+	t.Run("both the sender and bot must be group administrators", func(t *testing.T) {
 		setup(1, 1, teams.ErrRoleRequired)
 		setup(-1, 3, teams.ErrRoleRequired)
-		api.pin = false
+		api.demoted = true
 		setup(-1, 1, teams.ErrBotRights)
-		api.pin = true
+		api.demoted = false
 		check("SELECT count(*)=0 FROM team_member")
 		check("SELECT count(*)=0 FROM delivery_job")
+	})
+
+	t.Run("bot demoted during first setup", func(t *testing.T) {
+		plan, err := c.PrepareSetup(ctx, -9, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			return teams.BotPermissions(ctx, tx, -9, now+1, 10, false, true)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			_, err := plan.Apply(ctx, tx)
+			return err
+		})
+		if !errors.Is(err, teams.ErrUnavailable) {
+			t.Fatalf("stale setup after demotion: %v", err)
+		}
+		check("SELECT NOT EXISTS (SELECT FROM team WHERE chat_id=-9)")
 	})
 
 	const command = `"message":{"chat":{"id":-1,"type":"group"},"from":{"id":1},"text":"/setup@quizbot"}`
 	update(1, command)
 	update(1, command)
-	t.Run("pin request and completion roll back with setup", func(t *testing.T) {
-		exec("ALTER TABLE delivery_job ADD CONSTRAINT refuse_pin CHECK (false)")
+	t.Run("reply and completion roll back with setup", func(t *testing.T) {
+		exec("ALTER TABLE telegram_setup_hint ADD CONSTRAINT refuse_reply CHECK (false)")
 		if worked, err := inbox.ProcessOne(ctx); !worked || err == nil {
-			t.Fatal("expected a failed pin request")
+			t.Fatal("expected a failed reply insert")
 		}
 		check("SELECT count(*)=0 FROM team WHERE chat_id=-1")
 		check("SELECT count(*)=0 FROM team_member")
 		check("SELECT status='PENDING' AND attempts=1 AND payload IS NOT NULL FROM telegram_inbox WHERE update_id=1")
-		exec("ALTER TABLE delivery_job DROP CONSTRAINT refuse_pin")
+		exec("ALTER TABLE telegram_setup_hint DROP CONSTRAINT refuse_reply")
 		exec("UPDATE telegram_inbox SET run_at=now() WHERE update_id=1")
 	})
 	process(true)
@@ -157,12 +190,12 @@ func TestSetup(t *testing.T) {
 		t.Fatal("wrong team on replay")
 	}
 	check(`SELECT count(*)=2 AND count(DISTINCT user_id)=1 FROM team_member WHERE active AND role='ADMIN'`)
-	check(`SELECT count(*)=2 AND count(DISTINCT team_id)=2 FROM delivery_job
-		WHERE kind='REFRESH_PIN' AND payload->>'revision'='1' AND payload->>'reason'='setup'`)
+	check(`SELECT count(*)=0 FROM delivery_job`)
+	check(`SELECT reason='CONNECTED' AND status='SENT' FROM telegram_setup_hint WHERE update_id=1`)
 	check(`SELECT count(*)=0 FROM audit_log`)
 	check(`SELECT attempts=2 AND status='DONE' AND payload IS NULL FROM telegram_inbox WHERE update_id=1`)
 
-	t.Run("both migration messages keep membership and pin", func(t *testing.T) {
+	t.Run("both migration messages keep membership without a schedule", func(t *testing.T) {
 		update(2, `"message":{"chat":{"id":-1,"type":"group"},"migrate_to_chat_id":-1000000000001}`)
 		update(3, `"message":{"chat":{"id":-1000000000001,"type":"supergroup"},"migrate_from_chat_id":-1}`)
 		process(true)
@@ -172,10 +205,12 @@ func TestSetup(t *testing.T) {
 			t.Fatal("lost team identity")
 		}
 		setup(-1, 1, teams.ErrNotFound)
-		check(`SELECT count(*)=1 FROM delivery_job WHERE team_id=$1`, north.ID)
+		check(`SELECT count(*)=0 FROM delivery_job WHERE team_id=$1`, north.ID)
 	})
 
 	t.Run("lost bot rights pause only that chat and stale updates cannot undo recovery", func(t *testing.T) {
+		exec(`INSERT INTO delivery_job(team_id,kind,dedupe_key)
+			SELECT id,'REMINDER','test:'||id FROM team WHERE chat_id IN (-1000000000001,-2)`)
 		lost := `"my_chat_member":{"chat":{"id":-2,"type":"group"},"date":101,"new_chat_member":{"user":{"id":42,"is_bot":true},"status":"member"}}`
 		update(4, lost)
 		process(true)
@@ -191,7 +226,7 @@ func TestSetup(t *testing.T) {
 		if len(sent) != 1 || sent[0] != north.ID {
 			t.Fatal("sent to paused team")
 		}
-		update(6, `"my_chat_member":{"chat":{"id":-2,"type":"group"},"date":102,"new_chat_member":{"user":{"id":42,"is_bot":true},"status":"administrator","can_pin_messages":true}}`)
+		update(6, `"my_chat_member":{"chat":{"id":-2,"type":"group"},"date":102,"new_chat_member":{"user":{"id":42,"is_bot":true},"status":"administrator","can_pin_messages":false}}`)
 		process(true)
 		update(5, lost)
 		process(true)
@@ -202,11 +237,11 @@ func TestSetup(t *testing.T) {
 
 	t.Run("Telegram admin cannot take over an active team", func(t *testing.T) {
 		now = 103
-		api.pin = false
+		api.demoted = true
 		setup(-2, 1, teams.ErrBotRights)
 		check("SELECT NOT bot_can_deliver FROM team WHERE id=$1", bridges.ID)
 		now++
-		api.pin = true
+		api.demoted = false
 		setup(-2, 1, nil)
 		check("SELECT bot_can_deliver FROM team WHERE id=$1", bridges.ID)
 		api.status["1"] = "member"
@@ -215,6 +250,7 @@ func TestSetup(t *testing.T) {
 		setup(-2, 2, teams.ErrUnavailable)
 		check(`SELECT count(*)=0 FROM app_user WHERE telegram_user_id=2`)
 		check(`SELECT count(*)=0 FROM audit_log`)
+		check(`SELECT count(*)=0 FROM captain_task WHERE kind='PIN_REPAIR'`)
 		api.status["1"] = "creator"
 	})
 

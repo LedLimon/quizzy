@@ -106,6 +106,7 @@ func TestMiniApp(t *testing.T) {
 		case "idle":
 			waitFor(t, db, "inbox and deliveries", `
 				SELECT NOT EXISTS (SELECT FROM telegram_inbox WHERE status <> 'DONE')
+				   AND NOT EXISTS (SELECT FROM telegram_setup_hint WHERE status <> 'SENT')
 				   AND NOT EXISTS (SELECT FROM delivery_job WHERE status NOT IN ('SENT','SUPERSEDED')
 					AND kind NOT IN ('REMINDER','BOOKING_CHECK'))`)
 			fmt.Println("e2e idle")

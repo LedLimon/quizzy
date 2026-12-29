@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/LedLimon/quizzy/backend/internal/api"
-	"github.com/LedLimon/quizzy/backend/internal/delivery"
 	"github.com/LedLimon/quizzy/backend/internal/games"
 	"github.com/LedLimon/quizzy/backend/internal/roster"
 	"github.com/LedLimon/quizzy/backend/internal/teams"
@@ -86,8 +85,8 @@ func TestRecoveryRechecksCandidate(t *testing.T) {
 	adminID := f.scalar(t, "SELECT id FROM team_member WHERE team_id=$1 AND role='ADMIN'", testutil.North)
 	ctx := t.Context()
 	at := f.sessions.Now().Unix()
-	b := &bot{pin: true, status: map[string]string{"5000000003": "administrator", "5000000005": "left", "1": "creator"}}
-	c := teams.Connector{Pool: f.pool, Now: f.sessions.Now, Delivery: delivery.Queue{},
+	b := &bot{status: map[string]string{"5000000003": "administrator", "5000000005": "left", "1": "creator"}}
+	c := teams.Connector{Pool: f.pool, Now: f.sessions.Now,
 		Telegram: telegram.Client{BotID: 42, Membership: telegram.Membership{Token: "fake", Transport: b}}}
 	check := func(actor int64, change func()) {
 		t.Helper()

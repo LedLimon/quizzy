@@ -50,7 +50,7 @@ func TestSetupHints(t *testing.T) {
 			})},
 			Client: Client{Membership: Membership{Token: "test", Transport: transport(func(r *http.Request) (*http.Response, error) {
 				if r.URL.Path != "/bottest/sendMessage" || r.PostFormValue("chat_id") != "-1" ||
-					!strings.Contains(r.PostFormValue("text"), "закреплять") {
+					!strings.Contains(r.PostFormValue("text"), "администратором") || strings.Contains(r.PostFormValue("text"), "закреп") {
 					t.Fatal("wrong hint")
 				}
 				sends++
