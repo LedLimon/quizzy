@@ -278,6 +278,7 @@ paths:
               examples:
                 last-seat: {externalValue: './examples/last-seat.json'}
                 waitlist: {externalValue: './examples/waitlist.json'}
+                late-waitlist: {externalValue: './examples/late-waitlist.json'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
@@ -290,7 +291,7 @@ paths:
       summary: Снять конкретную собственную регистрацию
       description: >-
         В опубликованной игре из MAIN можно выйти, пока до старта больше 60 минут, из WAITLIST —
-        до самого старта. Правило действует при любом статусе брони, включая отказ и конфликт мест.
+        до самого старта. Правило действует при любом статусе брони.
         Под блокировкой игры и записи сервер заново проверяет время до актуального старта,
         registrationId, статус и необходимость предупреждения, в том числе при позднем подтверждении.
         Ровно за 60 минут и позже до старта для MAIN вернуть 409 LEAVE_REQUIRES_CAPTAIN.
@@ -870,9 +871,10 @@ paths:
       operationId: setBooking
       summary: Зафиксировать ответ площадки или повторную заявку
       description: >-
-        Управляющий игрой, версия игры. При подтверждении меньшего числа мест сохранить бронь и открыть
-        SEAT_CONFLICT без исключения людей. DECLINED блокирует набор и продвижение. Повторная REQUESTED
-        снимает прежний предел подтверждения и сначала продвигает очередь.
+        Управляющий игрой, версия игры. Подтверждённое число мест ограничивает новые
+        записи в состав и продвижение из резерва. Уже записанные сохраняют места и порядок.
+        DECLINED блокирует набор и продвижение. Повторная REQUESTED снимает прежний предел
+        подтверждения и сначала распределяет места по очереди.
       parameters:
         - {$ref: '#/components/parameters/IdempotencyKey'}
         - {$ref: '#/components/parameters/CsrfToken'}
@@ -1152,7 +1154,7 @@ components:
       in: query
       required: true
       description: Категория причины без персональных данных
-      schema: {type: string, enum: [BY_REQUEST, SEAT_CONFLICT, DUPLICATE, OTHER]}
+      schema: {type: string, enum: [BY_REQUEST, DUPLICATE, OTHER]}
     View:
       name: view
       in: query
@@ -1473,8 +1475,8 @@ components:
     Roster:
       description: >-
         capacity — рабочий предел. При CONFIRMED с числом мест взять минимум желаемого лимита и
-        подтверждённых мест. При превышении остановить добавление и продвижение. Правила выхода
-        остаются теми же, что и для остальных игр.
+        подтверждённых мест. При mainCount ≥ capacity новые записи возможны только в резерв.
+        Для продвижения нужно свободное место.
       type: object
       additionalProperties: false
       required: [mainCount, capacity, waitingCount]
@@ -1547,7 +1549,7 @@ components:
         message: {type: string, minLength: 1}
     Actions:
       description: >-
-        canJoin включает резерв и всегда false при DECLINED и превышении рабочего предела.
+        canJoin учитывает возможность встать в резерв и всегда равно false при DECLINED.
         Поля вычисляет сервер с учётом времени, статуса участия и прав.
       type: object
       additionalProperties: false
@@ -2212,8 +2214,7 @@ components:
         items: {type: array, items: {$ref: '#/components/schemas/Task'}}
     Task:
       description: >-
-        assigneeId — ID членства. Если решение требует изменения брони или состава, открыть игру. Не
-        закрывать сохраняющийся конфликт вручную.
+        assigneeId — ID членства. Если решение требует изменения брони или состава, открыть игру.
       type: object
       additionalProperties: false
       required: [taskId, teamId, gameId, assigneeId, kind, status, version, message, urgent, dueAt, decisions, sourceChange]
@@ -2222,7 +2223,7 @@ components:
         teamId: {$ref: '#/components/schemas/Id'}
         gameId: {anyOf: [{$ref: '#/components/schemas/Id'}, {type: 'null'}]}
         assigneeId: {anyOf: [{$ref: '#/components/schemas/Id'}, {type: 'null'}]}
-        kind: {type: string, enum: [BOOK_NOW, SEAT_CONFLICT, LOW_ROSTER, BOOKING_DECLINED, BOOKING_DEADLINE, CHECK_BOOKING, NO_CAPTAIN, PIN_REPAIR, SOURCE_CHANGED, SOURCE_MISSING, SOURCE_CANCELLED, POSSIBLE_DUPLICATE]}
+        kind: {type: string, enum: [BOOK_NOW, LOW_ROSTER, BOOKING_DECLINED, BOOKING_DEADLINE, CHECK_BOOKING, NO_CAPTAIN, PIN_REPAIR, SOURCE_CHANGED, SOURCE_MISSING, SOURCE_CANCELLED, POSSIBLE_DUPLICATE]}
         status: {$ref: '#/components/schemas/TaskStatus'}
         version: {$ref: '#/components/schemas/Version'}
         message: {type: string, minLength: 1}

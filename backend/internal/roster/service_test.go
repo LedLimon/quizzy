@@ -211,17 +211,14 @@ func TestRosterRules(t *testing.T) {
 		}
 	})
 
-	t.Run("partial confirmation, conflict, refusal and reopening", func(t *testing.T) {
+	t.Run("partial confirmation, refusal and reopening", func(t *testing.T) {
 		id := game(t, pool, 3)
 		self := func(user string) roster.JoinCommand { return roster.JoinCommand{Command: command(id, user)} }
 		first := join(t, svc, self(testutil.Dima))
 		second := join(t, svc, self(julia))
 		exec(t, pool, "UPDATE game SET booking_status='CONFIRMED', confirmed_seats=1 WHERE id=$1", id)
-		if _, err := svc.Join(ctx, self(peter)); !errors.Is(err, roster.ErrClosed) {
-			t.Fatalf("overbooked game: %v", err)
-		}
-		leave(t, svc, roster.LeaveCommand{Command: command(id, julia), RegistrationID: second.Registration.ID})
 		queued := join(t, svc, self(peter))
+		leave(t, svc, roster.LeaveCommand{Command: command(id, julia), RegistrationID: second.Registration.ID})
 		if queued.Roster.Capacity != 1 || queued.Registration.Status != "WAITLIST" {
 			t.Fatalf("confirmed limit: %+v", queued)
 		}

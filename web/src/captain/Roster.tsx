@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { Schema } from '../api/client';
 
 const reasons = {
-  BY_REQUEST: 'По просьбе игрока', SEAT_CONFLICT: 'Не хватило мест',
+  BY_REQUEST: 'По просьбе игрока',
   DUPLICATE: 'Повторная запись', OTHER: 'Другая причина',
 };
 export type Reason = keyof typeof reasons;
@@ -23,7 +23,7 @@ export function Roster({ game, lineup, members, add, remove }: Props) {
   const [member, setMember] = useState('');
   const [inviter, setInviter] = useState('');
   const { mainCount, waitingCount, capacity } = game.roster;
-  const paused = game.bookingStatus === 'DECLINED' || mainCount > capacity;
+  const paused = game.bookingStatus === 'DECLINED';
   const full = mainCount >= capacity || waitingCount > 0;
   const registered = new Set([...lineup.main, ...lineup.waitlist].map(p => p.memberId));
   const available = members.filter(m => !registered.has(m.memberId));

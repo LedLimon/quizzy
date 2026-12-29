@@ -44,7 +44,7 @@ async function setup(page: Page) {
     game.roster.mainCount = lineup.main.length;
     game.roster.waitingCount = lineup.waitlist.length;
     game.rosterVersion++;
-    game.actions.canJoin = game.bookingStatus !== 'DECLINED' && lineup.main.length <= game.roster.capacity;
+    game.actions.canJoin = game.bookingStatus !== 'DECLINED' && (game.waitlistEnabled || lineup.main.length < game.roster.capacity);
   }
   function fill(main: number, waiting = 0, capacity = 8) {
     management.capacity = game.roster.capacity = capacity;
@@ -117,7 +117,7 @@ async function setup(page: Page) {
           lineup.main.push(lineup.waitlist.shift()!);
           counts();
         }
-        game.actions.canJoin = status !== 'DECLINED' && lineup.main.length <= game.roster.capacity;
+        game.actions.canJoin = status !== 'DECLINED' && (game.waitlistEnabled || lineup.main.length < game.roster.capacity);
         game.version++;
         management.bookingUpdatedBy = game.captain;
         management.bookingUpdatedAt = '2026-12-21T14:00:00Z';
@@ -196,17 +196,19 @@ test('седьмой игрок остаётся в составе при час
   fill(7);
   await manage(page);
   await dialog(page).getByLabel('Подтверждено мест').fill('6');
+  await expect(dialog(page)).not.toContainText('набор приостановится');
   await button(page, 'Бронь подтверждена').tap();
-  await expect(dialog(page)).toContainText('7 в составе, подтверждено 6 мест');
+  await expect(dialog(page)).toContainText('7 из 6');
+  await expect(dialog(page)).not.toContainText('согласуйте снятие');
   await fits(page);
   await button(page, 'Состав').tap();
   await expect(button(page, /^Снять /)).toHaveCount(7);
-  await expect(button(page, 'Записать участника')).toHaveCount(0);
+  await expect(dialog(page)).toContainText('Добавить в резерв');
+  await expect(button(page, 'Записать участника')).toBeVisible();
   await button(page, 'Бронь').tap();
   await dialog(page).getByLabel('Подтверждено мест').fill('8');
   await button(page, 'Обновить бронь').tap();
   await expect(dialog(page)).toContainText('7 из 8');
-  await expect(dialog(page)).not.toContainText('Записи сохранены');
   expect(writes.map(r => r.body)).toEqual([6, 8].map((confirmedSeats, i) =>
     ({ confirmedSeats, expectedVersion: 4 + i, status: 'CONFIRMED' })));
 });
@@ -570,9 +572,14 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
     await add(7);
     await button(page, 'Обновить игру').tap();
     await expect(dialog(page)).toContainText('7 из 8');
+    const before = await detail();
     await seats.fill('6');
     await button(page, 'Бронь подтверждена').tap();
-    await expect(dialog(page)).toContainText('7 в составе, подтверждено 6 мест');
+    await expect(dialog(page)).toContainText('7 из 6');
+    expect(await tasks()).toEqual([]);
+    const late = await detail();
+    expect(late.lineup).toEqual(before.lineup);
+    expect(late.game.actions.canJoin).toBe(true);
     await seats.fill('8');
     await button(page, 'Обновить бронь').tap();
     await expect(dialog(page)).toContainText('7 из 8');

@@ -84,6 +84,58 @@ func TestUpgradePublishedGame(t *testing.T) {
 	}
 }
 
+func TestRetireSeatConflict(t *testing.T) {
+	ctx := t.Context()
+	pool := gameDB(t)
+	db := stdlib.OpenDBFromPool(pool)
+	defer db.Close()
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.UpTo(ctx, 35); err != nil {
+		t.Fatal(err)
+	}
+	testutil.TwoTeams(t, pool)
+	_, err = pool.Exec(ctx, `
+		INSERT INTO game(team_id,title,starts_at,time_zone,details,min_to_book,capacity,waitlist_enabled,
+			reminders,status,booking_status,confirmed_seats,next_seq)
+		SELECT id,'Игра',now()+interval '2 days',time_zone,'{}',4,8,true,'{}','PUBLISHED','CONFIRMED',6,9
+		FROM team WHERE public_key='north';
+		INSERT INTO registration(team_id,game_id,added_by,guest_name,status,queue_seq)
+		SELECT g.team_id,g.id,m.id,'Гость '||n,CASE WHEN n<=7 THEN 'MAIN' ELSE 'WAITLIST' END,n
+		FROM game g JOIN team_member m ON m.team_id=g.team_id AND m.role='ADMIN'
+		CROSS JOIN generate_series(1,8) n;
+		INSERT INTO captain_task(team_id,game_id,kind,reason_key)
+		SELECT team_id,id,'SEAT_CONFLICT','conflict' FROM game;
+		INSERT INTO delivery_job(team_id,game_id,kind,dedupe_key,status,lease_until)
+		SELECT team_id,id,kind,key,status_code,lease FROM game CROSS JOIN (VALUES
+			('SEAT_CONFLICT','conflict','PENDING',NULL),
+			('SEAT_REMOVED','removed','LEASED',now()+interval '1 minute'),
+			('SEAT_CONFLICT','past','SENT',NULL),
+			('REMINDER','next','PENDING',NULL)
+		) jobs(kind,key,status_code,lease)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.Migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	var ok bool
+	err = pool.QueryRow(ctx, `
+		SELECT (SELECT status='DISMISSED' AND version=2 FROM captain_task WHERE reason_key='conflict')
+			AND (SELECT count(*)=2 FROM delivery_job WHERE dedupe_key IN ('conflict','removed')
+				AND status='SUPERSEDED' AND lease_until IS NULL)
+			AND (SELECT status='SENT' FROM delivery_job WHERE dedupe_key='past')
+			AND (SELECT status='PENDING' FROM delivery_job WHERE dedupe_key='next')
+			AND (SELECT confirmed_seats=6 AND capacity=8 FROM game)
+			AND (SELECT count(*)=7 FROM registration WHERE status='MAIN')
+			AND (SELECT queue_seq=8 FROM registration WHERE status='WAITLIST')`).Scan(&ok)
+	if err != nil || !ok {
+		t.Fatalf("unexpected tasks, deliveries or lineup after upgrade: %v", err)
+	}
+}
+
 func testMigrateExistingDatabase(t *testing.T, withTelegram bool) {
 	t.Helper()
 	ctx := t.Context()

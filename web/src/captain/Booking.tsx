@@ -54,14 +54,11 @@ export function Booking({ game, management, save }: Props) {
       <input inputMode="numeric" placeholder="Без фиксированного числа" value={seats}
         onChange={event => { setSeats(event.target.value); setAccept(false); }} aria-invalid={invalid} />
     </label>
-    {invalid ? <p className="cap-error">Введите целое число от 1 или оставьте поле пустым.</p> : <>
-      {below && (!confirmed || count !== confirmedSeats) && <label className="cap-check">
+    {invalid ? <p className="cap-error">Введите целое число от 1 или оставьте поле пустым.</p>
+      : below && (!confirmed || count !== confirmedSeats) && <label className="cap-check">
         <input type="checkbox" checked={accept} onChange={event => setAccept(event.target.checked)} />
         Согласен на состав меньше минимума ({minToBook})
       </label>}
-      {count !== null && count < roster.mainCount && count !== confirmedSeats &&
-        <small>Мест меньше, чем игроков. Состав сохранится, набор приостановится.</small>}
-    </>}
     <button className="action" disabled={invalid || (below && !accept) || (confirmed && count === confirmedSeats)}
       onClick={() => save({ expectedVersion: version, status: 'CONFIRMED', confirmedSeats: count,
         ...(below && { acceptBelowMinimum: true }) })}>

@@ -55,7 +55,7 @@ test('a late registration response cannot undo a more recent roster or booking',
   expect(applyRegistration(game, result)).toEqual(game);
 });
 
-test('a departure never grants permissions while a confirmed game remains over capacity', () => {
+test('after leaving, waitlist signup depends on refreshed server permissions', () => {
   const game = structuredClone(games.items[0]) as Schema['Game'];
   const result = structuredClone(left) as Schema['RegistrationChange'];
   game.confirmedSeats = game.roster.capacity = result.roster.capacity = 4;
@@ -63,8 +63,7 @@ test('a departure never grants permissions while a confirmed game remains over c
   const updated = applyRegistration(game, result);
   expect(updated.actions).toMatchObject({ canJoin: false, canLeave: false, warnBeforeLeave: false });
   expect(updated.estimate).toBeNull();
-  updated.actions.canJoin = true;
   expect(canJoin(updated)).toBe(false);
-  updated.roster.mainCount = 4;
+  updated.actions.canJoin = true;
   expect(canJoin(updated)).toBe(true);
 });

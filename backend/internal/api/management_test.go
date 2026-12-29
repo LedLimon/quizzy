@@ -459,13 +459,18 @@ func TestManagementBookingAndFreeze(t *testing.T) {
 	b := request[roster.RosterResult](t, f.admin, "POST", reg, memberBody(f.peterID))
 	guest := `{"guestName":"Гость"}`
 	waiting := request[roster.RosterResult](t, f.admin, "POST", reg, guest)
-	conflict := request[games.Detail](t, f.admin, "PUT", path+"/booking", `{"expectedVersion":2,"status":"CONFIRMED","confirmedSeats":1}`)
-	if conflict.Game.Roster.MainCount != 2 || conflict.Game.Roster.Capacity != 1 || conflict.Management.Capacity != 2 || len(conflict.Lineup.Waitlist) != 1 {
-		t.Fatalf("seat conflict changed the lineup: %+v", conflict)
+	confirmed := request[games.Detail](t, f.admin, "PUT", path+"/booking", `{"expectedVersion":2,"status":"CONFIRMED","confirmedSeats":1}`)
+	if confirmed.Game.Roster.MainCount != 2 || confirmed.Game.Roster.Capacity != 1 || confirmed.Management.Capacity != 2 || len(confirmed.Lineup.Waitlist) != 1 {
+		t.Fatalf("late booking changed the lineup: %+v", confirmed)
 	}
-	checkError(t, gameCall(f.admin, "POST", reg, uuid.NewString(), guest), 409, "SIGNUP_CLOSED")
-	left := request[roster.RosterResult](t, f.admin, "DELETE", reg+"/"+a.Registration.ID+"?reason=SEAT_CONFLICT", "")
-	f.check(t, `SELECT count(*)=1 FROM delivery_job WHERE kind='SEAT_REMOVED' AND game_id=$1 AND payload->>'registrationId'=$2`, a.GameID, a.Registration.ID)
+	extra := request[roster.RosterResult](t, f.admin, "POST", reg, guest)
+	if extra.Registration.Status != "WAITLIST" || *extra.Registration.Position != 2 {
+		t.Fatal(extra)
+	}
+	request[roster.RosterResult](t, f.admin, "DELETE", reg+"/"+extra.Registration.ID+"?reason=DUPLICATE", "")
+	checkError(t, gameCall(f.admin, "DELETE", reg+"/"+a.Registration.ID+"?reason=SEAT_CONFLICT", uuid.NewString(), ""), 422, "VALIDATION_ERROR")
+	left := request[roster.RosterResult](t, f.admin, "DELETE", reg+"/"+a.Registration.ID+"?reason=BY_REQUEST", "")
+	f.check(t, `SELECT NOT EXISTS (SELECT FROM delivery_job WHERE kind='SEAT_REMOVED' AND game_id=$1)`, a.GameID)
 	if left.Roster.MainCount != 1 || left.Roster.WaitingCount != 1 {
 		t.Fatal(left)
 	}

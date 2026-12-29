@@ -38,7 +38,7 @@ export function activeRegistration(game: Schema['Game']) {
 }
 
 export function canJoin(game: Schema['Game']) {
-  return game.actions.canJoin && game.bookingStatus !== 'DECLINED' && game.roster.mainCount <= game.roster.capacity;
+  return game.actions.canJoin && game.bookingStatus !== 'DECLINED';
 }
 
 export function hasFreeSeat(game: Schema['Game'], now: number) {
