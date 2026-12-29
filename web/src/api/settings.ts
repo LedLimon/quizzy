@@ -14,7 +14,7 @@ export function settingsApi(api: Client, teamId: string) {
     captains: (body: Schema['CaptainChanges']) => api.command('patch', '/teams/{teamId}/members', { path, body }),
     role: (id: string, body: Schema['RoleChange']) =>
       api.command('patch', '/teams/{teamId}/members/{id}', { path: { teamId, id }, body }),
-    templates: (signal: AbortSignal) => api.get('/teams/{teamId}/templates', { path }, signal),
+    templates: (signal: AbortSignal) => api.get('/teams/{teamId}/templates', { path, query: { includeHistory: true } }, signal),
     template: (key: string, body: Schema['SaveTemplate']) =>
       api.command('put', '/teams/{teamId}/templates/{key}', { path: { teamId, key }, body }),
     async published(signal: AbortSignal) {

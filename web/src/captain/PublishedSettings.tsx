@@ -8,7 +8,7 @@ export type Edit = { game: Game; fields: Schema['GameFields'] };
 
 function fullDate(instant: string, timeZone: string) {
   return new Date(instant).toLocaleString('ru-RU', {
-    timeZone, day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
+    timeZone, day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
   });
 }
 

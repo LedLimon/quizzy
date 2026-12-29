@@ -1,12 +1,16 @@
 import { useEffect, useState } from 'react';
 import type { Client, Schema } from '../api/client';
 import { GameArt } from '../shared/GameArt';
+import { ComboBox } from './ComboBox';
+import { DateTimeField } from './DateTimeField';
 import { DraftBookingFields } from './DraftBookingFields';
 import { domain, emptyDraftBooking, priceText, readDraftBooking } from './form';
 import type { DraftBookingForm } from './form';
 import { MissingConditions } from './SchedulePreview';
-import { editionTitle } from './series';
-import { toInstant, when } from './time';
+import { cityOptions, hasName, matchesOrganizer, organizerKey, providerNames, relatedOptions, uniqueNames } from './options';
+import type { SeriesInfo } from './options';
+import { editionTitle, normalized } from './series';
+import { displayValue, inputValue, isDay, toInstant, when } from './time';
 
 type Event = Schema['CatalogEvent'];
 export type CatalogSelection = { event: Event; joinCreator: boolean; fields: Schema['GameFields'] };
@@ -19,6 +23,8 @@ type Props = {
   team: Schema['Membership'];
   settings: Schema['Settings'];
   games: Schema['Game'][];
+  series: SeriesInfo[];
+  remember: (catalog: Schema['Catalog']) => void;
   weeks: string[][];
   accessError: (error: unknown) => boolean;
   add: (selections: CatalogSelection[]) => void;
@@ -26,27 +32,17 @@ type Props = {
   openPublished: (game: Schema['Game']) => void;
 };
 
-const providerNames: Record<string, string> = {
-  club60: '60 секунд', shakerquiz: 'Шейкер Квиз', squiz: 'Squiz',
-  albertparty: 'Эйнштейн Party', ligaindigo: 'Лига Индиго', findquiz: 'FindQuiz',
-};
-
-function matchesOrganizer(name: string | null | undefined, query: string) {
-  if (!query) return true;
-  const aliases = [name];
-  if (name === providerNames.squiz) aliases.push('Сквиз');
-  if (name === providerNames.shakerquiz) aliases.push('Shaker Quiz');
-  if (name === providerNames.albertparty) aliases.push('Эйнштейн Пати');
-  return aliases.some(alias => alias?.toLocaleLowerCase('ru').includes(query));
-}
-
-export function Catalog({ api, team, settings, games, weeks, accessError, add, manual, openPublished }: Props) {
+export function Catalog({ api, team, settings, games, series, remember, weeks, accessError, add, manual, openPublished }: Props) {
   const { teamId, timeZone } = team;
   const nextWeek = weeks[1] ?? weeks[0];
+  const min = weeks[0][0];
+  const max = weeks.at(-1)!.at(-1)!;
   const [filters, setFilters] = useState<Filters>({
     city: settings.city, first: nextWeek[0], last: nextWeek.at(-1)!,
   });
   const [organizer, setOrganizer] = useState('');
+  const [seriesName, setSeriesName] = useState('');
+  const [league, setLeague] = useState('');
   const [favorites, setFavorites] = useState(false);
   const [catalog, setCatalog] = useState<Schema['Catalog']>();
   const [selected, setSelected] = useState(new Map<string, Choice>());
@@ -67,14 +63,16 @@ export function Catalog({ api, team, settings, games, weeks, accessError, add, m
     api.get('/teams/{teamId}/catalog', {
       path: { teamId }, query: { city: city || undefined, from, to, league, format },
     }, signal).then(result => {
-      if (!signal.aborted) setCatalog(result);
+      if (signal.aborted) return;
+      setCatalog(result);
+      remember(result);
     }, problem => {
       if (!signal.aborted && !accessError(problem)) {
         setError('Каталог недоступен. Повторите поиск или создайте игру вручную.');
       }
     });
     return () => controller.abort();
-  }, [api, teamId, timeZone, filters, attempt, accessError]);
+  }, [api, teamId, timeZone, filters, attempt, accessError, remember]);
 
   const items = new Map(catalog?.items.map(event => [event.catalogEventId, event]));
   const linkedGame = (event: Event) => games.find(game => game.gameId === event.selectedGameId);
@@ -90,19 +88,43 @@ export function Catalog({ api, team, settings, games, weeks, accessError, add, m
     return [{ event, joinCreator: choice.joinCreator, fields: choice.bookingConfirmed ? booking.fields : {},
       invalid: Object.keys(booking.errors).length > 0 }];
   });
-  const organizerQuery = organizer.trim().toLocaleLowerCase('ru');
+  const organizers = uniqueNames(series.map(item => item.organizer), organizerKey);
+  const exactOrganizer = organizers.some(name => organizerKey(name) === organizerKey(organizer));
+  const options = relatedOptions(organizer, series, settings.favoriteLeagues);
+  const seriesQuery = normalized(seriesName);
+  const exactSeries = hasName(options.series, seriesQuery);
   const matches = [...items.values()].filter(event => (!favorites || event.favorite) &&
-    matchesOrganizer(event.conditions.organizer, organizerQuery))
+    matchesOrganizer(event.conditions.organizer, organizer, exactOrganizer) &&
+    (exactSeries ? normalized(event.conditions.series ?? '') === seriesQuery
+      : normalized(event.conditions.series ?? '').includes(seriesQuery)))
     .sort((a, b) => Number(b.favorite) - Number(a.favorite) ||
       Date.parse(a.conditions.startsAt) - Date.parse(b.conditions.startsAt));
+
+  function changeOrganizer(next: string) {
+    setOrganizer(next);
+    if (!next.trim() || organizerKey(next) === organizerKey(organizer)) return;
+    const related = relatedOptions(next, series);
+    if (!hasName(related.series, seriesName)) setSeriesName('');
+    if (!hasName(related.league, league)) setLeague('');
+    // The server already filtered out games from other leagues. Restore them when switching organizers.
+    if (filters.league && !hasName(related.league, filters.league)) {
+      setCatalog(undefined);
+      setError('');
+      setFilters({ ...filters, league: undefined });
+    }
+  }
 
   return <>
     <h1>Найти игры</h1>
     <form className="cap-panel" onSubmit={event => {
       event.preventDefault();
       const data = new FormData(event.currentTarget);
-      const first = String(data.get('first'));
-      const last = String(data.get('last'));
+      const first = inputValue(String(data.get('first')));
+      const last = inputValue(String(data.get('last')));
+      if (![first, last].every(day => isDay(day) && day >= min && day <= max)) {
+        setError('Выберите даты с ' + displayValue(min) + ' по ' + displayValue(max) + '.');
+        return;
+      }
       if (first > last) {
         setError('Последняя дата должна быть не раньше первой.');
         return;
@@ -115,15 +137,19 @@ export function Catalog({ api, team, settings, games, weeks, accessError, add, m
         format: (data.get('format') || undefined) as Format | undefined,
       });
     }}>
-      <label>Город<input name="city" defaultValue={filters.city} /></label>
+      <ComboBox name="city" label="Город" defaultValue={filters.city}
+        options={cityOptions([settings.city, filters.city, ...games.map(game => game.city)])} />
       <div className="cap-pair">
-        <label>Дата с<input type="date" name="first" required defaultValue={filters.first}
-          min={weeks[0][0]} max={weeks.at(-1)!.at(-1)} /></label>
-        <label>Дата по<input type="date" name="last" required defaultValue={filters.last}
-          min={weeks[0][0]} max={weeks.at(-1)!.at(-1)} /></label>
+        <DateTimeField kind="date" label="Дата с" name="first" required defaultValue={filters.first} min={min} max={max} />
+        <DateTimeField kind="date" label="Дата по" name="last" required defaultValue={filters.last} min={min} max={max} />
       </div>
       <small>Ближайшие 14 дней · {timeZone}</small>
-      <label>Лига<input name="league" defaultValue={filters.league} /></label>
+      <ComboBox name="organizer" label="Организатор" value={organizer} onChange={changeOrganizer} emptyLabel="Любой"
+        options={organizers} />
+      <ComboBox name="series" label="Серия" value={seriesName} onChange={setSeriesName} emptyLabel="Любая"
+        options={options.series} />
+      <ComboBox name="league" label="Лига" value={league} onChange={setLeague} emptyLabel="Любая"
+        options={options.league} />
       <label>Формат<select name="format" aria-label="Формат" defaultValue={filters.format ?? ''}>
         <option value="">Любой</option><option value="OFFLINE">Очно</option><option value="ONLINE">Онлайн</option>
       </select></label>
@@ -152,7 +178,6 @@ export function Catalog({ api, team, settings, games, weeks, accessError, add, m
         </div>)}
       </section>}
       <section className="cap-panel cap-game" aria-label="Фильтры результатов">
-        <label>Организатор<input value={organizer} onChange={event => setOrganizer(event.target.value)} /></label>
         <label className="cap-check">
           <input type="checkbox" checked={favorites} onChange={event => setFavorites(event.target.checked)} />
           Только избранное

@@ -1,12 +1,15 @@
 import { useState } from 'react';
 import type { Schema } from '../api/client';
+import { OrganizerFields } from './OrganizerFields';
+import type { SeriesInfo } from './options';
 import { PublicationForm } from './PublicationForm';
 
-export function Templates({ templates, members, defaults, initialKey, save }: {
+export function Templates({ templates, series, members, settings, initialKey, save }: {
   initialKey: string;
   templates: Schema['Template'][];
+  series: SeriesInfo[];
   members: Schema['Member'][];
-  defaults: Schema['Defaults'];
+  settings: Schema['Settings'];
   save: (key: string, body: Schema['SaveTemplate']) => void;
 }) {
   const [key, setKey] = useState(templates.some(t => t.key === initialKey) ? initialKey : '');
@@ -31,11 +34,9 @@ export function Templates({ templates, members, defaults, initialKey, save }: {
       </select>
     </label>
     <small>Новый шаблон использует настройки команды. При создании игры его условия можно изменить.</small>
-    <PublicationForm key={key} defaults={current?.defaults ?? defaults} submit={submit} label="Сохранить шаблон">
+    <PublicationForm key={key} defaults={current?.defaults ?? settings.defaults} submit={submit} label="Сохранить шаблон">
       <section className="cap-panel">
-        <label>Организатор<input name="organizer" required pattern=".*\S.*" defaultValue={current?.organizer} /></label>
-        <label>Серия<input name="series" required pattern=".*\S.*" defaultValue={current?.series} /></label>
-        <label>Лига<input name="league" defaultValue={current?.league ?? ''} /></label>
+        <OrganizerFields required initial={current} settings={settings} rows={[...templates, ...series]} />
         <label>Капитан игры
           <select name="captainId" defaultValue={inactive ? '' : current?.captainId ?? ''}>
             <option value="">Создатель игры</option>
