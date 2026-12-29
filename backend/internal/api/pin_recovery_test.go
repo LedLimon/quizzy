@@ -46,7 +46,7 @@ func testPinRecoveryHTTP(t *testing.T, currentRevision bool) {
 	api.RegisterManagement(mux, sessions)
 	c := client{Handler: mux}.login(t, uuid.NewString(), signed(dima, "north", now()), now().Add(time.Hour))
 	const team = "/api/v1/teams/" + testutil.North
-	const repair = team + "/pin/repair"
+	repair := team + "/pin/repair"
 	read := func() games.Pin {
 		t.Helper()
 		r := gameCall(c, "GET", team+"/settings", "", "")
@@ -56,7 +56,22 @@ func testPinRecoveryHTTP(t *testing.T, currentRevision bool) {
 		}
 		return s.Pin
 	}
-	publish := func() games.Pin {
+	get := func(id string) games.Publication {
+		t.Helper()
+		r := gameCall(c, "GET", team+"/publications", "", "")
+		var list struct{ Items []games.Publication }
+		if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &list) != nil {
+			t.Fatalf("publications: %d %s", r.Code, r.Body)
+		}
+		for _, p := range list.Items {
+			if p.ID == id && p.Delivery != nil {
+				return p
+			}
+		}
+		t.Fatalf("no publication %q in %s", id, r.Body)
+		return games.Publication{}
+	}
+	publish := func() games.Publication {
 		t.Helper()
 		post := func(path, body string, status int, out any) {
 			t.Helper()
@@ -73,10 +88,10 @@ func testPinRecoveryHTTP(t *testing.T, currentRevision bool) {
 		post("/schedule/preview", drafts+"}", 200, &preview)
 		var pub games.Publication
 		post("/schedule/publish", drafts+`,"expectedPreviewVersion":"`+preview.PreviewVersion+`"}`, 200, &pub)
-		if settings := read(); !reflect.DeepEqual(settings, pub.Pin) {
-			t.Fatalf("settings %+v differ from publication %+v", settings, pub.Pin)
+		if pub.ID == "" || pub.Delivery == nil || pub.Delivery.Status != "PENDING" || !reflect.DeepEqual(pub, get(pub.ID)) {
+			t.Fatalf("missing new publication: %+v", pub)
 		}
-		return pub.Pin
+		return pub
 	}
 	// Each step creates a fresh worker. A timeout after starting creation must
 	// survive a restart and any subsequent publications.
@@ -109,7 +124,7 @@ func testPinRecoveryHTTP(t *testing.T, currentRevision bool) {
 			t.Fatalf("expected %d %s, received %d %s", status, code, r.Code, r.Body)
 		}
 	}
-	publish()
+	first := publish()
 	step(1, 0)
 	if currentRevision {
 		p := read()
@@ -135,8 +150,8 @@ func testPinRecoveryHTTP(t *testing.T, currentRevision bool) {
 		// An unrelated historical success must not short-circuit a new
 		// decision about an unresolved, unversioned legacy creation.
 		if _, err := pool.Exec(ctx, `
-			INSERT INTO delivery_job(team_id, kind, dedupe_key, status, last_error)
-			VALUES ($1, 'REFRESH_PIN', 'legacy', 'UNKNOWN', 'timeout')`, testutil.North); err != nil {
+			INSERT INTO delivery_job(team_id, publication_id, kind, dedupe_key, status, last_error)
+			VALUES ($1, $2, 'REFRESH_PIN', 'legacy', 'UNKNOWN', 'timeout')`, testutil.North, first.ID); err != nil {
 			t.Fatal(err)
 		}
 		legacy := read()
@@ -151,25 +166,33 @@ func testPinRecoveryHTTP(t *testing.T, currentRevision bool) {
 		step(0, 0)
 		return
 	}
-	// A historical success does not imply the old post is still present.
-	if _, err := pool.Exec(ctx, `
-		INSERT INTO delivery_job(team_id, kind, dedupe_key, payload, status, message_id, updated_at)
-		VALUES ($1, 'REFRESH_PIN', 'deleted', '{"revision":0}', 'SENT', 47, now() - interval '1 day')`,
-		testutil.North); err != nil {
-		t.Fatal(err)
+	// An unrelated publication must be deliverable while the first is UNKNOWN.
+	first = get(first.ID)
+	second := publish()
+	if first.Delivery.Status != "UNKNOWN" || first.Delivery.Review == nil || first.ID == second.ID || !reflect.DeepEqual(first, get(first.ID)) {
+		t.Fatal("new publication changed the earlier review")
 	}
-	first := publish()
-	latest := publish()
-	if first.LastSuccessAt != nil || first.RenderedRevision != nil {
-		t.Errorf("unbound success attributed to current chat: %+v", first)
-	}
-	if first.Status != "UNKNOWN" || first.Review == nil || latest.Status != "UNKNOWN" ||
-		!reflect.DeepEqual(first.Review, latest.Review) || latest.ScheduleRevision != 3 {
-		t.Fatalf("lost review: %+v %+v", first, latest)
+	step(2, 0)
+	second = get(second.ID)
+	if second.Delivery.Review == nil {
+		t.Fatal("missing second review")
 	}
 	step(0, 0)
-	id := first.Review.JobID
+	id := first.Delivery.Review.JobID
 	absent := `{"decision":"ABSENT","jobId":"` + id + `","attempt":1}`
+	check("", 409, "INVALID_STATE")
+	check(absent, 409, "INVALID_STATE")
+	repair = team + "/publications/" + second.ID + "/repair"
+	check(absent, 409, "INVALID_STATE")
+	secondBody := fmt.Sprintf(`{"decision":"FOUND","jobId":%q,"attempt":1,"messageId":62}`, second.Delivery.Review.JobID)
+	check(secondBody, 202, "")
+	step(2, 62)
+	second = get(second.ID)
+	if second.Delivery.Status != "DELIVERED" || *second.Delivery.MessageID != 62 || !reflect.DeepEqual(first, get(first.ID)) {
+		t.Fatal("reviews not independent")
+	}
+	repair = team + "/publications/" + first.ID + "/repair"
+	check(fmt.Sprintf(`{"decision":"FOUND","jobId":%q,"attempt":1,"messageId":62}`, id), 409, "INVALID_STATE")
 	check("", 409, "INVALID_STATE")
 	check(`{"decision":"ABSENT","jobId":"`+uuid.NewString()+`","attempt":1}`, 409, "INVALID_STATE")
 	check(`{"decision":"ABSENT","jobId":"`+id+`","attempt":1,"messageId":5}`, 422, "VALIDATION_ERROR")
@@ -178,22 +201,21 @@ func testPinRecoveryHTTP(t *testing.T, currentRevision bool) {
 	key := uuid.NewString()
 	for range 2 {
 		r := gameCall(c, "POST", repair, key, absent)
-		var p games.Pin
-		if r.Code != 202 || json.Unmarshal(r.Body.Bytes(), &p) != nil || p.Status != "PENDING" || p.Review != nil {
+		var p games.Publication
+		if r.Code != 202 || json.Unmarshal(r.Body.Bytes(), &p) != nil || p.ID != first.ID || p.Delivery.Status != "PENDING" || p.Delivery.Review != nil {
 			t.Fatalf("retry: %d %s", r.Code, r.Body)
 		}
 	}
 	check(absent, 409, "INVALID_STATE")
-	step(3, 0)
-	current := read()
-	if current.Review == nil || current.Review.JobID == id || current.Review.Attempt != 1 {
-		t.Fatalf("stale revision retried: %+v", current)
+	step(1, 0)
+	if !reflect.DeepEqual(second, get(second.ID)) {
+		t.Fatal("retry changed the second post")
 	}
-	id = current.Review.JobID
-	retry := fmt.Sprintf(`{"decision":"ABSENT","jobId":%q,"attempt":1}`, id)
-	check(retry, 202, "")
-	step(3, 0)
-	check(retry, 409, "INVALID_STATE")
+	current := get(first.ID)
+	if current.Delivery.Review == nil || current.Delivery.Review.Attempt != 2 {
+		t.Fatal("missing retry")
+	}
+	check(absent, 409, "INVALID_STATE")
 	check(fmt.Sprintf(`{"decision":"FOUND","jobId":%q,"attempt":1,"messageId":87}`, id), 409, "INVALID_STATE")
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		return teams.MigrateChat(ctx, tx, -1000000000001, -1000000000911)
@@ -202,17 +224,13 @@ func testPinRecoveryHTTP(t *testing.T, currentRevision bool) {
 	}
 	check(fmt.Sprintf(`{"decision":"FOUND","jobId":%q,"attempt":2,"messageId":87}`, id), 409, "INVALID_STATE")
 	check(fmt.Sprintf(`{"decision":"ABSENT","jobId":%q,"attempt":2}`, id), 409, "INVALID_STATE")
-	moved := read()
-	if moved.Review == nil || moved.Review.JobID == id || moved.Review.Attempt != 2 {
+	moved := get(first.ID).Delivery.Review
+	if moved == nil || moved.JobID == id || moved.Attempt != 2 {
 		t.Fatalf("missing new chat check: %+v", moved)
 	}
-	id = moved.Review.JobID
-	publish()
-	step(0, 0)
-	check(fmt.Sprintf(`{"decision":"FOUND","jobId":%q,"attempt":2,"messageId":87}`, id), 202, "")
-	step(4, 87)
-	step(0, 0)
-	if p := read(); p.Status != "DELIVERED" || p.RenderedRevision == nil || *p.RenderedRevision != 4 || p.Review != nil {
+	check(fmt.Sprintf(`{"decision":"FOUND","jobId":%q,"attempt":2,"messageId":87}`, moved.JobID), 202, "")
+	step(1, 87)
+	if p := get(first.ID); p.Delivery.Status != "DELIVERED" || p.Delivery.MessageID == nil || *p.Delivery.MessageID != 87 || p.Delivery.Review != nil {
 		t.Fatalf("after edit: %+v", p)
 	}
 }

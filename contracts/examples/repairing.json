@@ -1,0 +1,23 @@
+{
+  "teamId": "00000000-0000-4000-8000-000000000001",
+  "gameIds": [
+    "00000000-0000-4000-8000-000000000016"
+  ],
+  "pin": {
+    "status": "PENDING",
+    "canPin": true,
+    "lastSuccessAt": null,
+    "scheduleRevision": 22,
+    "renderedRevision": null
+  },
+  "publicationId": "00000000-0000-4000-8000-000000000071",
+  "delivery": {
+    "status": "PENDING",
+    "canSend": true,
+    "format": "text",
+    "messageId": 54,
+    "revision": 22,
+    "renderedRevision": null,
+    "lastSuccessAt": null
+  }
+}

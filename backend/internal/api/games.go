@@ -40,7 +40,15 @@ func RegisterGames(mux *http.ServeMux, sessions identity.Sessions, service games
 		}
 		writeJSON(w, http.StatusAccepted, queued)
 	}))
-	mux.HandleFunc("POST "+team+"/pin/repair", WithSession(sessions, func(w http.ResponseWriter, r *http.Request, actor identity.Actor) {
+	mux.HandleFunc("GET "+team+"/publications", WithSession(sessions, func(w http.ResponseWriter, r *http.Request, actor identity.Actor) {
+		items, err := service.ListPublications(r.Context(), r.PathValue("teamId"), actor)
+		if err != nil {
+			writeGameError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string][]games.Publication{"items": items})
+	}))
+	repair := WithSession(sessions, func(w http.ResponseWriter, r *http.Request, actor identity.Actor) {
 		key, ok := operationKey(r)
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 32<<10))
 		media, _, mediaErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -49,13 +57,24 @@ func RegisterGames(mux *http.ServeMux, sessions identity.Sessions, service games
 			return
 		}
 		cmd := games.Command{Key: key, Target: r.URL.RequestURI(), Body: body}
+		if id := r.PathValue("publicationId"); id != "" {
+			pub, err := service.RepairPublication(r.Context(), r.PathValue("teamId"), id, actor, cmd)
+			if err != nil {
+				writeGameError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusAccepted, pub)
+			return
+		}
 		pin, err := service.RepairPin(r.Context(), r.PathValue("teamId"), actor, cmd)
 		if err != nil {
 			writeGameError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusAccepted, pin)
-	}))
+	})
+	mux.HandleFunc("POST "+team+"/pin/repair", repair)
+	mux.HandleFunc("POST "+team+"/publications/{publicationId}/repair", repair)
 
 	mux.HandleFunc("POST "+collection, WithSession(sessions, func(w http.ResponseWriter, r *http.Request, actor identity.Actor) {
 		cmd, err := gameCommand(w, r)
@@ -169,9 +188,9 @@ func writeGameError(w http.ResponseWriter, err error) {
 	case errors.Is(err, games.ErrVersion):
 		status, code, message = 409, "VERSION_CONFLICT", "Условия изменились. Обнови данные и проверь их ещё раз"
 	case errors.Is(err, telegram.ErrPinOverflow):
-		status, code, message = 409, "PIN_TOO_LARGE", "Даже компактный закреп не помещается. Выбери меньше игр"
+		status, code, message = 409, "PIN_TOO_LARGE", "Даже сокращённое сообщение не помещается. Выбери меньше игр"
 	case errors.Is(err, games.ErrPinUnknown):
-		status, code, message = 409, "INVALID_STATE", "Обнови статус доставки закрепа и проверь сообщение в чате"
+		status, code, message = 409, "INVALID_STATE", "Обнови статус публикации и проверь сообщение в чате"
 	case errors.Is(err, roster.ErrCapacity):
 		status, code, message = 409, "CAPACITY_BELOW_ROSTER", "Лимит меньше числа мест в составе и по действующим приглашениям"
 	case errors.Is(err, roster.ErrMinimumAboveSeats):

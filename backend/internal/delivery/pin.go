@@ -23,17 +23,17 @@ type PinAttempt struct {
 	Attempt int    `json:"attempt"`
 }
 
-// Keep the wire format and the original job/attempt for a known chat. A
+// ReviewID preserves the original job/attempt for a known chat. A
 // migration or missing legacy binding requires a new check in the current
 // chat. Its opaque ID invalidates forms opened against any other destination.
-func reviewID(id string, attempted *int64, current int64) string {
+func ReviewID(id string, attempted *int64, current int64) string {
 	if attempted != nil && *attempted == current {
 		return id
 	}
 	return uuid.NewSHA1(uuid.MustParse(id), []byte(strconv.FormatInt(current, 10))).String()
 }
 
-// ReadPin returns the same snapshot for settings, publication and repair.
+// ReadPin retains the team-wide snapshot for settings and legacy repair.
 // An unresolved creation takes precedence over any newer revision. The bool
 // distinguishes queued work from a team that has no delivery history yet.
 func ReadPin(ctx context.Context, tx pgx.Tx, teamID string) (Pin, bool, error) {
@@ -71,7 +71,7 @@ func ReadPin(ctx context.Context, tx pgx.Tx, teamID string) (Pin, bool, error) {
 	}
 	switch {
 	case review.JobID != "":
-		review.JobID = reviewID(review.JobID, attempted, current)
+		review.JobID = ReviewID(review.JobID, attempted, current)
 		pin.Status, pin.Review = "UNKNOWN", &review
 	case active:
 		pin.Status = "PENDING"
@@ -94,7 +94,8 @@ func supersedePins(ctx context.Context, tx pgx.Tx, teamID string) error {
 		UPDATE delivery_job j SET status = 'SUPERSEDED', updated_at = now()
 		FROM team t WHERE t.id = $1 AND j.team_id = t.id
 		  AND j.kind = 'REFRESH_PIN' AND j.status = 'PENDING'
-		  AND j.payload->>'revision' <> t.schedule_revision::text`, teamID)
+		  AND j.payload->>'revision' <> coalesce(
+			(SELECT p.revision FROM publication p WHERE p.id=j.publication_id), t.schedule_revision)::text`, teamID)
 	return err
 }
 
@@ -104,24 +105,33 @@ func supersedePins(ctx context.Context, tx pgx.Tx, teamID string) error {
 // An empty teamID checks all teams at startup and periodically.
 func (w Worker) Refresh(ctx context.Context, teamID string) error {
 	_, err := w.Pool.Exec(ctx, `
-		WITH queued AS (
-			INSERT INTO delivery_job(team_id, kind, dedupe_key, payload)
-			SELECT t.id, 'REFRESH_PIN', 'sync:'||t.id||':'||t.chat_id||':'||t.schedule_revision,
-				jsonb_build_object('revision',t.schedule_revision,'reason','sync')
-			FROM team t
+		WITH targets AS (
+			SELECT t.id, t.chat_id, p.id AS publication_id, coalesce(p.revision,t.schedule_revision) AS revision
+			FROM team t LEFT JOIN publication p ON p.team_id=t.id
 			WHERE ($1='' OR t.id=nullif($1,'')::uuid) AND t.status='ACTIVE' AND t.bot_can_deliver
-			  AND t.schedule_revision > 0 AND NOT EXISTS (
+			  -- Legacy posts may lack a reliable chat or revision. Never
+			  -- manufacture a send for one on upgrade or restart.
+			  AND (p.id IS NULL OR (p.format IS NOT NULL AND
+				(p.rendered_revision IS DISTINCT FROM p.revision OR p.message_id IS NULL OR p.chat_id<>t.chat_id)))
+		), queued AS (
+			INSERT INTO delivery_job(team_id, publication_id, kind, dedupe_key, payload)
+			SELECT t.id, t.publication_id, 'REFRESH_PIN', 'sync:'||t.id||':'||t.chat_id||':'||t.revision,
+				jsonb_build_object('revision',t.revision,'reason','sync')
+			FROM targets t
+			WHERE t.revision > 0 AND NOT EXISTS (
 				SELECT FROM delivery_job j LEFT JOIN delivery_attempt a ON a.job_id=j.id AND a.attempt=j.attempts
-				WHERE j.team_id=t.id AND j.kind='REFRESH_PIN' AND (
-					j.status='UNKNOWN' OR (j.payload->>'revision'=t.schedule_revision::text AND
+				WHERE j.team_id=t.id AND j.publication_id IS NOT DISTINCT FROM t.publication_id
+				  AND j.kind='REFRESH_PIN' AND (
+					j.status='UNKNOWN' OR (j.payload->>'revision'=t.revision::text AND
 						(j.status IN ('PENDING','LEASED','SENDING','FAILED') OR
 						 (j.status='SENT' AND a.chat_id=t.chat_id AND j.message_id>0)))
 				)
 			  )
-			ON CONFLICT (dedupe_key) DO NOTHING RETURNING team_id, payload
+			ON CONFLICT (dedupe_key) DO NOTHING RETURNING team_id, publication_id, payload
 		)
 		UPDATE delivery_job j SET status='SUPERSEDED', updated_at=now()
-		FROM queued q WHERE j.team_id=q.team_id AND j.kind='REFRESH_PIN' AND j.status='PENDING'
+		FROM queued q WHERE j.team_id=q.team_id AND j.publication_id IS NOT DISTINCT FROM q.publication_id
+		  AND j.kind='REFRESH_PIN' AND j.status='PENDING'
 		  AND j.payload->>'revision' <> q.payload->>'revision'`, teamID)
 	return err
 }

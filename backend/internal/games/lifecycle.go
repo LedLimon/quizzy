@@ -90,8 +90,7 @@ func (s Service) advanceGame(ctx context.Context, tx pgx.Tx, teamID, gameID stri
 	if err := d.revokeNotifications(ctx, tx, true); err != nil {
 		return err
 	}
-	_, err = enqueuePin(ctx, tx, a, "start", d.ID)
-	return err
+	return queueGameUpdate(ctx, tx, a, d.ID, "start", d.ID)
 }
 
 // freeze runs with the game locked, including when a missed start and
@@ -182,8 +181,7 @@ func (d *draft) archive(ctx context.Context, tx pgx.Tx, a actor, status string, 
 			return err
 		}
 	}
-	_, err = enqueuePin(ctx, tx, a, status, d.ID)
-	return err
+	return queueGameUpdate(ctx, tx, a, d.ID, status, d.ID)
 }
 
 func (s Service) CancelGame(ctx context.Context, teamID, gameID string, caller identity.Actor, cmd Command) (Detail, error) {

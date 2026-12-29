@@ -103,9 +103,9 @@ func TestPublishWeek(t *testing.T) {
 	}
 	other := createGame(t, s, command(strings.Replace(draftBody, "Кино", "Не выбрана", 1))).Game
 	p := preview(t, s, ids...)
-	if len(p.Games) != 4 || len(p.Warnings) != 1 || !strings.Contains(p.PinText, "Кино") ||
+	if p.Scope != "SELECTED_DRAFTS" || len(p.Games) != 3 || len(p.Warnings) != 0 || strings.Contains(p.PinText, "Кино") ||
 		strings.Count(p.PinText, "Лига") != 3 || strings.Contains(p.PinText, "Не выбрана") {
-		t.Fatalf("lost current game, overlap or selection: %+v", p)
+		t.Fatalf("preview must include only selected drafts: %s", p.PinText)
 	}
 	if _, err := s.Publish(ctx, testutil.North, s.dima, confirm(p, ids[0])); !errors.Is(err, games.ErrVersion) {
 		t.Fatalf("subset: %v", err)
@@ -116,8 +116,9 @@ func TestPublishWeek(t *testing.T) {
 	if pub.TeamID != testutil.North || len(pub.GameIDs) != 3 || pub.Pin.ScheduleRevision != 2 || !reflect.DeepEqual(pub, publish(t, s, cmd)) {
 		t.Fatalf("batch or replay: %+v", pub)
 	}
-	if pub.Pin.RenderedRevision == nil || *pub.Pin.RenderedRevision != 1 || pub.Pin.LastSuccessAt == nil || !pub.Pin.LastSuccessAt.Equal(now) {
-		t.Fatalf("previous delivery lost: %+v", pub.Pin)
+	if pub.ID == "" || pub.ID == one.ID || pub.Delivery == nil || pub.Delivery.Status != "PENDING" ||
+		pub.Pin.RenderedRevision != nil || pub.Pin.LastSuccessAt != nil || pub.Delivery.MessageID != nil {
+		t.Fatalf("delivery belongs to another publication: %+v", pub)
 	}
 	if _, err := s.Publish(ctx, testutil.North, s.julia, cmd); !errors.Is(err, teams.ErrRoleRequired) {
 		t.Fatalf("player: %v", err)
@@ -250,8 +251,8 @@ func TestPublishWeekOvernight(t *testing.T) {
 		ongoing, now.Add(-2*time.Hour))
 	upcoming := createGame(t, s, command(strings.Replace(draftBody, "2027-01-01T00:30", "2026-12-31T23:15", 1))).Game.ID
 	p := preview(t, s, upcoming)
-	if len(p.Games) != 2 || p.Games[0].ID != ongoing || !strings.Contains(p.PinText, "Игра идёт") || p.Games[0].Actions.CanJoin {
-		t.Fatalf("ongoing game omitted or open: %+v", p)
+	if len(p.Games) != 1 || p.Games[0].ID != upcoming || strings.Contains(p.PinText, "Игра идёт") {
+		t.Fatalf("unrelated ongoing game in preview: %+v", p)
 	}
 	s.Access.Now = func() time.Time { return now.Add(15 * time.Minute) }
 	var validation *games.ValidationError
@@ -280,25 +281,21 @@ func TestPublishWeekConcurrent(t *testing.T) {
 		}()
 	}
 	close(start)
-	conflicts := 0
 	for range 4 {
-		if err := <-results; errors.Is(err, games.ErrVersion) {
-			conflicts++
-		} else if err != nil {
+		if err := <-results; err != nil {
 			t.Fatal(err)
 		}
 	}
-	if conflicts != 2 {
-		t.Fatalf("expected one winning batch with one replay, conflicts=%d", conflicts)
-	}
-	checkPublication(t, s, 1, 1, 1)
+	checkPublication(t, s, 2, 2, 2)
+	checkLifecycle(t, s, `SELECT count(DISTINCT publication_id)=2 FROM delivery_job
+		WHERE kind='REFRESH_PIN' AND status='PENDING'`)
 }
 
 func TestPublishWeekRoster(t *testing.T) {
 	s := setupGames(t)
 	ctx := t.Context()
 	id := createGame(t, s, command(draftBody)).Game.ID
-	publish(t, s, confirm(preview(t, s, id), id))
+	original := publish(t, s, confirm(preview(t, s, id), id))
 	next := createGame(t, s, command(draftBody)).Game.ID
 	cmd := batch(next)
 	p, err := s.Preview(ctx, testutil.North, s.dima, cmd)
@@ -318,11 +315,14 @@ func TestPublishWeekRoster(t *testing.T) {
 		t.Fatalf("preview replay: %+v %v", replay, err)
 	}
 	current := preview(t, s, next)
-	if current.PreviewVersion != p.PreviewVersion || !strings.Contains(current.PinText, "2/6 · Дима, Гость") ||
-		!strings.Contains(current.PinText, "Резерв · 1 · Резервист") || strings.Contains(current.PinText, "Ушёл") {
-		t.Fatalf("roster-only change: %+v", current)
+	if current.PreviewVersion != p.PreviewVersion || current.PinText != p.PinText || len(current.Games) != 1 {
+		t.Fatalf("another roster changed the preview: %+v", current)
 	}
-	for _, g := range current.Games {
+	items, err := s.ListManagedGames(ctx, testutil.North, s.dima, nil, nil)
+	if err != nil || len(items) != 2 {
+		t.Fatalf("managed games: %v %v", items, err)
+	}
+	for _, g := range items {
 		if g.ID == id && (g.Roster.MainCount != 2 || g.Roster.WaitingCount != 1 || g.RosterVersion != 3 ||
 			g.Estimate == nil || g.Estimate.GamePerPersonKopecks == nil || *g.Estimate.GamePerPersonKopecks != 105000 || !g.Actions.CanLeave) {
 			t.Fatalf("stale game: %+v", g)
@@ -334,11 +334,22 @@ func TestPublishWeekRoster(t *testing.T) {
 	}
 	third := createGame(t, s, command(draftBody)).Game.ID
 	stale := preview(t, s, third)
-	execGameSQL(t, s, `UPDATE game SET title='Изменено' WHERE id=$1`, id)
-	if _, err := s.Publish(ctx, testutil.North, s.dima, confirm(stale, third)); !errors.Is(err, games.ErrVersion) {
-		t.Fatalf("changed existing game: %v", err)
+	edit := command(`{"expectedVersion":2,"confirmedStartsAt":"2027-01-01T00:30:00+03:00","fields":{"title":"Изменено"}}`)
+	if _, err := s.EditGame(ctx, testutil.North, id, s.dima, edit); err != nil {
+		t.Fatal(err)
 	}
-	checkPublication(t, s, 2, 2, 3)
+	publish(t, s, confirm(stale, third))
+	checkPublication(t, s, 3, 4, 5)
+	checkLifecycle(t, s, `SELECT count(DISTINCT publication_id)=3 AND
+		bool_or(publication_id=$1 AND payload->>'reason'='edit') FROM delivery_job
+		WHERE kind='REFRESH_PIN' AND status='PENDING'`, original.ID)
+	message, err := s.RenderPin(ctx, testutil.North, &original.ID)
+	if err != nil || !strings.Contains(message.PreviewText, "Изменено") ||
+		!strings.Contains(message.PreviewText, "2/6 · Дима, Гость") ||
+		!strings.Contains(message.PreviewText, "Резерв · 1 · Резервист") ||
+		strings.Contains(message.PreviewText, "Ушёл") || strings.Contains(message.PreviewText, "Кино") {
+		t.Fatalf("wrong post after edit: %s %v", message.PreviewText, err)
+	}
 }
 
 func TestPublishWeekRosterCanOverflowAtConfirmation(t *testing.T) {
@@ -349,7 +360,6 @@ func TestPublishWeekRosterCanOverflowAtConfirmation(t *testing.T) {
 	// adds a join button, taking this pin from 100 to 101 buttons.
 	id := createGame(t, s, command(draftBody)).Game.ID
 	execGameSQL(t, s, `UPDATE game SET capacity=1,min_to_book=1,waitlist_enabled=false WHERE id=$1`, id)
-	publish(t, s, confirm(preview(t, s, id), id))
 	execGameSQL(t, s, `INSERT INTO registration(team_id,game_id,added_by,guest_name,status,queue_seq)
 		SELECT team_id,id,captain_id,'Гость','MAIN',1 FROM game WHERE id=$1`, id)
 	execGameSQL(t, s, `UPDATE game SET roster_version=1, next_seq=2 WHERE id=$1`, id)
@@ -364,13 +374,14 @@ func TestPublishWeekRosterCanOverflowAtConfirmation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ids = append(ids, id)
 	p := preview(t, s, ids...)
 	execGameSQL(t, s, `UPDATE registration SET status='LEFT', left_at=now() WHERE game_id=$1`, id)
 	execGameSQL(t, s, `UPDATE game SET roster_version=2 WHERE id=$1`, id)
 	if _, err := s.Publish(ctx, testutil.North, s.dima, confirm(p, ids...)); !errors.Is(err, telegram.ErrPinOverflow) {
 		t.Fatalf("missed overflow after roster change: %v", err)
 	}
-	checkPublication(t, s, 1, 1, 1)
+	checkPublication(t, s, 0, 0, 0)
 }
 
 func TestPublishWeekSize(t *testing.T) {

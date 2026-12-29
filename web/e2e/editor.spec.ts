@@ -1,7 +1,8 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { csrfToken, me, mockTelegram } from './telegram';
-import example from '../../contracts/examples/preview.json' with { type: 'json' };
+import example from '../../contracts/examples/legacy-preview.json' with { type: 'json' };
+import selectedPreview from '../../contracts/examples/preview.json' with { type: 'json' };
 import publish from '../../contracts/examples/publish.json' with { type: 'json' };
 import published from '../../contracts/examples/published.json' with { type: 'json' };
 import manual from '../../contracts/examples/manual-draft.json' with { type: 'json' };
@@ -133,6 +134,22 @@ test('ручная игра, шаблон, локальное время, адр
       capacity: 5, minToBook: 4, captainId: me.userId, waitlistEnabled: false,
     },
   });
+});
+
+test('новая подборка включает только выбранные черновики нужной версии', async ({ page }) => {
+  const { existing, draft } = await setup(page);
+  await open(page);
+  await selectDraft(page);
+  for (const games of [[existing, draft], [{ ...draft, version: draft.version + 1 }]]) {
+    await page.route('**/schedule/preview', route => route.fulfill({ json: { ...selectedPreview, games } }), { times: 1 });
+    await button(page, /Предпросмотр/).tap();
+    await expect(dialog(page).getByRole('alert')).toContainText('Условия изменились');
+    await expect(button(page, /Опубликовать/)).toHaveCount(0);
+  }
+  await page.route('**/schedule/preview', route => route.fulfill({ json: selectedPreview }), { times: 1 });
+  await button(page, /Предпросмотр/).tap();
+  await expect(button(page, /Опубликовать/)).toBeEnabled();
+  await expect(dialog(page).getByRole('article')).toHaveCount(1);
 });
 
 test('текущая неделя сохранена, двойное нажатие, повтор только доставки', async ({ page }) => {
