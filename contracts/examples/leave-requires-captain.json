@@ -1,0 +1,6 @@
+{
+  "code": "LEAVE_REQUIRES_CAPTAIN",
+  "message": "До игры час или меньше. Чтобы выписаться, напиши капитану",
+  "fieldErrors": [],
+  "requestId": "req-43"
+}
