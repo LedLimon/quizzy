@@ -83,7 +83,7 @@ export function PlayerGames(props: PlayerGamesProps) {
   }
 
   return (
-    <div className="player-games">
+    <div className={tab === 'all' && !opened && !archived ? 'player-games team-schedule' : 'player-games'}>
       {!opened && <div className="player-game-view" role="group" aria-label="Период игр">
         <button ref={scheduleButton} type="button" aria-pressed={!archived} onClick={() => showArchive(false)}>
           Расписание
@@ -190,9 +190,9 @@ function PlayerSchedule({ session, profile, tab, filter, opened, open, close, ac
     return () => controller.abort();
   }, [session, profile, opened, requestKey, revision, accessError, observe]);
 
-  function openCard(game: Game) {
+  function openCard(game: Game, manage = false) {
     setDetail(undefined);
-    setManaging(undefined);
+    setManaging(manage ? gameKey(game) : undefined);
     open(game);
   }
 
@@ -206,17 +206,23 @@ function PlayerSchedule({ session, profile, tab, filter, opened, open, close, ac
     }
   }
 
-  function renderCard(item: ScheduleItem, featured: boolean) {
-    return <GameCard game={item.game} featured={featured}
-      onOpen={() => openCard(item.game)} action={renderAction(item.game)} />;
+  function canManage(game: Game) {
+    const member = profile.me.teams.find(t => t.teamId === game.teamId);
+    return member && game.actions.canManage && game.status === 'PUBLISHED' &&
+      (Date.parse(game.conditions.startsAt) > now || game.actions.canCancel) &&
+      (member.canManageTeam || game.captain?.memberId === member.memberId);
+  }
+
+  function renderCard({ game }: ScheduleItem, featured: boolean) {
+    return <GameCard game={game} featured={featured} compact={tab === 'all'}
+      onOpen={() => openCard(game)} action={renderAction(game)}
+      onManage={tab === 'all' && canManage(game) ? () => openCard(game, true) : undefined} />;
   }
 
   const gameDetail = shownDetail?.value;
   const game = gameDetail?.game;
   const team = profile.me.teams.find(t => t.teamId === game?.teamId);
-  const canEdit = game?.actions.canManage && game.status === 'PUBLISHED' && !!shownDetail?.value?.management &&
-    (Date.parse(game.conditions.startsAt) > now || game.actions.canCancel) &&
-    (team?.canManageTeam || game.captain?.memberId === team?.memberId);
+  const canEdit = game && canManage(game) && !!gameDetail.management;
   const selectedTeam = profile.me.teams.find(t => t.teamId === filter);
   const assigned = useMemo(() => items?.map(item => item.game).filter(g =>
     g.teamId === filter && g.actions.canManage && g.captain?.memberId === selectedTeam?.memberId) ?? [],
@@ -226,16 +232,17 @@ function PlayerSchedule({ session, profile, tab, filter, opened, open, close, ac
   if (archived) return null;
 
   return (
-    <div className="player-games">
-      {registration.notice && <p className="registration-result" role="status">{registration.notice}</p>}
-      {!opened && selectedTeam && !selectedTeam.canManageTeam && assigned.length > 0 &&
-        <Tasks key={filter} team={selectedTeam} api={session.api} games={assigned} accessError={accessError} refreshGames={refresh}
-          open={id => {
-            const target = assigned.find(g => g.gameId === id);
-            if (target) { openCard(target); setManaging(gameKey(target)); }
-          }} />}
+    <>
       <TeamGames items={items} renderCard={renderCard} now={now}
-        teamId={filter} resetTeam={resetTeam} hidden={tab !== 'all' || !!opened} />
+        teamId={filter} resetTeam={resetTeam} hidden={tab !== 'all' || !!opened}>
+        {registration.notice && <p className="registration-result" role="status">{registration.notice}</p>}
+        {!opened && selectedTeam && !selectedTeam.canManageTeam && assigned.length > 0 &&
+          <Tasks key={filter} team={selectedTeam} api={session.api} games={assigned} accessError={accessError} refreshGames={refresh}
+            open={id => {
+              const target = assigned.find(g => g.gameId === id);
+              if (target) openCard(target, true);
+            }} />}
+      </TeamGames>
       {opened ? (
         <div className="opened-game">
           <button type="button" className="game-text-action" onClick={close}>
@@ -270,6 +277,6 @@ function PlayerSchedule({ session, profile, tab, filter, opened, open, close, ac
             <div className="settings-actions">{captainSetup.action}</div>}
         </>
       )}
-    </div>
+    </>
   );
 }

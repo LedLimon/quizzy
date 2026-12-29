@@ -18,6 +18,11 @@ function settings(city: string): Schema['Settings'] {
 }
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
+async function openCaptains(page: Page) {
+  await button(page, 'Настройки').tap();
+  await button(page, 'Назначить капитанов').tap();
+}
+
 const dialog = (page: Page) => page.getByRole('dialog');
 function gate() {
   let resolve!: () => void;
@@ -157,7 +162,8 @@ for (const { scenario, stale, restored } of [
     } } }));
     const range = page.waitForRequest(path + '/manage/games?*');
     await button(page, 'Управление').tap();
-    await button(page, '＋ Создать вручную').tap();
+    await button(page, '＋ Игра').tap();
+    await button(page, 'Создать вручную').tap();
     await page.getByLabel('Название', { exact: true }).fill('Вечерний квиз');
     await page.getByLabel('Начало', { exact: true }).fill('2026-12-24T20:00');
     await page.getByLabel('Площадка', { exact: true }).fill('Клуб');
@@ -183,7 +189,7 @@ test('по ссылке новой команды можно сразу откр
   await button(page, '‹ Мои игры').tap();
   await expect(dialog(page)).toHaveCount(0);
   await button(page, 'Все игры').tap();
-  await button(page, 'Назначить капитанов').tap();
+  await openCaptains(page);
   await expect(dialog(page)).toContainText('Выбрано 0 из 1');
   expect(writes).toHaveLength(0);
 });
@@ -289,7 +295,7 @@ test('запоздалый ответ и выбор не переходят в �
   profile.teams[0] = { ...north, role: 'ADMIN', canChangeRoles: true };
   await page.reload();
   await button(page, 'Все игры').tap();
-  await button(page, 'Назначить капитанов').tap();
+  await openCaptains(page);
   await button(page, 'Выбрать всех').tap();
   const path = '**/teams/' + north.teamId + '/members';
   const slow = gate();
@@ -302,18 +308,20 @@ test('запоздалый ответ и выбор не переходят в �
   const pending = page.waitForRequest(path);
   await button(page, 'Обновить список').tap();
   await pending;
+  await button(page, '‹ Настройки').tap();
   await button(page, '‹ Все игры').tap();
   await page.getByLabel('Команда', { exact: true }).selectOption(south.teamId);
-  await button(page, 'Назначить капитанов').tap();
+  await openCaptains(page);
   await expect(dialog(page)).toContainText('Выбрано 0 из 1');
   slow.resolve();
   await sent.promise;
   await expect(dialog(page)).toContainText('Мосты');
   await expect(page.getByRole('checkbox', { name: 'Юля' })).not.toBeChecked();
   await expect(dialog(page)).not.toContainText('Поздний');
+  await button(page, '‹ Настройки').tap();
   await button(page, '‹ Все игры').tap();
   await page.getByLabel('Команда', { exact: true }).selectOption(north.teamId);
-  await button(page, 'Назначить капитанов').tap();
+  await openCaptains(page);
   await expect(dialog(page)).toContainText('Выбрано 0 из 1');
   expect(writes).toHaveLength(0);
 });
@@ -322,7 +330,7 @@ test('при отказе в доступе во время проверки и�
   await page.clock.install();
   const { writes } = await start(page);
   await page.getByLabel('Команда', { exact: true }).selectOption(south.teamId);
-  await button(page, 'Назначить капитанов').tap();
+  await openCaptains(page);
   await button(page, 'Выбрать всех').tap();
   await button(page, 'Проверить изменения · 1').tap();
   await page.route('**/teams/' + south.teamId + '/members', route =>
@@ -336,7 +344,7 @@ test('при отказе в доступе во время проверки и�
 test('недоступная проверка членства не подтверждает выдачу и не повторяет её при входе', async ({ page }) => {
   await start(page);
   await page.getByLabel('Команда', { exact: true }).selectOption(south.teamId);
-  await button(page, 'Назначить капитанов').tap();
+  await openCaptains(page);
   await button(page, 'Выбрать всех').tap();
   await button(page, 'Проверить изменения · 1').tap();
   let attempts = 0;
@@ -349,14 +357,17 @@ test('недоступная проверка членства не подтве
   await expect(page.getByRole('alert')).toContainText('Не удалось проверить членство');
   await expect(dialog(page)).toHaveCount(0);
   await button(page, 'Повторить').tap();
-  await button(page, 'Назначить капитанов').tap();
+  await openCaptains(page);
   await expect(dialog(page)).toContainText('Выбрано 0 из 1');
   expect(attempts).toBe(1);
 });
 
 test('администратор выбирает всех с исключениями и видит изменения до сохранения', async ({ page }) => {
   await start(page);
+  await button(page, 'Настройки').tap();
+  await expect(button(page, 'Участники и роли')).toBeVisible();
   await expect(button(page, 'Назначить капитанов')).toHaveCount(0);
+  await page.keyboard.press('Escape');
   const people = [
     { memberId: south.memberId, displayName: 'Дима', role: 'ADMIN', version: 1 },
     { memberId: 'a', displayName: 'Анна', role: 'CAPTAIN', version: 4 },
@@ -378,7 +389,7 @@ test('администратор выбирает всех с исключени
     return route.fulfill({ json: { items } });
   });
   await page.getByLabel('Команда', { exact: true }).selectOption(south.teamId);
-  await button(page, 'Назначить капитанов').tap();
+  await openCaptains(page);
   await expect(dialog(page)).toContainText('Выбрано 1 из 4');
   await fits(page);
   const check = (name: string) => dialog(page).getByRole('checkbox', { name });
@@ -410,6 +421,7 @@ test('администратор выбирает всех с исключени
   await button(page, 'Подтвердить').tap();
   await expect(dialog(page)).toContainText('Выбрано 1 из 4');
   expect(writes[1]).toEqual({ changes: [{ memberId: 'b', expectedVersion: 3, role: 'PLAYER' }] });
+  await button(page, '‹ Настройки').tap();
   await button(page, '‹ Все игры').tap();
   await expect(dialog(page)).toHaveCount(0);
 });
@@ -666,5 +678,6 @@ test('потеря прав при обновлении профиля закр�
     window.dispatchEvent(new Event('focus'));
   });
   await expect(dialog(page)).toHaveCount(0);
+  await expect(page.getByText('Игрок', { exact: true })).toBeVisible();
   await expect(button(page, 'Настройки')).toHaveCount(0);
 });

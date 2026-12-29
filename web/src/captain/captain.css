@@ -26,7 +26,7 @@ dialog.captain {
 .captain h3 { margin: 0; font-size: 1.125rem; }
 .captain small { color: var(--muted); font-size: .85rem; }
 .captain a, .cap-top button, .cap-game > strong:first-child { color: var(--brand); }
-.cap-top, .cap-date, .cap-buttons, .cap-weeks {
+.cap-top, .cap-buttons, .cap-weeks {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -35,8 +35,6 @@ dialog.captain {
 .cap-top { border-bottom: 1px solid var(--line); }
 .cap-top button { padding: 0; flex-shrink: 0; }
 .cap-top strong { text-align: right; }
-.cap-date { font-weight: 650; }
-.cap-date small { font-weight: 400; }
 .cap-weeks { padding: 4px; background: var(--paper); border-radius: 16px; }
 .cap-weeks button { flex: 1; font-size: .86rem; padding: 4px; font-weight: 600; }
 .cap-weeks [aria-pressed=true] { color: var(--brand); background: var(--tint); }

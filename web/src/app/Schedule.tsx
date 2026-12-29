@@ -9,6 +9,7 @@ import { watchActivity } from '../telegram/session';
 import type { Session } from '../telegram/session';
 import logo from '../shared/quizzy.svg';
 import { TeamManagement } from '../captain/TeamManagement';
+import { roles } from '../captain/TeamRoles';
 import { TeamSettings } from '../captain/TeamSettings';
 
 const tabs = [
@@ -16,7 +17,6 @@ const tabs = [
   { id: 'all', label: 'Все игры', icon: 'grid' },
 ] as const;
 type Tab = (typeof tabs)[number]['id'];
-const roles = { PLAYER: 'Игрок', CAPTAIN: 'Капитан', ADMIN: 'Администратор' };
 
 type Profile = { me: Schema['Me']; signal: AbortSignal };
 
@@ -122,6 +122,7 @@ export function Schedule({ session, expire, logout }: {
   const filter = tab === 'all' && team ? team.teamId : '';
   const connected = teams.length > 0;
   const visibleGame = opened && teams.some(team => team.teamId === opened.teamId) ? opened : undefined;
+  const allGames = connected && tab === 'all' && !visibleGame;
   const retry = () => { setProblem(''); setAttempt(n => n + 1); };
 
   function refreshProfile(hide: boolean, timeZone?: string) {
@@ -141,30 +142,33 @@ export function Schedule({ session, expire, logout }: {
   return (
     <div className="shell">
       <main className="shell-scroll" ref={scroll}>
-        <div className="shell-content">
-          <header className="shell-header">
+        <div className={allGames ? 'shell-content all-games' : 'shell-content'}>
+          {allGames ? <header className="all-header">
+            <div className="all-title">
+              <img src={logo} alt="" width="28" height="28" />
+              <h1>Все игры</h1>
+              {team?.canManageTeam ? <>
+                <TeamManagement.Consumer>
+                  {render => render(team, accessError)}
+                </TeamManagement.Consumer>
+                <TeamSettings key={[team.teamId, team.memberId, team.role, team.canChangeRoles, team.canDisconnect].join(':')}
+                  team={team} api={session.api} accessError={accessError} refreshProfile={refreshProfile} logout={logout} />
+              </> : <>
+                {team && <small>{roles[team.role]}</small>}
+                <button type="button" onClick={logout}>Выйти</button>
+              </>}
+            </div>
+            <select aria-label="Команда" value={filter} onChange={event => setSelected(event.target.value)}>
+              <option value="">Все команды</option>
+              {teams.map(t => <option key={t.teamId} value={t.teamId}>{t.teamName}</option>)}
+            </select>
+          </header> : <header className="shell-header">
             <div className="account">
               <div className="wordmark"><img src={logo} alt="" width="34" height="34" />Quizzy</div>
               <button type="button" onClick={logout}>Выйти</button>
             </div>
             {connected && <h1>{tab === 'mine' ? 'Мои игры' : 'Все игры'}</h1>}
-            {connected && tab === 'all' && !visibleGame && (
-              <>
-                <select aria-label="Команда" value={filter} onChange={event => setSelected(event.target.value)}>
-                  <option value="">Все команды</option>
-                  {teams.map(t => <option key={t.teamId} value={t.teamId}>{t.teamName}</option>)}
-                </select>
-                {team && <p>{roles[team.role]}{team.canManageTeam && ' · Управление командой'}</p>}
-                {team?.canManageTeam && <div className="settings-actions">
-                  <TeamManagement.Consumer>
-                    {render => render(team, accessError)}
-                  </TeamManagement.Consumer>
-                  <TeamSettings key={[team.teamId, team.memberId, team.role, team.canChangeRoles, team.canDisconnect].join(':')}
-                    team={team} api={session.api} accessError={accessError} refreshProfile={refreshProfile} />
-                </div>}
-              </>
-            )}
-          </header>
+          </header>}
           {problem && <StateMessage kind="error" title={problem} action={{ label: 'Повторить', onClick: retry }} />}
           {!profile && !problem && <StateMessage kind="loading" title="Проверяем членство…" />}
           {profile && !connected && (
