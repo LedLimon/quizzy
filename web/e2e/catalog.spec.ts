@@ -130,8 +130,20 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     });
     expect(Date.parse(manualGame.conditions.startsAt)).toBe(Date.parse(saturday + 'T19:30:00+03:00'));
     expect(manualGame.roster.capacity).toBe(6);
+    // "60 секунд" is both an earlier game title and the organizer of the new games.
+    // Check membership by game ID, and the displayed title next to its own actions.
+    const blocks = post.message.rich_message!.blocks;
+    expect(blocks.filter(b => b.text)).toHaveLength(pub.gameIds.length);
     for (const game of published) {
-      expect(post.text.includes(game.conditions.title)).toBe(pub.gameIds.includes(game.gameId));
+      const id = game.gameId.replaceAll('-', '');
+      const row = blocks.findIndex(b => b.buttons?.some(button => button.callback_data === 'j:' + id));
+      expect(row >= 0).toBe(pub.gameIds.includes(game.gameId));
+      if (row < 0) continue;
+      const parts = blocks[row - 1].text;
+      expect(Array.isArray(parts) && parts[0]).toEqual({
+        type: 'bold', text: expect.stringContaining(game.conditions.title),
+      });
+      expect(blocks[row].buttons?.map(b => b.callback_data)).toEqual(['j:' + id, 'l:' + id]);
     }
     expect(bot.calls.slice(start).filter(c => c.method === 'sendRichMessage')).toHaveLength(1);
     expect(bot.calls.slice(start).filter(c => c.method === 'editMessageText')).toHaveLength(0);

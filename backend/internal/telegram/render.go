@@ -309,7 +309,8 @@ func renderPin(entries []pinEntry, appButton PinButton, format PinFormat) (PinPa
 		{names: true},
 		{},
 		{shortTitles: true},
-		{minimal: true},
+		{minimalTitle: 24},
+		{minimalTitle: 16},
 	} {
 		var cards []PinCard
 		for _, entry := range entries {
@@ -355,7 +356,8 @@ func renderPin(entries []pinEntry, appButton PinButton, format PinFormat) (PinPa
 }
 
 type pinLayout struct {
-	details, names, shortTitles, minimal bool
+	details, names, shortTitles bool
+	minimalTitle                int
 }
 
 func (e pinEntry) card(fields pinLayout) PinCard {
@@ -365,9 +367,9 @@ func (e pinEntry) card(fields pinLayout) PinCard {
 	}
 	// Older text posts can contain many more games than the full layout
 	// accommodates. Keep the actual game title, independent of the organizer.
-	if fields.minimal {
+	if fields.minimalTitle > 0 {
 		card.Lines = []PinLine{
-			{Bold: e.prefix + shortenPinText(e.title, 24)},
+			{Bold: e.prefix + shortenPinText(e.title, fields.minimalTitle)},
 			{Text: e.shortWhen},
 			{Text: e.status},
 			{Text: e.seats + " · " + e.shortReserve},

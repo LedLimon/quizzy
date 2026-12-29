@@ -284,6 +284,26 @@ func TestPinRendererLegacyTextEdit(t *testing.T) {
 	}
 }
 
+func TestPinRendererLegacyNewYearEdit(t *testing.T) {
+	schedule := pinTestSchedule(49)
+	for i := range schedule.Games {
+		g := &schedule.Games[i]
+		g.Title = "Классика" + strings.Repeat("а", 16)
+		g.StartsAt = schedule.PeriodStart.AddDate(0, 0, 9).Add(20*time.Hour + 30*time.Minute)
+		g.Main, g.Reserve, g.Capacity, g.ReserveEnabled = nil, nil, 6, false
+		g.Status = "✅ Бронь подтверждена"
+	}
+	before := mustRenderPin(t, schedule, PinText)
+	schedule.Games[0].Main = []string{"Аня"}
+	after := mustRenderPin(t, schedule, PinText)
+	rows := pinTestRows(t, after, PinText)
+	if len(rows) != 50 || !reflect.DeepEqual(rows, pinTestRows(t, before, PinText)) ||
+		strings.Count(after.PreviewText, "Классика") != 49 || strings.Count(after.PreviewText, "01.01.31 20:30") != 49 ||
+		!strings.Contains(after.PreviewText, "1/6 · Без резерва") {
+		t.Fatal("new year edit lost the date, roster or actions")
+	}
+}
+
 func TestPinRendererTextLength(t *testing.T) {
 	schedule := pinTestSchedule(1)
 	game := &schedule.Games[0]
