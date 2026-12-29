@@ -76,8 +76,11 @@ func TestLateVacancy(t *testing.T) {
 	var clean bool
 	err = restarted.QueryRow(t.Context(), `
 		SELECT NOT EXISTS (SELECT FROM delivery_job WHERE game_id=$1 AND kind='PROMOTED')
+			AND (SELECT count(*) FROM delivery_job WHERE game_id=$1 AND kind='SEAT_OFFER'
+				AND payload->>'registrationId'=$2 AND payload->>'offerId'=$3)=1
 			AND NOT EXISTS (SELECT FROM captain_task WHERE game_id=$1 AND kind='BOOK_NOW' AND status='OPEN')
-			AND (SELECT count(*) FROM audit_log WHERE entity_id=$1 AND changes ? 'offered')=1`, id).Scan(&clean)
+			AND (SELECT count(*) FROM audit_log WHERE entity_id=$1 AND changes ? 'offered')=1`,
+		id, waiter.Registration.ID, held[waiter.Registration.ID]).Scan(&clean)
 	if err != nil || !clean {
 		t.Fatalf("unexpected effects: %v", err)
 	}

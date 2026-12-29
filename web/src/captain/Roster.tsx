@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { Schema } from '../api/client';
 import { ParticipantName } from '../shared/ParticipantName';
+import { SeatOffers } from './SeatOffers';
 
 const reasons = {
   BY_REQUEST: 'По просьбе игрока',
@@ -16,11 +17,14 @@ type Props = {
   game: Schema['Game'];
   lineup: Schema['Lineup'];
   members: Schema['Member'][];
+  offers?: Schema['SeatOffer'][];
+  offersUnavailable?: boolean;
+  pass: (offerId: string) => void;
   add: (body: Schema['AddRegistration']) => void;
   remove: (id: string, reason: Reason) => void;
 };
 
-export function Roster({ game, lineup, members, add, remove }: Props) {
+export function Roster({ game, lineup, members, offers, offersUnavailable, pass, add, remove }: Props) {
   const [selected, setSelected] = useState('');
   const [reason, setReason] = useState<Reason | ''>('');
   const [guest, setGuest] = useState(false);
@@ -31,6 +35,12 @@ export function Roster({ game, lineup, members, add, remove }: Props) {
   const paused = game.bookingStatus === 'DECLINED';
   const full = mainCount >= capacity || waitingCount > 0;
   const registered = new Set([...lineup.main, ...lineup.waitlist].map(p => p.memberId));
+  const offered = new Set(offers?.map(offer => offer.registrationId));
+  const withPositions = (players: Schema['Lineup']['waitlist']) => players.map((player, index) => ({ player, index }));
+  const entries = {
+    main: withPositions(lineup.main),
+    waitlist: withPositions(lineup.waitlist).filter(({ player }) => !offered.has(player.registrationId)),
+  };
   const available = members.filter(m => !registered.has(m.memberId));
   const selectedMember = available.find(m => m.memberId === member)?.memberId;
   const selectedInviter = members.find(m => m.memberId === inviter)?.memberId;
@@ -42,9 +52,13 @@ export function Roster({ game, lineup, members, add, remove }: Props) {
     <option key={m.memberId} value={m.memberId}>{m.displayName}</option>);
 
   return <>
+    {offersUnavailable && <p role="status">Не удалось обновить приглашения. Обновите игру.</p>}
+    {!offers && !offersUnavailable && <p role="status">Загружаем приглашения…</p>}
+    {offers && <SeatOffers items={offers} waitlist={lineup.waitlist} canManage={game.actions.canManage}
+      unavailable={offersUnavailable} pass={pass} />}
     {(['main', 'waitlist'] as const).map(key => <section key={key} className="cap-panel cap-lineup">
-      <h2>{key === 'main' ? 'Основной состав' : 'Резерв'} · {lineup[key].length}</h2>
-      {lineup[key].map(({ registrationId, displayName, memberId }, i) => <div key={registrationId}>
+      <h2>{key === 'main' ? 'Основной состав' : 'Резерв'} · {entries[key].length}</h2>
+      {entries[key].map(({ player: { registrationId, displayName, memberId }, index: i }) => <div key={registrationId}>
         <div className="cap-row">
           <span>{i + 1}. <ParticipantName displayName={displayName} memberId={memberId} /></span>
           <button className="cap-error" aria-label={removalLabel(displayName, memberId)} onClick={() => {

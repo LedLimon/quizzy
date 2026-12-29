@@ -199,7 +199,7 @@ func TestNotificationSender(t *testing.T) {
 		}
 		check(t, `SELECT count(*)=3 AND bool_and(status='SENT' AND attempts=1) FROM delivery_job WHERE kind<>'REFRESH_PIN'`)
 	})
-	run("guest addresses inviter only", func(t *testing.T) {
+	run("legionnaire addresses inviter or game captain", func(t *testing.T) {
 		join(t, nil)
 		join(t, &roster.Addition{GuestName: "<a>@stranger", InvitedBy: member(t, "Юля")})
 		join(t, &roster.Addition{GuestName: "Петя"})
@@ -208,9 +208,20 @@ func TestNotificationSender(t *testing.T) {
 		for range 3 {
 			step(t, true)
 		}
-		if len(sent) != 1 || sent[0].chat != groupID || !strings.Contains(sent[0].text, "tg://user?id=5000000007") ||
-			!strings.Contains(sent[0].text, "твой легионер «&lt;a&gt;") || strings.Contains(sent[0].text, "@stranger") {
+		if len(sent) != 2 {
 			t.Fatal(sent)
+		}
+		for _, p := range sent {
+			recipient := "5000000003"
+			if strings.Contains(p.text, "&lt;a&gt;") {
+				recipient = "5000000007"
+			} else if !strings.Contains(p.text, "Петя") {
+				t.Fatal(p)
+			}
+			if p.chat != groupID || strings.Count(p.text, "tg://") != 1 || !strings.Contains(p.text, "tg://user?id="+recipient) ||
+				strings.Contains(p.text, "@stranger") || !strings.Contains(p.text, "легионер") {
+				t.Fatal(p)
+			}
 		}
 	})
 	run("transfer after prepare changes destination", func(t *testing.T) {

@@ -115,6 +115,7 @@ func (s Updates) answerCallback(ctx context.Context, id, answer string) error {
 type callbackPlan struct {
 	rejection string
 	gameID    string
+	offerID   string
 	member    teams.CallbackMember
 	present   bool
 	name      string
@@ -122,12 +123,27 @@ type callbackPlan struct {
 
 func (s Updates) prepareCallback(ctx context.Context, e event) (callbackPlan, error) {
 	if e.Date <= 0 || e.ChatID >= 0 || e.UserID <= 0 || e.MessageID <= 0 || len(e.Data) != 34 ||
-		(e.Data[:2] != "j:" && e.Data[:2] != "l:") {
+		(e.Data[:2] != "j:" && e.Data[:2] != "l:" && e.Data[:2] != "a:" && e.Data[:2] != "d:") {
 		return callbackPlan{rejection: staleButton}, nil
 	}
-	game, err := uuid.Parse(e.Data[2:])
+	target, err := uuid.Parse(e.Data[2:])
 	if err != nil {
 		return callbackPlan{rejection: staleButton}, nil
+	}
+	p := callbackPlan{gameID: target.String()}
+	if e.Data[0] == 'a' || e.Data[0] == 'd' {
+		// The button contains only an opaque offer ID. Resolve the game
+		// here, then verify the exact delivery and hold under its lock.
+		p.offerID = target.String()
+		err = s.Pool.QueryRow(ctx, `
+			SELECT r.game_id FROM registration r JOIN team t ON t.id=r.team_id
+			WHERE r.seat_offer_id=$1 AND t.chat_id=$2`, p.offerID, e.ChatID).Scan(&p.gameID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return callbackPlan{rejection: staleButton}, nil
+		}
+		if err != nil {
+			return callbackPlan{}, err
+		}
 	}
 	check, err := teams.PrepareCallback(ctx, s.Pool, e.ChatID, e.UserID)
 	if err != nil {
@@ -137,9 +153,10 @@ func (s Updates) prepareCallback(ctx context.Context, e event) (callbackPlan, er
 	if err != nil || member.User.IsBot {
 		return callbackPlan{rejection: "Не удалось проверить участие в чате. Попробуй ещё раз"}, nil
 	}
-	present, _ := member.present() // lookup already validated the status.
-	return callbackPlan{gameID: game.String(), member: check, present: present,
-		name: strings.TrimSpace(member.User.FirstName + " " + member.User.LastName)}, nil
+	p.present, _ = member.present() // lookup already validated the status.
+	p.member = check
+	p.name = strings.TrimSpace(member.User.FirstName + " " + member.User.LastName)
+	return p, nil
 }
 
 func (s Updates) applyCallback(ctx context.Context, tx pgx.Tx, p callbackPlan, e event, received time.Time) (string, error) {
@@ -157,11 +174,12 @@ func (s Updates) applyCallback(ctx context.Context, tx pgx.Tx, p callbackPlan, e
 	err := tx.QueryRow(ctx, `
 		SELECT t.id,g.publication_id,g.status,g.booking_status,to_char(g.starts_at AT TIME ZONE g.time_zone,'DD.MM')
 		FROM game g JOIN team t ON t.id=g.team_id
-		WHERE g.id=$1 AND t.chat_id=$2 AND t.status='ACTIVE' AND t.bot_can_deliver
+		WHERE g.id=$1 AND t.chat_id=$2 AND t.status='ACTIVE'
+			AND CASE WHEN $3 THEN t.bot_can_send ELSE t.bot_can_deliver END
 			AND g.status<>'DRAFT'
-			AND (g.publication_id IS NOT NULL OR
+			AND ($3 OR g.publication_id IS NOT NULL OR
 				(g.starts_at AT TIME ZONE t.time_zone)::date < (clock_timestamp() AT TIME ZONE t.time_zone)::date + 14)
-		FOR UPDATE OF g`, p.gameID, e.ChatID).Scan(&team, &publication, &status, &booking, &date)
+		FOR UPDATE OF g`, p.gameID, e.ChatID, p.offerID != "").Scan(&team, &publication, &status, &booking, &date)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return s.refusal(staleButton), nil
 	}
@@ -177,14 +195,20 @@ func (s Updates) applyCallback(ctx context.Context, tx pgx.Tx, p callbackPlan, e
 		return "", err
 	}
 	err = tx.QueryRow(ctx, `SELECT id FROM team WHERE id=$1 AND chat_id=$2 AND status='ACTIVE'
-		AND bot_can_deliver FOR NO KEY UPDATE NOWAIT`, team, e.ChatID).Scan(&team)
+		AND CASE WHEN $3 THEN bot_can_send ELSE bot_can_deliver END
+		FOR NO KEY UPDATE NOWAIT`, team, e.ChatID, p.offerID != "").Scan(&team)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return s.refusal(staleButton), nil
 	}
 	if err != nil {
 		return "", err
 	}
-	valid, err := currentMessage(ctx, tx, team, publication, e.ChatID, e.MessageID)
+	var valid bool
+	if p.offerID != "" {
+		valid, err = currentOfferMessage(ctx, tx, team, p, e)
+	} else {
+		valid, err = currentMessage(ctx, tx, team, publication, e.ChatID, e.MessageID)
+	}
 	if err != nil || !valid {
 		return s.refusal(staleButton), err
 	}
@@ -195,8 +219,15 @@ func (s Updates) applyCallback(ctx context.Context, tx pgx.Tx, p callbackPlan, e
 	if err != nil {
 		return "", err
 	}
-	result, err := (roster.Service{}).ApplyCallback(ctx, tx, m, actor, p.gameID, e.Data[0] == 'l', received)
+	var result roster.CallbackChange
+	if p.offerID != "" {
+		result.RosterResult, err = (roster.Service{}).ApplyOfferCallback(ctx, tx, m, actor, p.gameID, p.offerID, e.Data[0] == 'a')
+	} else {
+		result, err = (roster.Service{}).ApplyCallback(ctx, tx, m, actor, p.gameID, e.Data[0] == 'l', received)
+	}
 	switch err {
+	case roster.ErrStaleOffer, teams.ErrRoleRequired:
+		return s.refusal(staleButton), nil
 	case roster.ErrNotRegistered:
 		return s.refusal("Тебя нет в списке этой игры"), nil
 	case roster.ErrStale:
@@ -224,6 +255,21 @@ func (s Updates) applyCallback(ctx context.Context, tx pgx.Tx, p callbackPlan, e
 	default:
 		return "", err
 	}
+}
+
+// Check both the original addressee and current authority before Apply
+// can create or change a membership for somebody pressing another's button.
+func currentOfferMessage(ctx context.Context, tx pgx.Tx, team string, p callbackPlan, e event) (bool, error) {
+	var valid bool
+	err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT FROM seat_offer_message sent
+			JOIN registration r ON r.team_id=sent.team_id AND r.game_id=sent.game_id AND r.id::text=sent.registration_id
+			JOIN registration_responsible m ON m.registration_id=r.id AND m.member_id::text=sent.member_id
+			WHERE sent.team_id=$1 AND sent.game_id=$2 AND sent.chat_id=$3 AND sent.message_id=$4
+				AND r.seat_offer_id=$5 AND sent.dedupe_key='seat-offer:'||r.seat_offer_id AND m.telegram_user_id=$6
+		)`, team, p.gameID, e.ChatID, e.MessageID, p.offerID, e.UserID).Scan(&valid)
+	return valid, err
 }
 
 // The game lock fixes the publication ID. Keep its address locked through

@@ -127,7 +127,8 @@ func (d draft) revokeNotifications(ctx context.Context, tx pgx.Tx, closed bool) 
 			(kind IN ('CHECK_BOOKING','BOOKING_DEADLINE','LOW_ROSTER') AND NOT EXISTS (
 				SELECT FROM captain_task c WHERE c.team_id=$1 AND c.game_id=$2 AND c.status='OPEN'
 					AND c.reason_key=delivery_job.dedupe_key)) OR ($3 AND (
-			kind IN ('GAME_CHANGED','PROMOTED','BOOK_NOW','LOW_ROSTER','BOOKING_DECLINED')
+			kind IN ('GAME_CHANGED','SEAT_OFFER','BOOK_NOW','LOW_ROSTER','BOOKING_DECLINED')
+			OR (kind='PROMOTED' AND NOT (payload ? 'offerId'))
 			OR payload ? 'taskId')))`, d.TeamID, d.ID, closed)
 	return err
 }

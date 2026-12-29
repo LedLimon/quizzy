@@ -54,7 +54,7 @@ func reconcile(ctx context.Context, tx pgx.Tx, teamID, gameID string, previousMi
 			WHERE team_id=$1 AND id=$2`, teamID, gameID); err != nil {
 			return err
 		}
-		if err := g.EnqueuePromotions(ctx, tx); err != nil {
+		if err := g.EnqueueAllocations(ctx, tx); err != nil {
 			return err
 		}
 		g.Roster.MainCount += g.PromotionCount()

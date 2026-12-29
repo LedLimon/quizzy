@@ -17,6 +17,25 @@ type CallbackChange struct {
 	JoinedMain bool
 }
 
+// ApplyOfferCallback commits the same decision as AnswerOffer together
+// with the inbox answer. Telegram cannot invoke a captain's PASS action.
+func (s Service) ApplyOfferCallback(ctx context.Context, tx pgx.Tx, m teams.Membership, userID, gameID, offerID string,
+	accept bool) (RosterResult, error) {
+	cmd := Command{Caller: Callback(userID), TeamID: m.TeamID, GameID: gameID}
+	g, err := s.lock(ctx, tx, cmd, m, false)
+	if err != nil {
+		return RosterResult{}, err
+	}
+	decision := "DECLINE"
+	if accept {
+		decision = "ACCEPT"
+	}
+	err = g.mutate(ctx, tx, userID, false, func(tx pgx.Tx, g *game) error {
+		return g.resolveOffer(ctx, tx, offerID, decision)
+	})
+	return g.RosterResult, err
+}
+
 // ApplyCallback shares the inbox transaction. Its unique update ID and lease
 // replace the HTTP command key. The caller has matched the locked game to
 // the current message and verified Telegram membership. lock still enforces
