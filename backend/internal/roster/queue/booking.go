@@ -56,9 +56,8 @@ func (g *Game) openTask(ctx context.Context, tx pgx.Tx, kind, key string, data m
 		SELECT g.team_id, g.id, coalesce(m.id, `+fallbackAdmin+`), $3, $4, $5 FROM game g
 		LEFT JOIN team_member m ON m.team_id=g.team_id AND m.id=g.captain_id AND current_captain(g,m)
 		WHERE g.team_id=$1 AND g.id=$2 RETURNING id`, g.TeamID, g.GameID, kind, key, data).Scan(&id)
-	// A vacancy is a Mini App task for the administrator. There is no
-	// captain to notify and no Telegram worker for this kind of task.
-	if err != nil || kind == "NO_CAPTAIN" {
+	// Vacancies and booking thresholds are visible only in the Mini App.
+	if err != nil || kind == "NO_CAPTAIN" || kind == "BOOK_NOW" {
 		return err
 	}
 	// The sender resolves the current captain and lineup by task ID at send

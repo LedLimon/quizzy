@@ -224,9 +224,10 @@ test('порог достигнут без участия капитана, пе
   const { task, game, writes } = await setup(page);
   await context.route('https://example.org/**', route => route.fulfill({ body: 'Организатор' }));
   await open(page);
-  await expect(button(page, /Пора бронировать/)).toHaveCount(1);
-  await expect(button(page, /Пора бронировать/)).toContainText('4 из 8');
-  await button(page, /Пора бронировать/).tap();
+  await expect(button(page, /Минимум для брони набран/)).toHaveCount(1);
+  await expect(button(page, /Минимум для брони набран/)).toContainText('4 из 8');
+  await expect(dialog(page).getByText('Минимум набран', { exact: true })).toBeVisible();
+  await button(page, /Минимум для брони набран/).tap();
   await expect(dialog(page)).toContainText('4/8');
   await expect(dialog(page)).toContainText('21 дек');
   const popup = page.waitForEvent('popup');
@@ -246,13 +247,13 @@ test('порог достигнут без участия капитана, пе
 test('при росте состава задача остаётся одна и открывает актуальную игру', async ({ page }) => {
   const { task, fill } = await setup(page);
   await open(page);
-  await expect(button(page, /Пора бронировать/)).toBeVisible();
+  await expect(button(page, /Минимум для брони набран/)).toBeVisible();
   fill(5);
-  task.message = 'Пора бронировать';
+  task.message = 'Минимум для брони набран';
   await button(page, 'Обновить расписание').tap();
-  await expect(button(page, /Пора бронировать/)).toContainText('5 из 8');
-  await expect(button(page, /Пора бронировать/)).toHaveCount(1);
-  await button(page, /Пора бронировать/).tap();
+  await expect(button(page, /Минимум для брони набран/)).toContainText('5 из 8');
+  await expect(button(page, /Минимум для брони набран/)).toHaveCount(1);
+  await button(page, /Минимум для брони набран/).tap();
   await expect(dialog(page)).toContainText('5/8');
 });
 
@@ -461,7 +462,7 @@ async function assignedCaptain(page: Page) {
   } }));
   await page.goto('/');
   await page.getByRole('button', { name: 'Все игры', exact: true }).tap();
-  await expect(page.getByRole('button', { name: /Пора бронировать/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Минимум для брони набран/ })).toBeVisible();
   await expect(page.getByText('Чужая задача')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Управление', exact: true })).toHaveCount(0);
   return state;
@@ -491,7 +492,7 @@ test('назначение на одну игру и передача без п�
   await expect(page.getByRole('link', { name: /Маршрут/ })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Управлять игрой' })).toHaveCount(0);
   await page.getByRole('button', { name: 'К расписанию' }).tap();
-  await page.getByRole('button', { name: /Пора бронировать/ }).tap();
+  await page.getByRole('button', { name: /Минимум для брони набран/ }).tap();
   await button(page, 'Условия, лимиты и капитан').tap();
   await dialog(page).getByLabel('Капитан', { exact: true }).selectOption(players[0].memberId!);
   await button(page, 'Проверить изменения').tap();
@@ -516,14 +517,14 @@ test('назначение на одну игру и передача без п�
   detail.management = management;
   await page.reload();
   await page.getByRole('button', { name: 'Все игры', exact: true }).tap();
-  await page.getByRole('button', { name: /Пора бронировать/ }).tap();
+  await page.getByRole('button', { name: /Минимум для брони набран/ }).tap();
   await expect(dialog(page)).toContainText('Капитан · Юля');
   await expect(button(page, 'Напомнить об игре')).toHaveCount(0);
 });
 
 test('смена капитана между открытием формы и подтверждением блокирует отправку', async ({ page }) => {
   const { game, writes, detail } = await assignedCaptain(page);
-  await page.getByRole('button', { name: /Пора бронировать/ }).tap();
+  await page.getByRole('button', { name: /Минимум для брони набран/ }).tap();
   await button(page, 'Напомнить об игре').tap();
   game.actions.canManage = game.actions.canRemind = false;
   detail.management = null;
@@ -610,7 +611,7 @@ test.describe('Удержанные места', () => {
       responsibleId: game.captain?.memberId, responsibleName: game.captain?.displayName,
       canRespond: true, canAccept: true, canPass: true,
     }] } }));
-    await page.getByRole('button', { name: /Пора бронировать/ }).tap();
+    await page.getByRole('button', { name: /Минимум для брони набран/ }).tap();
     await button(page, 'Состав').tap();
     await expect(pendingSeats(page)).toContainText('За легионера отвечает ' + game.captain?.displayName);
     await passSeat(page, guest.displayName).tap();
@@ -651,10 +652,10 @@ test('задачи другой команды и завершённые зад�
     ...detail, game: { ...game, teamId: me.teams[1].teamId },
   } }));
   await open(page);
-  await expect(button(page, /Пора бронировать/)).toBeVisible();
+  await expect(button(page, /Минимум для брони набран/)).toBeVisible();
   await expect(dialog(page)).not.toContainText('Чужая задача');
   await expect(dialog(page)).not.toContainText('Готово');
-  await button(page, /Пора бронировать/).tap();
+  await button(page, /Минимум для брони набран/).tap();
   await expect(page.getByText(/Нет доступа/)).toBeVisible();
   expect(writes).toEqual([]);
 });
@@ -922,23 +923,27 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
       .filter(t => t.gameId === gameId && t.status === 'OPEN');
     for (let i = 0; i < 3; i++) await add(i);
     expect(await tasks()).toEqual([]);
+    await backend.idle();
+    const beforeThreshold = backend.bot.calls.length;
     await add(3);
     const threshold = await tasks();
     expect(threshold).toEqual([expect.objectContaining({ kind: 'BOOK_NOW' })]);
     await add(4);
     expect((await tasks()).map(t => t.taskId)).toEqual([threshold[0].taskId]);
+    await backend.idle();
+    expect(backend.bot.calls.slice(beforeThreshold).filter(c => c.method === 'sendMessage')).toEqual([]);
 
     await openApp(page, backend.url, dima, a.key);
     await tap(page, 'Все игры');
     await tap(page, 'Управление');
-    await openTask(page, /60 секунд.*Пора бронировать/);
+    await openTask(page, /60 секунд.*Минимум для брони набран/);
     await context.route('https://example.org/**', route => route.fulfill({ body: 'Организатор' }));
     const popup = page.waitForEvent('popup');
     await dialog(page).getByRole('link', { name: /Открыть регистрацию/ }).tap();
     await (await popup).close();
     expect((await a.api<Schema['GameDetail']>(a2)).game.bookingStatus).toBe('NOT_REQUESTED');
     await button(page, 'Обновить расписание').tap();
-    await openTask(page, /Свояк.*5 из 8.*Пора бронировать/);
+    await openTask(page, /Свояк.*5 из 8.*Минимум для брони набран/);
     await button(page, 'Отметить отправку заявки').tap();
     await expect(dialog(page)).toContainText('Ждём ответ');
     const seats = dialog(page).getByLabel('Подтверждено мест');

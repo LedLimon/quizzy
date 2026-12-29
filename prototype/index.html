@@ -513,7 +513,7 @@ body.quizzy-standalone #quizzy[data-theme="light"], #quizzy[data-theme="light"] 
   const fixed = [
     {...venue1, d:21, art:'bulb', title:'Визуальный свояк №49', captain:'Гера', main:['Дима','Юля','Гера','Петя','Рома','Надя','Олег','Аня'], reserve:['Саша'], book:'Бронь подтверждена'},
     {...league, team:secondTeam, captain:'Таня', main:['Таня','Ева','Лена','Рома','Саша','Аня'], reserve:['Дима'], book:'Бронь подтверждена'},
-    {...league, main:['Гера','Петя','Юля','Надя'], book:'Пора бронировать'},
+    {...league, main:['Гера','Петя','Юля','Надя']},
     {d:24, time:'20:00', art:'music', title:'Угадай мелодию', team:secondTeam, captain:'Таня', where:'Фонотека', street:'Марата, 28', price:'600 ₽ с человека', main:['Ева','Дима','Рома'], book:'Идёт набор'},
     {d:26, time:'18:00', art:'film', title:'Кино и сериалы', team:secondTeam, captain:'Таня', ...venue1, main:['Таня','Ева','Лена','Рома','Аня','Саша','Олег','Надя'], book:'Ждём ответ'},
     {...venue1, d:28, art:'bulb', title:'Визуальный свояк №50'},
@@ -540,7 +540,7 @@ body.quizzy-standalone #quizzy[data-theme="light"], #quizzy[data-theme="light"] 
     available:false, fresh:false, week:0, period:0, game:0, back:'mine',
     archive:false, pastGame:0, archiveScroll:0,
     results:{1:{score:'46,5',place:'3',totalTeams:'25',attended:[0,1,2,3,4,6]}}, draft:null,
-    selected:[5,6], published:[], choice:{}, booking:'Пора бронировать', promoted:false
+    selected:[5,6], published:[], choice:{}, booking:'Идёт набор', promoted:false
   });
   let state = start();
   const initial=root.dataset.initial||location.hash.slice(1);
@@ -566,7 +566,7 @@ body.quizzy-standalone #quizzy[data-theme="light"], #quizzy[data-theme="light"] 
   }
   const games = () => [0,1,2,3,4,...state.published].map(example);
   const conflict = () => example(1).joined && example(2).joined;
-  const pending = () => state.booking==='Пора бронировать';
+  const pending = () => state.booking==='Идёт набор';
   const pressed = value => `aria-pressed="${!!value}"`;
   const button = (cmd,label,css='',attr='') => `<button type="button" class="${css} cursor-interaction" data-do="${cmd}" ${attr}>${label}</button>`;
   const round = (cmd,svg,label,css='') => button(cmd,svg,'round '+css,`aria-label="${label}"`);
@@ -820,7 +820,7 @@ body.quizzy-standalone #quizzy[data-theme="light"], #quizzy[data-theme="light"] 
 function manage() {
     const list=games().filter(g=>g.team===firstTeam && (state.week?g.d>=28:g.d<28));
     return top('Управление',team(firstTeam))+`<div class="switch">${[0,1].map(i=>button('week:'+i,i?'28 дек. – 3 янв.':'21–27 декабря','',pressed(state.week===i))).join('')}</div>`+
-      (pending()?section('Требует внимания')+note('admin:2','Пора бронировать','60 секунд · 22 декабря · '+example(2).main.length+' из 6 игроков'):'')+
+      (pending()?section('Требует внимания')+note('admin:2','Минимум для брони набран','60 секунд · 22 декабря · '+example(2).main.length+' из 6 игроков'):'')+
       action('go:catalog',icon('search',19)+'Найти игры на неделю')+section('Расписание')+
       (list.length?list.map(g=>compact(g,true)).join(''):'<p class="hint">На эту неделю пока ничего не запланировано.</p>');
   }
@@ -961,7 +961,7 @@ function manage() {
   }
   const hint = text => `<p class="hint">${text}</p>`;
   const choose=(title,values,current,cmd)=>sheet(title,values.map((text,i)=>button(cmd+':'+i,`<span class="grow">${text}</span>`+(current===text?icon('check'):''),'list-row'+(current===text?' brand':''))).join(''));
-  const bookings=['Пора бронировать','Заявка отправлена','Бронь подтверждена'];
+  const bookings=['Идёт набор','Заявка отправлена','Бронь подтверждена'];
   const periods=['Две недели','Эта неделя','Следующая неделя'];
   const teams=['Все команды',firstTeam,secondTeam];
   function openSheet(cmd,id) {

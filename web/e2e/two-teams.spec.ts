@@ -151,7 +151,8 @@ for (const format of ['rich', 'text'] as const) {
       expect(otherPost.text).toContain('1/8');
       expect(otherPost.text).not.toContain('Свояк');
       expect(post.key).not.toBe(otherPost.key);
-      for (const { message, buttons } of [post, otherPost]) {
+      for (const { message, buttons, text } of [post, otherPost]) {
+        expect(text).not.toMatch(/до брони|пора бронировать|минимум для брони/i);
         expect(!!message.rich_message).toBe(format === 'rich');
         expect(!!message.reply_markup).toBe(format === 'text');
         expect(buttons.filter(b => b.callback_data)).toHaveLength(4);
@@ -475,7 +476,7 @@ test('Права двух команд, передача задачи, уход 
 
   const tap = (p: Page, name: string | RegExp) => p.getByRole('button', { name, exact: typeof name === 'string' }).tap();
   async function transfer(p: Page, captain: typeof yulia) {
-    await tap(p, /Пора бронировать/);
+    await tap(p, /Минимум для брони набран/);
     if (p === page) await tap(p, 'Условия');
     await tap(p, 'Условия, лимиты и капитан');
     await p.getByLabel('Капитан', { exact: true }).selectOption({ label: captain.first_name });
@@ -500,7 +501,7 @@ test('Права двух команд, передача задачи, уход 
   const next = await browser.newPage();
   await openApp(next, url, petya, a.key);
   await tab(next, 'Все игры');
-  await tap(next, /Пора бронировать/);
+  await tap(next, /Минимум для брони набран/);
   await expect(next.getByRole('dialog')).toContainText('Капитан · Петя');
   await Promise.all([assigned.close(), next.close()]);
 

@@ -26,9 +26,10 @@ function BookingBadge({ game }: { game: Game }) {
   if (bookingStatus === 'CONFIRMED') return <span className="cap-badge booked"><Icon name="check" size={15} />Бронь есть</span>;
   if (bookingStatus === 'REQUESTED') return <span className="cap-badge waiting"><Icon name="clock" size={15} />Ждём ответ</span>;
   if (bookingStatus === 'DECLINED') return <span className="cap-badge declined"><Icon name="decline" size={15} />Получен отказ</span>;
-  if (bookingAtRisk || roster.mainCount >= minToBook) return <span className="cap-badge urgent">
-    <Icon name="alert" size={15} />{bookingAtRisk ? 'Бронь под вопросом' : 'Пора бронировать'}
+  if (bookingAtRisk) return <span className="cap-badge urgent">
+    <Icon name="alert" size={15} />Бронь под вопросом
   </span>;
+  if (roster.mainCount >= minToBook) return <span className="cap-badge">Минимум набран</span>;
   return <span className="cap-badge">Нет заявки</span>;
 }
 

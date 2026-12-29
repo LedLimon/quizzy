@@ -138,7 +138,8 @@ func TestRosterRules(t *testing.T) {
 				AND EXISTS (SELECT FROM registration WHERE id=$2 AND status='MAIN')
 				AND EXISTS (SELECT FROM registration WHERE id=$3 AND status='WAITLIST')
 				AND (SELECT count(*) FROM delivery_job WHERE game_id=$1 AND kind='REFRESH_PIN')=2
-				AND (SELECT count(*) FROM delivery_job WHERE game_id=$1 AND kind='BOOK_NOW')=1
+				AND (SELECT count(*) FROM captain_task WHERE game_id=$1 AND kind='BOOK_NOW' AND status='OPEN')=1
+				AND NOT EXISTS (SELECT FROM delivery_job WHERE game_id=$1 AND kind='BOOK_NOW')
 				AND NOT EXISTS (SELECT FROM delivery_job WHERE game_id=$1 AND kind='PROMOTED')
 				AND (SELECT count(*) FROM audit_log WHERE entity_id=$1)=2
 				AND NOT EXISTS (SELECT FROM command_result WHERE key=$4)

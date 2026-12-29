@@ -29,7 +29,7 @@ func TestPublishWithCreator(t *testing.T) {
 	execGameSQL(t, s, "UPDATE team_member SET role='PLAYER',display_name='Юлия' WHERE id=$1", creator)
 	p := preview(t, s, ids...)
 	if len(p.Games) != 3 || len(p.Warnings) != 0 || !strings.Contains(p.PinText, "1/1 · Юлия") ||
-		!strings.Contains(p.PinText, "Пора бронировать") || p.Games[2].Roster.MainCount != 0 {
+		strings.Contains(p.PinText, "Пора бронировать") || strings.Contains(p.PinText, "До брони") || p.Games[2].Roster.MainCount != 0 {
 		t.Fatalf("unexpected preview: %+v", p)
 	}
 	for _, g := range p.Games[:2] {

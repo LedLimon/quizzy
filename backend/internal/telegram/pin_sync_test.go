@@ -50,7 +50,7 @@ func TestPinPhotoDelivery(t *testing.T) {
 	schedule := telegram.PinSchedule{PeriodStart: time.Now(), MyGamesURL: "https://t.me/quiz_bot/demo?startapp=north"}
 	schedule.Games = []telegram.PinGame{{
 		ID: "one", Title: "Классика", Organizer: "60 секунд", StartsAt: schedule.PeriodStart.Add(time.Hour),
-		Status: "Пора бронировать", Capacity: 6, CanJoin: true, CanLeave: true,
+		Capacity: 6, CanJoin: true, CanLeave: true,
 	}}
 	for _, edit := range []bool{false, true} {
 		t.Run(fmt.Sprint("edit=", edit), func(t *testing.T) {

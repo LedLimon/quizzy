@@ -55,7 +55,7 @@ type PinGame struct {
 	Organizer      string
 	City           string
 	Icon           string
-	Status         string
+	Status         string // Omit the line when there is no public status.
 	Capacity       int
 	Main           []string
 	Reserve        []string
@@ -174,8 +174,8 @@ func Render(schedule PinSchedule, format PinFormat) (PinPayload, error) {
 			return PinPayload{}, fmt.Errorf("игра %q за пределами периода сообщения", id)
 		}
 		title, status := pinDisplayText(game.Title), pinDisplayText(game.Status)
-		if title == "" || status == "" || game.Capacity < 1 {
-			return PinPayload{}, fmt.Errorf("для игры %q нужны название, статус и рабочий лимит", id)
+		if title == "" || game.Capacity < 1 {
+			return PinPayload{}, fmt.Errorf("для игры %q нужны название и рабочий лимит", id)
 		}
 		// The scheduling window follows the team. Display the original wall
 		// time of games published before a change of team settings.
@@ -371,9 +371,11 @@ func (e pinEntry) card(fields pinLayout) PinCard {
 		card.Lines = []PinLine{
 			{Bold: e.prefix + shortenPinText(e.title, fields.minimalTitle)},
 			{Text: e.shortWhen},
-			{Text: e.status},
-			{Text: e.seats + " · " + e.shortReserve},
 		}
+		if e.status != "" {
+			card.Lines = append(card.Lines, PinLine{Text: e.status})
+		}
+		card.Lines = append(card.Lines, PinLine{Text: e.seats + " · " + e.shortReserve})
 		return card
 	}
 	if fields.shortTitles {
@@ -388,7 +390,9 @@ func (e pinEntry) card(fields pinLayout) PinCard {
 	if fields.details && e.details != "" {
 		card.Lines = append(card.Lines, PinLine{Text: e.details})
 	}
-	card.Lines = append(card.Lines, PinLine{Text: e.status})
+	if e.status != "" {
+		card.Lines = append(card.Lines, PinLine{Text: e.status})
+	}
 	seats, reserve := e.seats, e.reserve
 	if fields.names && e.mainNames != "" {
 		seats += " · " + e.mainNames

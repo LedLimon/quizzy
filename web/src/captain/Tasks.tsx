@@ -120,7 +120,7 @@ export function Tasks({ api, team, games, open, openMessages, refreshGames, onPe
             {game && ' · ' + game.roster.mainCount + ' из ' + game.roster.capacity}
           </small>
           {dueToday && task.dueAt
-            ? <strong>Пора бронировать · до {localTime(task.dueAt, team.timeZone).slice(11)} сегодня</strong>
+            ? <strong>Минимум для брони набран · заявка до {localTime(task.dueAt, team.timeZone).slice(11)} сегодня</strong>
             : <><strong>{task.message}</strong>
               {task.dueAt && <small>Срок · {when(task.dueAt, team.timeZone)} · {team.timeZone}</small>}
             </>}

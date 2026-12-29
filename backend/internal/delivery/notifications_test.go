@@ -145,6 +145,14 @@ func TestNotificationSender(t *testing.T) {
 			}
 		}
 	}
+	shortfall := func(t *testing.T) {
+		t.Helper()
+		join(t, nil)
+		exec(t, "UPDATE game SET capacity=2,min_to_book=2,booking_status='REQUESTED'")
+		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return roster.ReconcileBooking(ctx, tx, testutil.North, game) }); err != nil {
+			t.Fatal(err)
+		}
+	}
 	run := func(name string, test func(*testing.T)) {
 		t.Run(name, func(t *testing.T) {
 			sent, sendErr = nil, nil
@@ -164,7 +172,7 @@ func TestNotificationSender(t *testing.T) {
 		})
 	}
 
-	run("two promotions and one threshold without Start or username", func(t *testing.T) {
+	run("only promotions reach the group without Start or username", func(t *testing.T) {
 		join(t, nil)
 		first := join(t, &roster.Addition{MemberID: member(t, "Юля")})
 		join(t, &roster.Addition{MemberID: member(t, "Петя")})
@@ -172,7 +180,7 @@ func TestNotificationSender(t *testing.T) {
 		expand(t, 3)
 		// The legacy event has no promotionNumber. Its first key stays stable.
 		exec(t, `UPDATE delivery_job SET payload=payload-'promotionNumber' WHERE dedupe_key=$1`, "promoted:"+first)
-		for range 3 {
+		for range 2 {
 			step(t, true)
 		}
 		var all string
@@ -183,12 +191,12 @@ func TestNotificationSender(t *testing.T) {
 			}
 			all += p.text
 		}
-		for _, part := range []string{"tg://user?id=5000000003", "tg://user?id=5000000007", "tg://user?id=5000000008", "В составе 3"} {
+		for _, part := range []string{"tg://user?id=5000000007", "tg://user?id=5000000008"} {
 			if strings.Count(all, part) != 1 {
 				t.Fatalf("want one %s in %s", part, all)
 			}
 		}
-		if strings.Count(all, "tg://") != 3 {
+		if len(sent) != 2 || strings.Count(all, "tg://") != 2 {
 			t.Fatal(all)
 		}
 		err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
@@ -197,15 +205,14 @@ func TestNotificationSender(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		check(t, `SELECT count(*)=3 AND bool_and(status='SENT' AND attempts=1) FROM delivery_job WHERE kind<>'REFRESH_PIN'`)
+		check(t, `SELECT count(*)=2 AND bool_and(status='SENT' AND attempts=1) FROM delivery_job WHERE kind<>'REFRESH_PIN'`)
 	})
 	run("legionnaire addresses inviter or game captain", func(t *testing.T) {
 		join(t, nil)
 		join(t, &roster.Addition{GuestName: "<a>@stranger", InvitedBy: member(t, "Юля")})
 		join(t, &roster.Addition{GuestName: "Петя"})
 		expand(t, 3)
-		exec(t, "UPDATE captain_task SET status='DONE'")
-		for range 3 {
+		for range 2 {
 			step(t, true)
 		}
 		if len(sent) != 2 {
@@ -225,7 +232,7 @@ func TestNotificationSender(t *testing.T) {
 		}
 	})
 	run("transfer after prepare changes destination", func(t *testing.T) {
-		join(t, nil)
+		shortfall(t)
 		exec(t, "UPDATE app_user SET can_dm=true WHERE telegram_user_id=5000000007")
 		prepare := worker.Prepare
 		worker.Prepare = func(ctx context.Context, j delivery.Job) (delivery.Request, error) {
@@ -242,7 +249,7 @@ func TestNotificationSender(t *testing.T) {
 	})
 	run("definite DM rejection rechecks captain before group fallback", func(t *testing.T) {
 		exec(t, "UPDATE app_user SET can_dm=true WHERE telegram_user_id=5000000003")
-		join(t, nil)
+		shortfall(t)
 		sendErr = delivery.ErrAccessDenied
 		step(t, true)
 		sendErr = nil
@@ -256,7 +263,7 @@ func TestNotificationSender(t *testing.T) {
 	})
 	run("ambiguous DM stays unknown across restart and replay", func(t *testing.T) {
 		exec(t, "UPDATE app_user SET can_dm=true")
-		join(t, nil)
+		shortfall(t)
 		sendErr = context.DeadlineExceeded
 		step(t, true)
 		worker = sender.Worker(pool)
@@ -264,7 +271,7 @@ func TestNotificationSender(t *testing.T) {
 			t.Fatal(sent)
 		}
 		var id string
-		if err := pool.QueryRow(ctx, "SELECT id FROM delivery_job WHERE kind='BOOK_NOW' AND status='UNKNOWN'").Scan(&id); err != nil {
+		if err := pool.QueryRow(ctx, "SELECT id FROM delivery_job WHERE kind='LOW_ROSTER' AND status='UNKNOWN'").Scan(&id); err != nil {
 			t.Fatal(err)
 		}
 		err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
@@ -276,12 +283,13 @@ func TestNotificationSender(t *testing.T) {
 	})
 	run("private rate limit does not pause group promotion", func(t *testing.T) {
 		exec(t, "UPDATE app_user SET can_dm=true")
-		join(t, nil)
+		shortfall(t)
 		sendErr = &delivery.RateLimit{RetryAfter: time.Minute}
 		step(t, true)
 		sendErr = nil
 		join(t, &roster.Addition{MemberID: member(t, "Юля")})
-		expand(t, 2)
+		join(t, &roster.Addition{MemberID: member(t, "Петя")})
+		expand(t, 3)
 		step(t, true)
 		if len(sent) != 2 || sent[0].chat != testutil.DimaTelegram || sent[1].chat != groupID {
 			t.Fatal(sent)
@@ -289,7 +297,7 @@ func TestNotificationSender(t *testing.T) {
 		check(t, "SELECT retry_at>now() FROM delivery_attempt WHERE chat_id=$1", testutil.DimaTelegram)
 	})
 	run("group rate limit does not pause a private booking notice", func(t *testing.T) {
-		join(t, nil)
+		shortfall(t)
 		exec(t, "UPDATE app_user SET can_dm=true")
 		exec(t, `INSERT INTO delivery_attempt(job_id,attempt,chat_id,retry_at)
 			SELECT id,1,$1,now()+interval '1 minute' FROM delivery_job WHERE kind='REFRESH_PIN'`, groupID)
@@ -301,7 +309,8 @@ func TestNotificationSender(t *testing.T) {
 	run("group refusal pauses further group sends until access returns", func(t *testing.T) {
 		join(t, nil)
 		join(t, &roster.Addition{MemberID: member(t, "Юля")})
-		expand(t, 2)
+		join(t, &roster.Addition{MemberID: member(t, "Петя")})
+		expand(t, 3)
 		sendErr = delivery.ErrAccessDenied
 		step(t, true)
 		sendErr = nil
@@ -315,7 +324,7 @@ func TestNotificationSender(t *testing.T) {
 		}
 	})
 	run("new Start takes precedence over delayed private rejection", func(t *testing.T) {
-		join(t, nil)
+		shortfall(t)
 		exec(t, "UPDATE app_user SET can_dm=true")
 		first := sender
 		first.Send = func(_ context.Context, id int64, _ string) (int64, error) {
@@ -331,18 +340,22 @@ func TestNotificationSender(t *testing.T) {
 			t.Fatal(sent)
 		}
 	})
-	run("second threshold cycle replaces old task", func(t *testing.T) {
+	run("threshold stays in the Mini App even with Start and a legacy job", func(t *testing.T) {
+		exec(t, "UPDATE app_user SET can_dm=true")
 		id := join(t, nil)
 		if _, err := svc.Leave(ctx, roster.LeaveCommand{Command: cmd(), RegistrationID: id}); err != nil {
 			t.Fatal(err)
 		}
 		join(t, nil)
+		check(t, "SELECT NOT EXISTS (SELECT FROM delivery_job WHERE kind='BOOK_NOW')")
+		exec(t, `INSERT INTO delivery_job(team_id,game_id,kind,dedupe_key,payload)
+			SELECT team_id,game_id,kind,reason_key,jsonb_build_object('taskId',id)
+			FROM captain_task WHERE kind='BOOK_NOW' AND status='OPEN'`)
 		step(t, true)
-		step(t, true)
-		if len(sent) != 1 {
+		if len(sent) != 0 {
 			t.Fatal(sent)
 		}
-		check(t, "SELECT status='SENT' FROM delivery_job WHERE dedupe_key=$1", "book:"+game+":2")
+		check(t, "SELECT status='SUPERSEDED' FROM delivery_job WHERE dedupe_key=$1", "book:"+game+":2")
 	})
 	run("same registration promoted again", func(t *testing.T) {
 		join(t, nil)
@@ -350,9 +363,8 @@ func TestNotificationSender(t *testing.T) {
 		expand(t, 2)
 		exec(t, "UPDATE registration SET status='WAITLIST',promoted_at=NULL WHERE id=$1", id)
 		exec(t, "UPDATE game SET capacity=1,version=1")
-		exec(t, "UPDATE captain_task SET status='DISMISSED'")
 		expand(t, 2)
-		for range 3 {
+		for range 2 {
 			step(t, true)
 		}
 		if len(sent) != 1 || !strings.Contains(sent[0].text, "Петя") {
@@ -381,14 +393,13 @@ func TestNotificationSender(t *testing.T) {
 				return r, err
 			}
 			step(t, true)
-			step(t, true)
 			if len(sent) != 0 {
 				t.Fatal(sent)
 			}
-			check(t, "SELECT count(*)=2 FROM delivery_job WHERE status='SUPERSEDED' AND kind<>'REFRESH_PIN'")
+			check(t, "SELECT count(*)=1 FROM delivery_job WHERE status='SUPERSEDED' AND kind='PROMOTED'")
 		})
 	}
-	run("late confirmation retires the threshold notice without a replacement", func(t *testing.T) {
+	run("late confirmation closes the threshold task without a notice", func(t *testing.T) {
 		join(t, nil)
 		expand(t, 2)
 		join(t, &roster.Addition{MemberID: member(t, "Юля")})
@@ -396,11 +407,8 @@ func TestNotificationSender(t *testing.T) {
 		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return roster.ReconcileBooking(ctx, tx, testutil.North, game) }); err != nil {
 			t.Fatal(err)
 		}
-		step(t, true)
-		check(t, "SELECT status='SUPERSEDED' FROM delivery_job WHERE kind='BOOK_NOW'")
-		if len(sent) != 0 {
-			t.Fatal(sent)
-		}
+		check(t, "SELECT status='DONE' FROM captain_task WHERE kind='BOOK_NOW'")
+		check(t, "SELECT NOT EXISTS (SELECT FROM delivery_job WHERE kind='BOOK_NOW')")
 	})
 	for _, kind := range []string{"LOW_ROSTER", "BOOKING_DECLINED"} {
 		run(kind, func(t *testing.T) {
@@ -414,7 +422,6 @@ func TestNotificationSender(t *testing.T) {
 			if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return roster.ReconcileBooking(ctx, tx, testutil.North, game) }); err != nil {
 				t.Fatal(err)
 			}
-			step(t, true)
 			step(t, true)
 			if len(sent) != 1 || sent[0].chat != groupID {
 				t.Fatal(sent)
