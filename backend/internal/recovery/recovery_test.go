@@ -216,7 +216,9 @@ func (f *fixture) current(team string, chat int64) *post {
 	if !pin.CanPin || pin.RenderedRevision == nil || *pin.RenderedRevision != pin.ScheduleRevision {
 		f.Fatal("pin revision or rights out of date")
 	}
-	want, err := f.RenderPin(f.Context(), team)
+	var publicationID string
+	check(f.T, f.Pool.QueryRow(f.Context(), "SELECT id FROM publication WHERE team_id=$1", team).Scan(&publicationID))
+	want, err := f.RenderPin(f.Context(), team, &publicationID)
 	check(f.T, err)
 	payload, err := json.Marshal(want.RichMessage)
 	check(f.T, err)

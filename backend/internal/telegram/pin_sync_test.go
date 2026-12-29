@@ -111,6 +111,9 @@ func TestPinSyncWebhook(t *testing.T) {
 			if chat != "-1" || r.PostFormValue("message_id") != "41" || !strings.Contains(r.PostFormValue("rich_message"), "Онлайн") {
 				t.Error("edited wrong message or missing published game")
 			}
+			if edits == 1 {
+				return message(chat, "41")
+			}
 			return rejected(400, "Bad Request: message to edit not found")
 		}
 		t.Errorf("unexpected Bot API method %s", method)
@@ -184,10 +187,14 @@ func TestPinSyncWebhook(t *testing.T) {
 	drafts := `{"drafts":[{"gameId":"` + draft.Game.ID + `","expectedVersion":1}]`
 	var preview games.Preview
 	call("POST", base+"/schedule/preview", drafts+"}", 200, &preview)
-	call("POST", base+"/schedule/publish", drafts+`,"expectedPreviewVersion":"`+preview.PreviewVersion+`"}`, 200, nil)
+	var publication games.Publication
+	call("POST", base+"/schedule/publish", drafts+`,"expectedPreviewVersion":"`+preview.PreviewVersion+`"}`, 200, &publication)
 	wait(1)
-	call("POST", base+"/pin/repair", "", 202, nil)
+	repair := base + "/publications/" + publication.ID + "/repair"
+	call("POST", repair, "", 202, nil)
 	wait(2)
+	call("POST", repair, "", 202, nil)
+	wait(3)
 	var settings teams.Settings
 	call("GET", base+"/settings", "", 200, &settings)
 	p := settings.Pin
@@ -196,10 +203,9 @@ func TestPinSyncWebhook(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	for chat, n := range map[string]int{"-1": 2, "-2": 0} {
-		if links[chat] != 2 || sends[chat] != n || pins[chat] != n || edits != 1 {
-			t.Fatalf("links: %v, created: %v, pinned: %v, edits: %d", links, sends, pins, edits)
-		}
+	if links["-1"] != 2 || links["-2"] != 2 || sends["-1"] != 2 || sends["-2"] != 0 ||
+		pins["-1"] != 3 || pins["-2"] != 0 || edits != 2 {
+		t.Fatalf("links: %v, created: %v, pinned: %v, edits: %d", links, sends, pins, edits)
 	}
 }
 
@@ -399,7 +405,7 @@ func TestPinSyncRoster(t *testing.T) {
 	testutil.TwoTeams(t, pool)
 	var gameID string
 	err := pool.QueryRow(ctx, `INSERT INTO game(team_id,title,starts_at,time_zone,details,min_to_book,capacity,waitlist_enabled,reminders,status)
-        VALUES ($1,'Квиз & сон',now()+interval '1 day','Europe/Moscow','{}',2,2,true,'{}','PUBLISHED') RETURNING id`, testutil.North).Scan(&gameID)
+        VALUES ($1,'Квиз & сон',now()+interval '2 days','Europe/Moscow','{}',2,2,true,'{}','PUBLISHED') RETURNING id`, testutil.North).Scan(&gameID)
 	if err != nil {
 		t.Fatal(err)
 	}

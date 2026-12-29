@@ -90,15 +90,18 @@ func (s Service) advanceGame(ctx context.Context, tx pgx.Tx, teamID, gameID stri
 	if err := d.revokeNotifications(ctx, tx, true); err != nil {
 		return err
 	}
-	_, err = enqueuePin(ctx, tx, a, "start", d.ID)
-	return err
+	return queueGameUpdate(ctx, tx, a, d.ID, "start", d.ID)
 }
 
 // freeze runs with the game locked, including when a missed start and
-// finish are handled together. No registration is changed or removed.
+// finish are handled together. Expire holds without changing the lineup.
 func (d *draft) freeze(ctx context.Context, tx pgx.Tx, a actor, at time.Time) error {
 	if d.Frozen {
 		return nil
+	}
+	if _, err := tx.Exec(ctx, `UPDATE registration SET seat_offer_id=NULL, seat_offered_at=NULL
+		WHERE team_id=$1 AND game_id=$2 AND seat_offer_id IS NOT NULL`, d.TeamID, d.ID); err != nil {
+		return err
 	}
 	// A captain may have left after kickoff but before recovery. The
 	// assignment is still historical evidence, never current authority.
@@ -178,8 +181,7 @@ func (d *draft) archive(ctx context.Context, tx pgx.Tx, a actor, status string, 
 			return err
 		}
 	}
-	_, err = enqueuePin(ctx, tx, a, status, d.ID)
-	return err
+	return queueGameUpdate(ctx, tx, a, d.ID, status, d.ID)
 }
 
 func (s Service) CancelGame(ctx context.Context, teamID, gameID string, caller identity.Actor, cmd Command) (Detail, error) {

@@ -102,7 +102,7 @@ func checkBooking(ctx context.Context, tx pgx.Tx, team, game, key, rule string, 
 		return err
 	}
 	if rule == "deadline" {
-		if _, err := enqueuePin(ctx, tx, actor{teamID: team}, "deadline", key); err != nil {
+		if err := queueGameUpdate(ctx, tx, actor{teamID: team}, game, "deadline", key); err != nil {
 			return err
 		}
 	}

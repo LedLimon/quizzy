@@ -41,10 +41,16 @@ type Game struct {
 	OrganizerLimit    *int
 	NextSeq, Version  int64
 	Action, Reason    string
+	held              int // subset of WAITLIST, never part of MainCount
+	offered           []offer
 	promoted          []promotion
 }
 
 func (g *Game) PromotionCount() int { return len(g.promoted) }
+
+func (g *Game) Allocated() bool { return len(g.promoted)+len(g.offered) > 0 }
+
+func (g *Game) OccupiedSeats() int { return g.Roster.MainCount + g.held }
 
 func (g *Game) EffectiveCapacity() int {
 	if g.BookingStatus == "CONFIRMED" && g.Seats != nil {
@@ -83,9 +89,10 @@ func (g *Game) Open(ctx context.Context, tx pgx.Tx) (bool, error) {
 
 func (g *Game) Counts(ctx context.Context, tx pgx.Tx) error {
 	return tx.QueryRow(ctx, `
-		SELECT count(*) FILTER (WHERE status='MAIN'), count(*) FILTER (WHERE status='WAITLIST')
+		SELECT count(*) FILTER (WHERE status='MAIN'), count(*) FILTER (WHERE status='WAITLIST'),
+			count(seat_offer_id)
 		FROM registration WHERE team_id=$1 AND game_id=$2 AND status IN ('MAIN','WAITLIST')`,
-		g.TeamID, g.GameID).Scan(&g.Roster.MainCount, &g.Roster.WaitingCount)
+		g.TeamID, g.GameID).Scan(&g.Roster.MainCount, &g.Roster.WaitingCount, &g.held)
 }
 
 // Remove is called only after checking the active registration and the
@@ -94,12 +101,17 @@ func (g *Game) Remove(ctx context.Context, tx pgx.Tx, id, status, reason string)
 	g.Registration = &Registration{Status: "LEFT"}
 	g.Action, g.Reason = "REGISTRATION_LEFT", reason
 	err := tx.QueryRow(ctx, `
-		UPDATE registration SET status='LEFT', left_at=clock_timestamp()
+		UPDATE registration SET status='LEFT', left_at=clock_timestamp(), seat_offer_id=NULL, seat_offered_at=NULL
 		WHERE team_id=$1 AND game_id=$2 AND id=$3 AND status=$4 RETURNING id`,
 		g.TeamID, g.GameID, id, status).Scan(&g.Registration.ID)
-	if err != nil || status != "MAIN" {
+	if err != nil {
 		return err
 	}
-	g.Roster.MainCount--
-	return g.Promote(ctx, tx)
+	if status == "MAIN" {
+		g.Roster.MainCount--
+	} else if err := g.Counts(ctx, tx); err != nil {
+		// Leaving the queue may have released a held seat.
+		return err
+	}
+	return g.Allocate(ctx, tx)
 }

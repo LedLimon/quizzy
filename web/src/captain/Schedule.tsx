@@ -427,6 +427,15 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
         accessError(new ApiError(403));
         return;
       }
+      if (result.scope === 'SELECTED_DRAFTS') {
+        if (result.games.length !== drafts.length || drafts.some(d => !result.games.some(g =>
+          g.gameId === d.gameId && g.status === 'DRAFT' && g.version === d.expectedVersion))) {
+          throw new ApiError(409);
+        }
+        show({ kind: 'preview', preview: result, drafts });
+        return;
+      }
+      // Replayed previews from the old API also include the active schedule.
       const asOf = result.asOf ? Date.parse(result.asOf) : Date.now();
       const period = pinPeriod(localTime(asOf, timeZone).slice(0, 10), timeZone);
       const until = Date.parse(period.to);

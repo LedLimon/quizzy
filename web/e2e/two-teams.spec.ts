@@ -181,8 +181,11 @@ for (const format of ['rich', 'text'] as const) {
           const calls = bot.calls.filter(c => c.body.chat_id === source.message.chat.id);
           const posts = calls.filter(c => c.method === 'sendRichMessage' ||
             (c.method === 'sendMessage' && 'reply_markup' in c.body));
-          expect(posts.map(c => c.method)).toEqual([format === 'rich' ? 'sendRichMessage' : 'sendMessage']);
-          expect(calls.filter(c => c.method === 'pinChatMessage')).toHaveLength(1);
+          const send = format === 'rich' ? 'sendRichMessage' : 'sendMessage';
+          expect(posts.map(c => c.method)).toEqual([send]);
+          const pins = calls.filter(c => c.method === 'pinChatMessage');
+          expect(pins).toHaveLength(1);
+          expect(pins[0].body.message_id).toBe(source.message.message_id);
           const edits = calls.filter(c => c.method === 'editMessageText');
           expect(edits.length).toBeGreaterThan(0);
           expect(edits.every(c => c.body.message_id === source.message.message_id)).toBe(true);

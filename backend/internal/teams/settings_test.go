@@ -510,13 +510,15 @@ func TestTeamSettingsPublished(t *testing.T) {
 }
 
 func TestTeamSettingsPublishedRoster(t *testing.T) {
-	f := setup(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	f := setupAt(t, now)
+	start := now.Add(48 * time.Hour).Format(time.RFC3339)
 	// A game-only captain must be able to confirm an edit without team settings access.
 	id := f.scalar(t, `INSERT INTO game(team_id, captain_id, title, starts_at, time_zone, details,
 		min_to_book, capacity, waitlist_enabled, reminders, status, next_seq)
-		VALUES($1,$2,'Вечер','2026-12-24T18:00:00Z','Europe/Moscow',
+		VALUES($1,$2,'Вечер',$3,'Europe/Moscow',
 			'{"format":"ONLINE","instructions":"В чате","price":{"unit":"UNKNOWN"}}',
-			2,2,true,'{}','PUBLISHED',5) RETURNING id`, testutil.Bridges, bridgesDima)
+			2,2,true,'{}','PUBLISHED',5) RETURNING id`, testutil.Bridges, bridgesDima, start)
 	f.exec(t, `INSERT INTO registration(team_id, game_id, guest_name, added_by, status, queue_seq)
 		SELECT $1,$2,'Гость '||n,$3,CASE WHEN n<=2 THEN 'MAIN' ELSE 'WAITLIST' END,n
 		FROM generate_series(1,4) n`, testutil.Bridges, id, bridgesDima)
@@ -527,10 +529,10 @@ func TestTeamSettingsPublishedRoster(t *testing.T) {
 	if string(current.Game.MyRegistration) != "null" || !current.Game.Actions.CanManage || len(current.Lineup.Waitlist) != 2 {
 		t.Fatal(current)
 	}
-	const confirm = `{"expectedVersion":1,"confirmedStartsAt":"2026-12-24T21:00:00+03:00","fields":`
+	confirm := fmt.Sprintf(`{"expectedVersion":1,"confirmedStartsAt":%q,"fields":`, start)
 	c.call(t, "PATCH", path, confirm+`{"minToBook":1,"capacity":1}}`, 409, "CAPACITY_BELOW_ROSTER")
 	c.call(t, "PATCH", path, confirm+`{"waitlistEnabled":false}}`, 409, "WAITLIST_NOT_EMPTY")
-	const increase = confirm + `{"capacity":3,"showPrice":false}}`
+	increase := confirm + `{"capacity":3,"showPrice":false}}`
 	f.exec(t, "ALTER TABLE delivery_job ADD CONSTRAINT stop_pin CHECK (kind <> 'REFRESH_PIN')")
 	c.call(t, "PATCH", path, increase, 500, "INTERNAL_ERROR")
 	f.exec(t, "ALTER TABLE delivery_job DROP CONSTRAINT stop_pin")
@@ -546,7 +548,7 @@ func TestTeamSettingsPublishedRoster(t *testing.T) {
 		t.Fatal("expected a single FIFO promotion and updated conditions")
 	}
 	other := f.scalar(t, "SELECT id FROM team_member WHERE team_id=$1 AND id<>$2 LIMIT 1", testutil.Bridges, bridgesDima)
-	transfer := fmt.Sprintf(`{"expectedVersion":2,"confirmedStartsAt":"2026-12-24T18:00:00Z","fields":{"captainId":%q}}`, other)
+	transfer := fmt.Sprintf(`{"expectedVersion":2,"confirmedStartsAt":%q,"fields":{"captainId":%q}}`, start, other)
 	lost := decode[games.Detail](t, c.call(t, "PATCH", path, transfer, 200, ""))
 	if lost.Management != nil || lost.Game.Actions.CanManage || lost.Game.Actions.CanCancel || lost.Game.Actions.CanRemind {
 		t.Fatal("returned managerial actions to the previous captain")

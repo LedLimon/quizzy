@@ -129,6 +129,14 @@ type botTransport func(*http.Request) (*http.Response, error)
 func (f botTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestRegistrationAPILastSeatAgainstTelegram(t *testing.T) {
+	testRegistrationRace(t, false)
+}
+
+func TestRegistrationAPIHeldSeatAgainstTelegram(t *testing.T) {
+	testRegistrationRace(t, true)
+}
+
+func testRegistrationRace(t *testing.T, held bool) {
 	ctx := t.Context()
 	pool, game := testutil.RegistrationGame(t)
 	clock := time.Now().UTC().Truncate(time.Second)
@@ -141,6 +149,18 @@ func TestRegistrationAPILastSeatAgainstTelegram(t *testing.T) {
 	api.RegisterGames(mux, sessions, games.Service{Pool: pool, Access: access})
 	c := client{Handler: mux}.login(t, uuid.NewString(), signed(dima, "north", clock), clock.Add(time.Hour))
 	path := "/api/v1/teams/" + testutil.North + "/games/" + game + "/registrations/me"
+	var offered string
+	if held {
+		api.RegisterManagement(mux, sessions)
+		if _, err := pool.Exec(ctx, "UPDATE game SET starts_at=clock_timestamp()+interval '1 hour' WHERE id=$1", game); err != nil {
+			t.Fatal(err)
+		}
+		manual := strings.TrimSuffix(path, "/me")
+		main := request[roster.RosterResult](t, c, "POST", manual, `{"guestName":"Первый"}`)
+		waiter := request[roster.RosterResult](t, c, "POST", manual, `{"guestName":"Второй"}`)
+		offered = waiter.Registration.ID
+		request[roster.RosterResult](t, c, "DELETE", manual+"/"+main.Registration.ID+"?reason=BY_REQUEST", "")
+	}
 
 	// Match the two membership checks before either transport can take the seat.
 	httpReady, telegramReady := make(chan struct{}), make(chan struct{})
@@ -193,6 +213,17 @@ func TestRegistrationAPILastSeatAgainstTelegram(t *testing.T) {
 	var res roster.RosterResult
 	if !worked || err != nil || got.Code != 200 || json.Unmarshal(got.Body.Bytes(), &res) != nil || res.Registration == nil {
 		t.Fatalf("telegram: %v %v, HTTP: %d %s", worked, err, got.Code, got.Body)
+	}
+	if held {
+		var ok bool
+		err := pool.QueryRow(ctx, `
+			SELECT count(*) FILTER (WHERE status='WAITLIST')=3 AND count(*) FILTER (WHERE status='MAIN')=0
+				AND count(seat_offer_id)=1 AND bool_or(id=$2 AND seat_offer_id IS NOT NULL)
+			FROM registration WHERE game_id=$1`, game, offered).Scan(&ok)
+		if err != nil || !ok || res.Registration.Status != "WAITLIST" || !strings.Contains(answer, "резерве №") {
+			t.Fatalf("held seat bypassed: HTTP %+v, Telegram %q, err=%v", res.Registration, answer, err)
+		}
+		return
 	}
 	var main, reserve, foreign string
 	err = pool.QueryRow(ctx, `

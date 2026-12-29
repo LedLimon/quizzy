@@ -69,6 +69,7 @@ func (w Worker) claim(ctx context.Context) (lease, error) {
 			  AND (j.kind <> 'REFRESH_PIN' OR NOT EXISTS (
 				SELECT FROM delivery_job u WHERE u.team_id = j.team_id
 				  AND u.kind = 'REFRESH_PIN' AND u.status = 'UNKNOWN'
+				  AND u.publication_id IS NOT DISTINCT FROM j.publication_id
 			  ))
 			  AND NOT EXISTS (
 				SELECT FROM delivery_job active WHERE active.team_id = j.team_id
@@ -80,7 +81,7 @@ func (w Worker) claim(ctx context.Context) (lease, error) {
 				lease_until = now() + interval '1 minute', updated_at = now()
 			FROM candidate WHERE j.id = candidate.id
 			RETURNING j.id, j.attempts, j.team_id, j.game_id, j.kind, j.dedupe_key, j.payload, j.run_at,
-				candidate.chat_id, j.updated_at
+				candidate.chat_id, j.updated_at, j.publication_id
 		), recorded AS (
 			INSERT INTO delivery_attempt(job_id, attempt, chat_id)
 			SELECT id, attempts, chat_id FROM claimed
@@ -97,7 +98,7 @@ func (w Worker) claim(ctx context.Context) (lease, error) {
 			now = new(w.now())
 		}
 		err := w.Pool.QueryRow(ctx, query, kinds, w.kinds != nil, now).Scan(&l.id, &l.attempt, &l.TeamID, &l.GameID,
-			&l.Kind, &l.DedupeKey, &l.Payload, &l.RunAt, &l.ChatID, &l.claimedAt)
+			&l.Kind, &l.DedupeKey, &l.Payload, &l.RunAt, &l.ChatID, &l.claimedAt, &l.PublicationID)
 		// Two snapshots may choose different rows for one team. The partial
 		// unique index arbitrates; the next snapshot skips that busy team.
 		var pgErr *pgconn.PgError
@@ -121,23 +122,21 @@ func (w Worker) pinTarget(ctx context.Context, l *lease) error {
 	err := w.Pool.QueryRow(ctx, `
 		SELECT chat_id IS DISTINCT FROM $2 OR coalesce(message_id <= 0, false),
 			CASE WHEN chat_id = $2 THEN coalesce(message_id, 0) ELSE 0 END,
-			manual, confirmed AND NOT $3, pin_hash, hash_job
-		FROM (
-			SELECT a.chat_id, coalesce(j.message_id, 0) AS message_id, j.updated_at AS observed_at, false AS manual,
-				true AS confirmed, j.pin_hash, CASE WHEN j.pin_hash IS NOT NULL THEN j.id END AS hash_job
-			FROM delivery_job j LEFT JOIN delivery_attempt a ON a.job_id=j.id AND a.attempt=j.attempts
-			WHERE j.team_id=$1 AND j.kind='REFRESH_PIN' AND j.status='SENT'
-			UNION ALL
-			SELECT a.checked_chat_id, a.checked_message_id, a.checked_at, true, false, NULL, NULL
-			FROM delivery_job j JOIN delivery_attempt a ON a.job_id=j.id
-			WHERE j.team_id=$1 AND j.kind='REFRESH_PIN' AND a.checked_at IS NOT NULL
-			UNION ALL
-			SELECT a.chat_id, a.pin_message_id, a.pin_observed_at, false, false, NULL, NULL
-			FROM delivery_job j JOIN delivery_attempt a ON a.job_id=j.id
-			WHERE j.team_id=$1 AND j.kind='REFRESH_PIN' AND a.pin_observed_at IS NOT NULL
-		) history ORDER BY observed_at DESC LIMIT 1`, l.TeamID, l.ChatID, l.repairID != nil).Scan(
+			manual, confirmed AND NOT $3, pin_hash, CASE WHEN pin_hash IS NOT NULL THEN id END
+		FROM publication_message_history
+		WHERE team_id=$1 AND publication_id IS NOT DISTINCT FROM $4::uuid
+		ORDER BY observed_at DESC, id LIMIT 1`, l.TeamID, l.ChatID, l.repairID != nil, l.PublicationID).Scan(
 		&l.checkChat, &l.PinMessageID, &l.manualPin, &l.PinConfirmed, &l.PinHash, &l.hashJob)
 	if errors.Is(err, pgx.ErrNoRows) {
+		if l.PublicationID != nil {
+			// A restored outbox can lack the completed job. Never create a
+			// second post when its address survived on the publication.
+			return w.Pool.QueryRow(ctx, `
+				SELECT message_id IS NOT NULL AND chat_id<>$3,
+					CASE WHEN chat_id=$3 THEN coalesce(message_id,0) ELSE 0 END
+				FROM publication WHERE team_id=$1 AND id=$2`,
+				l.TeamID, l.PublicationID, l.ChatID).Scan(&l.checkChat, &l.PinMessageID)
+		}
 		return nil
 	}
 	return err
@@ -175,10 +174,12 @@ func (w Worker) start(ctx context.Context, l lease, edit bool) error {
 				WHEN t.chat_id <> $4 OR `+migrationPending+` THEN 'PENDING'
 				-- Notifications check permissions and pauses for the actual destination in bind.
 				WHEN NOT $6 AND (NOT t.bot_can_deliver OR `+chatPaused+`) THEN 'PENDING'
-				WHEN j.kind = 'REFRESH_PIN' AND j.payload->>'revision' <> t.schedule_revision::text THEN 'SUPERSEDED'
+				WHEN j.kind = 'REFRESH_PIN' AND j.payload->>'revision' <> coalesce(
+					(SELECT revision FROM publication WHERE id=j.publication_id), t.schedule_revision)::text THEN 'SUPERSEDED'
 				WHEN j.kind = 'REFRESH_PIN' AND EXISTS (
 					SELECT FROM delivery_job u WHERE u.team_id = j.team_id
 					  AND u.kind = 'REFRESH_PIN' AND u.status = 'UNKNOWN'
+					  AND u.publication_id IS NOT DISTINCT FROM j.publication_id
 				) THEN 'PENDING'
 				WHEN $5 THEN 'LEASED' ELSE 'SENDING'
 			END AS status FROM target t, delivery_job j WHERE j.id = $1
@@ -220,10 +221,14 @@ func (w Worker) observePin(ctx context.Context, l lease, messageID int64) error 
 				lease_until = CASE WHEN $3 <> 0 THEN lease_until END, updated_at = clock_timestamp()
 			WHERE id=$1 AND attempts=$2 AND kind='REFRESH_PIN' AND lease_until > clock_timestamp()
 			  AND status = CASE WHEN $3 = 0 THEN 'LEASED' ELSE 'SENDING' END
-			RETURNING id, attempts
+			RETURNING id, attempts, publication_id
+		), addressed AS (
+			UPDATE publication p SET chat_id=$4, message_id=nullif($3,0),
+				rendered_revision=NULL, content_hash=NULL
+			FROM observed o WHERE p.id=o.publication_id
 		)
 		UPDATE delivery_attempt a SET pin_observed_at=clock_timestamp(), pin_message_id=nullif($3,0)
-		FROM observed o WHERE a.job_id=o.id AND a.attempt=o.attempts`, l.id, l.attempt, messageID)
+		FROM observed o WHERE a.job_id=o.id AND a.attempt=o.attempts`, l.id, l.attempt, messageID, l.ChatID)
 	return checkLease(tag, err)
 }
 
@@ -242,7 +247,11 @@ func (w Worker) finish(ctx context.Context, l lease, result outcome) error {
 				message_id = NULLIF($6::bigint, 0), lease_until = NULL, updated_at = now(), pin_hash=$8
 			WHERE id = $1 AND attempts = $2 AND status IN ('LEASED', 'SENDING')
 			  AND lease_until > clock_timestamp()
-			RETURNING team_id, kind
+			RETURNING team_id, kind, publication_id, payload, updated_at
+		), delivered AS (
+			UPDATE publication p SET chat_id=$11, message_id=$6,
+				rendered_revision=(f.payload->>'revision')::bigint, content_hash=$8, last_success_at=f.updated_at
+			FROM finished f WHERE p.id=f.publication_id AND $3='SENT'
 		), refused_dm AS (
 			UPDATE app_user SET can_dm=false, version=version+1, updated_at=clock_timestamp()
 			WHERE telegram_user_id=$13 AND $13>0 AND version=$14 AND EXISTS (SELECT FROM finished)
