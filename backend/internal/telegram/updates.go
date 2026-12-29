@@ -65,6 +65,9 @@ type event struct {
 	Date       int64  `json:",omitempty"`
 	Allowed    bool   `json:",omitempty"`
 	CanSend    bool   `json:",omitempty"`
+	CheckSend  bool   `json:",omitempty"`
+	Removed    bool   `json:",omitempty"`
+	FirstOnly  bool   `json:",omitempty"`
 	CallbackID string `json:",omitempty"`
 	MessageID  int64  `json:",omitempty"`
 	Data       string `json:",omitempty"`
@@ -110,8 +113,14 @@ func (c Client) classify(u update) (string, event) {
 		}
 	case u.Bot != nil && u.Bot.Chat.group() && u.Bot.Date > 0:
 		b := u.Bot
-		if b.New.User.ID == c.BotID && b.New.User.IsBot {
-			return "bot", event{ChatID: b.Chat.ID, Date: b.Date, Allowed: b.New.canDeliver(), CanSend: b.New.canSendIn(b.Chat)}
+		if b.New.User.ID == c.BotID && c.BotID > 0 && b.New.User.IsBot {
+			present, err := b.New.present()
+			if err != nil {
+				return "", event{}
+			}
+			return "bot", event{ChatID: b.Chat.ID, Date: b.Date, Allowed: b.New.canDeliver(),
+				CanSend: b.New.canSendIn(b.Chat), Removed: !present,
+				CheckSend: b.New.Status == "member" && b.New.CanSend == nil && !b.Chat.Permissions.CanSend}
 		}
 	case u.Member != nil && u.Member.Chat.group() && u.Member.Date > 0:
 		m := u.Member
@@ -148,6 +157,16 @@ func (s Updates) save(ctx context.Context, u update) error {
 	}
 	const insert = `INSERT INTO telegram_inbox(update_id,kind,payload)
 		VALUES ($1,$2,$3) ON CONFLICT (update_id) DO NOTHING`
+	if kind == "setup" {
+		// Record the command's intent at arrival. If a button wins while
+		// /setup is queued or being checked, that command must not become
+		// a second confirmation or a recovery on the newly created team.
+		_, err = s.Pool.Exec(ctx, `INSERT INTO telegram_inbox(update_id,kind,payload)
+			SELECT $1,'setup',$2::jsonb || jsonb_build_object('FirstOnly',EXISTS (
+				SELECT FROM telegram_setup_hint WHERE chat_id=$3 AND welcome_key IS NOT NULL AND status<>'FAILED'
+			)) ON CONFLICT (update_id) DO NOTHING`, *u.ID, payload, e.ChatID)
+		return err
+	}
 	if kind == "callback" {
 		// Redelivery of an answered query can only queue its original reply.
 		// A live lease, a changed event or another update kind is never replaced.
