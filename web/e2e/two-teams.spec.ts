@@ -4,7 +4,7 @@ import type { Page, Response } from '@playwright/test';
 import { callbackUpdate } from '../../tools/telegram-probe/scenario.mjs';
 import type { Schema } from '../src/api/client';
 import { test, north, bridges, yulia, petya, dima, bot as botUser } from './backend';
-import { login, membership, openApp, publish, setup, week } from './week';
+import { invite, login, membership, openApp, publish, setup, startPrivate, week } from './week';
 
 test.use({ ignoreHTTPSErrors: true });
 test.setTimeout(90_000);
@@ -30,22 +30,13 @@ test('A01, A17, A18, A26 · три игры и одна отдельно, зам
   const chat = { id, title, type };
   const owner = north.players.at(-1)!;
   bot.setStatus(id, owner.id, 'creator');
-  await webhook({ update_id: 9, my_chat_member: {
-    chat, from: owner, date: Math.floor(Date.now() / 1000),
-    new_chat_member: { user: botUser, status: 'administrator', can_pin_messages: false },
-  } });
-  await idle();
-  const greetings = bot.messagesIn(id);
-  expect(greetings).toHaveLength(1);
-  const [welcome] = greetings;
-  expect(welcome.reply_markup?.inline_keyboard.flat()).toMatchObject([
-    { text: 'Подключить команду', callback_data: expect.any(String) },
-  ]);
-  const a = await setup(backend, north, 10, welcome.message_id);
-  expect(bot.message(id, welcome.message_id)?.reply_markup?.inline_keyboard).toEqual([]);
+  const a = await setup(backend, north, 10);
   const b = await setup(backend, bridges, 20);
+  await startPrivate(backend, owner, 17);
+  const beforeSetup = bot.calls.length;
   await webhook({ update_id: 22, message: { message_id: 22, chat, from: owner, text: '/setup' } });
   await idle();
+  expect(bot.calls.slice(beforeSetup).filter(c => /^(send|edit)/.test(c.method))).toEqual([]);
   const { items } = await a.api<Schema['Members']>(a.path + '/members');
   expect(items.filter(m => m.role === 'ADMIN').map(m => m.displayName)).toEqual([north.admin.first_name]);
   expect(items.find(m => m.displayName === owner.first_name)?.role).toBe('PLAYER');
@@ -516,10 +507,14 @@ test('Права двух команд, передача задачи, уход 
   await expect(page.getByRole('dialog')).toContainText('вернуть управление через /setup');
   await expect(page.getByLabel('Роль · Юля')).toHaveCount(0);
   await tap(page, '‹ Настройки');
+  await startPrivate(backend, yulia, 49);
   bot.setStatus(id, yulia.id, 'administrator');
   await webhook({ update_id: 51, message: { message_id: 51, chat, from: yulia, text: '/setup' } });
   await idle();
   await backend.verifyRecovery(a.teamId);
+  const privateReplies = bot.messagesIn(yulia.id);
+  expect(privateReplies).toHaveLength(2);
+  expect(privateReplies[1].reply_markup?.inline_keyboard[0][0].url).toContain('?startapp=' + a.key);
   const recovered = await browser.newPage();
   await openApp(recovered, url, yulia, a.key);
   await tab(recovered, 'Все игры');
@@ -549,7 +544,8 @@ test('Права двух команд, передача задачи, уход 
   expect(current.message.message_id).not.toBe(original.message.message_id);
   expect(current.text).toBe(original.text);
   const writes = bot.calls.slice(start).filter(c => /^(edit|send|pin|unpin)/.test(c.method));
-  expect(writes.every(c => c.body.chat_id === id)).toBe(true);
+  expect(writes.filter(c => c.body.chat_id !== id).map(c => [c.method, c.body.chat_id]))
+    .toEqual([['sendMessage', yulia.id], ['sendMessage', yulia.id]]);
   expect(writes.filter(c => c.method === 'sendRichMessage')).toHaveLength(1);
   expect(writes.filter(c => /^(un)?pin/.test(c.method))).toHaveLength(0);
   expect(bot.post(bridges.id)).toEqual(post);
@@ -705,16 +701,17 @@ test('A01, A19 · подключение кнопкой и назначение 
   let update = 0;
   async function connect(team: typeof north, people: typeof north.players) {
     const { id, title, type, admin } = team;
-    await membership(backend, team, ++update, botUser, 'administrator');
-    const [welcome] = bot.messagesIn(id);
+    const welcome = await invite(backend, team, ++update);
+    update++;
     const button = welcome.reply_markup!.inline_keyboard.flat()[0];
     expect(button.text).toBe('Подключить команду');
     await webhook(callbackUpdate(++update, welcome, admin, button.callback_data));
     await idle();
-    const connected = bot.message(id, welcome.message_id)!;
-    expect(bot.messagesIn(id)).toHaveLength(1);
-    expect(connected.reply_markup?.inline_keyboard).toEqual([]);
-    const key = connected.text!.match(/\?startapp=([\w-]+)/)?.[1];
+    const connected = bot.message(admin.id, welcome.message_id)!;
+    expect(bot.messagesIn(id)).toHaveLength(0);
+    const open = connected.reply_markup!.inline_keyboard[0][0];
+    expect(open.text).toBe('Открыть Quizzy');
+    const key = open.url!.match(/\?startapp=([\w-]+)/)?.[1];
     if (!key) throw new Error('В приветствии нет ссылки команды');
     // Members become known from Telegram without opening the Mini App.
     for (const user of people) {

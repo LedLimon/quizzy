@@ -24,6 +24,8 @@ func TestSetupHintPermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	testutil.TwoTeams(t, pool)
+	testutil.SetupInviter(t, pool, 5000000005, -2, -3, -7)
+	testutil.SetupInviter(t, pool, 5000000004)
 	const connected int64 = -1000000000001
 	const notAdmin = `"status":"member","can_send_messages":true`
 	const noSend = `"status":"administrator","can_pin_messages":true,"can_send_messages":false`
@@ -77,7 +79,11 @@ func TestSetupHintPermissions(t *testing.T) {
 	setup := func(id, chatID int64, rights, want string) {
 		t.Helper()
 		permissions = rights
-		u := update{ID: &id, Message: &message{Text: "/setup", Chat: chat{ID: chatID, Type: "supergroup"}, From: user{ID: 1}}}
+		actor := int64(5000000005)
+		if chatID == -1000000000002 {
+			actor = 5000000004
+		}
+		u := update{ID: &id, Message: &message{Text: "/setup", Chat: chat{ID: chatID, Type: "supergroup"}, From: user{ID: actor}}}
 		for _, work := range []bool{true, false} {
 			if err := w.save(ctx, u); err != nil {
 				t.Fatal(err)
@@ -129,7 +135,7 @@ func TestSetupHintPermissions(t *testing.T) {
 	rateLimited = true
 	duringSend = func() { revoke(12, -3) }
 	setup(11, -3, notAdmin, "FAILED")
-	if got := strings.Join(sends, ","); got != "-2,-1000000000001,-1000000000001,-2,-3" {
+	if got := strings.Join(sends, ","); got != "5000000005,5000000005,5000000005,5000000005,5000000005" {
 		t.Fatalf("unexpected hint sends: %s", got)
 	}
 	// A 429 from a pin is also a pause for the setup hints in that chat.

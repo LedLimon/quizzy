@@ -101,8 +101,9 @@ func TestParticipantImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	const group, super int64 = -77, -1000000000088
+	testutil.SetupInviter(t, pool, 10, group, super)
 	var replies int
-	bot := Client{BotID: 42, Membership: Membership{Token: "test", TestChatIDs: map[int64]bool{group: true, super: true},
+	bot := Client{BotID: 42, Membership: Membership{Token: "test",
 		Transport: transport(func(r *http.Request) (*http.Response, error) {
 			id := r.PostFormValue("chat_id")
 			switch r.URL.Path {
@@ -118,7 +119,7 @@ func TestParticipantImport(t *testing.T) {
 				}
 				return reply(`{"user":{"id":10,"first_name":"Админ"},"status":"creator"}`)
 			case "/bottest/sendMessage":
-				if !strings.Contains(r.PostFormValue("text"), "?startapp=") {
+				if !strings.Contains(r.PostFormValue("reply_markup"), "?startapp=") {
 					t.Fatal("missing team link")
 				}
 				replies++
@@ -210,7 +211,7 @@ func TestParticipantImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(`SELECT count(*)=3 AND count(*) FILTER (WHERE m.role='PLAYER')=2
-        AND bool_and(NOT u.can_dm AND u.username IS NULL)
+        AND bool_and(u.can_dm=(u.telegram_user_id=10) AND u.username IS NULL)
         AND bool_and(m.display_name=CASE u.telegram_user_id WHEN 10 THEN 'Админ' WHEN 12 THEN 'Имя Из чата' WHEN 13 THEN 'Игрок' END)
         FROM team_member m JOIN app_user u ON u.id=m.user_id`)
 	check("SELECT NOT EXISTS(SELECT FROM app_user WHERE telegram_user_id=11) AND NOT EXISTS(SELECT FROM app_session)")
@@ -262,11 +263,6 @@ func TestParticipantImport(t *testing.T) {
 	run(nil)
 	check("SELECT count(*)=5 FROM team_member")
 
-	setup(10, group)
-	worker.bot.TestChatIDs = map[int64]bool{super: true}
-	api.group = nil // disallowed queued request must not reach MTProto
-	run(unavailable)
-	worker.bot = bot
 	setup(11, group)
 	api.group = func(id int64) (*tg.MessagesChatFull, error) {
 		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return teams.MigrateChat(ctx, tx, group, -1000000000077) }); err != nil {

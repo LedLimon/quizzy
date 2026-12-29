@@ -36,7 +36,6 @@ type Config struct {
 	PinFormat               string
 	ExternalDeliveryEnabled bool
 	TestAuthEnabled         bool
-	TestChatIDs             map[int64]bool
 }
 
 func Load(getenv func(string) string) (Config, error) {
@@ -91,16 +90,6 @@ func Load(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, errors.New("invalid TEST_AUTH_ENABLED")
 	}
-	if raw := value("TEST_CHAT_IDS", ""); raw != "" {
-		cfg.TestChatIDs = make(map[int64]bool)
-		for _, part := range strings.Split(raw, ",") {
-			id, err := strconv.ParseInt(strings.TrimSpace(part), 10, 64)
-			if err != nil || id >= 0 || cfg.TestChatIDs[id] {
-				return Config{}, errors.New("TEST_CHAT_IDS must contain distinct negative group IDs")
-			}
-			cfg.TestChatIDs[id] = true
-		}
-	}
 	if err := cfg.validate(); err != nil {
 		return Config{}, err
 	}
@@ -133,12 +122,6 @@ func (c Config) validate() error {
 	ephemeral := c.Env == "test" && port == "0"
 	if err != nil || (!ephemeral && !validPort(port)) || strings.ContainsAny(host, "/?#@ \t\r\n") {
 		return errors.New("invalid HTTP_ADDR")
-	}
-	if c.Env == "production" && len(c.TestChatIDs) != 0 {
-		return errors.New("TEST_CHAT_IDS forbidden in production")
-	}
-	if c.Env != "production" && c.ExternalDeliveryEnabled && len(c.TestChatIDs) == 0 {
-		return errors.New("TEST_CHAT_IDS required for test delivery")
 	}
 	db, err := url.Parse(c.DatabaseURL)
 	if err != nil || (db.Scheme != "postgres" && db.Scheme != "postgresql") || db.Hostname() == "" ||

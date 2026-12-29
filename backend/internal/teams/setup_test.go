@@ -167,6 +167,7 @@ func TestSetup(t *testing.T) {
 		check("SELECT NOT EXISTS (SELECT FROM team WHERE chat_id=-9)")
 	})
 
+	testutil.SetupInviter(t, pool, 1, -1)
 	const command = `"message":{"chat":{"id":-1,"type":"group"},"from":{"id":1},"text":"/setup@quizbot"}`
 	update(1, command)
 	update(1, command)

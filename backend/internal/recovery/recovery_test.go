@@ -111,7 +111,7 @@ func boot(t *testing.T, db *postgres.PostgresContainer, bot *botAPI, at time.Tim
 	f := &fixture{T: t, now: at, bot: bot}
 	now := func() time.Time { return f.now }
 	client := telegram.Client{BotID: 42, Membership: telegram.Membership{
-		Token: testutil.BotToken, Transport: bot, TestChatIDs: map[int64]bool{chatA: true, chatB: true, moved: true},
+		Token: testutil.BotToken, Transport: bot,
 	}}
 	f.Service = games.Service{
 		Pool: pool, Access: teams.Access{Pool: pool, Members: client, Now: now},
@@ -322,10 +322,10 @@ func (b *botAPI) RoundTrip(req *http.Request) (*http.Response, error) {
 		b.answers = append(b.answers, req.PostFormValue("text"))
 		result = "true"
 	case "sendMessage":
-		if chat != chatA {
+		if chat != chatA && (chat != peter || !strings.Contains(req.PostFormValue("reply_markup"), "Открыть Quizzy")) {
 			b.t.Fatal("notice routed to wrong chat")
 		}
-		b.notices = append(b.notices, req.PostFormValue("text"))
+		b.notices = append(b.notices, req.PostFormValue("text")+req.PostFormValue("reply_markup"))
 		id = 500 + len(b.notices)
 		if keyboard := req.PostFormValue("reply_markup"); keyboard != "" {
 			if b.invitations == nil {
@@ -838,6 +838,7 @@ func TestRecoveryArchive(t *testing.T) {
 	// The only admin leaves. A verified Telegram administrator recovers
 	// management, without gaining the captain's right to save results.
 	f.depart(1, 5000000005)
+	testutil.SetupInviter(t, f.Pool, peter)
 	f.now = f.now.Add(time.Minute)
 	f.process(fmt.Sprintf(`{"update_id":2,"message":{"chat":{"id":%d,"type":"group"},"from":{"id":%d},"text":"/setup"}}`, chatA, peter))
 	f.require(`SELECT count(*)=1 FROM audit_log WHERE action='ADMIN_RECOVERED' AND team_id=$1`, north)

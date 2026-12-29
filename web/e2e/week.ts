@@ -2,7 +2,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 import { expect, request } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import type { Schema } from '../src/api/client';
-import { bridges, dima, north } from './backend';
+import { bot as botUser, bridges, dima, north } from './backend';
 import type { Backend } from './backend';
 import manual from '../../contracts/examples/manual-draft.json' with { type: 'json' };
 import example from '../../contracts/examples/game.json' with { type: 'json' };
@@ -55,8 +55,38 @@ export async function login(url: string, user: User, key: string) {
   return { api, close: () => client.dispose() };
 }
 
-export async function setup({ url, bot, webhook, idle }: Backend, team: typeof north, offset: number, welcomeId?: number) {
+export async function startPrivate({ bot, webhook, idle }: Backend, user: User, update_id: number) {
+  bot.privateChats.add(user.id);
+  await webhook({ update_id, message: {
+    message_id: update_id, chat: { id: user.id, type: 'private' }, from: user, text: '/start',
+  } });
+  await idle();
+  const button = bot.messagesIn(user.id).at(-1)?.reply_markup?.inline_keyboard[0][0];
+  expect(button?.url).toBe('https://t.me/quizzy_fixture_bot?startgroup&admin=manage_chat');
+}
+
+export async function invite(backend: Backend, team: typeof north, offset: number) {
   const { id, title, type, admin } = team;
+  await startPrivate(backend, admin, offset);
+  await backend.webhook({ update_id: offset + 1, my_chat_member: {
+    chat: { id, title, type }, from: admin, date: Math.floor(Date.now() / 1000),
+    old_chat_member: { user: botUser, status: 'left' },
+    new_chat_member: { user: botUser, status: 'administrator', can_pin_messages: false },
+  } });
+  await backend.idle();
+  expect(backend.bot.messagesIn(id)).toHaveLength(0);
+  const welcome = backend.bot.messagesIn(admin.id).at(-1)!;
+  expect(welcome.text).toContain(title);
+  expect(welcome.reply_markup?.inline_keyboard.flat()).toMatchObject([
+    { text: 'Подключить команду', callback_data: expect.any(String) },
+  ]);
+  return welcome;
+}
+
+export async function setup(backend: Backend, team: typeof north, offset: number) {
+  const { url, bot, webhook, idle } = backend;
+  const { id, title, type, admin } = team;
+  const welcome = await invite(backend, team, offset - 2);
   const start = bot.calls.length;
   for (const update_id of [offset, offset + 1]) {
     await webhook({ update_id, message: {
@@ -65,12 +95,14 @@ export async function setup({ url, bot, webhook, idle }: Backend, team: typeof n
     await idle();
   }
   const replies = bot.calls.slice(start).filter(c => /^(send|edit|pin|unpin)/.test(c.method));
-  const firstReply = welcomeId === undefined ? 'sendMessage' : 'editMessageText';
-  expect(replies.map(c => c.method)).toEqual([firstReply, 'sendMessage']);
-  if (welcomeId !== undefined) expect(replies[0].body.message_id).toBe(welcomeId);
-  const [key, repeated] = replies.map(({ body }) => {
-    expect(body.chat_id).toBe(id);
-    return body.text.match(/https:\/\/t\.me\/quizzy_fixture_bot\/probe\?startapp=([\w-]+)/)?.[1];
+  expect(replies.map(c => c.method)).toEqual(['editMessageText', 'sendMessage']);
+  expect(replies[0].body.message_id).toBe(welcome.message_id);
+  expect(replies.map(c => c.body.chat_id)).toEqual([admin.id, admin.id]);
+  expect(bot.messagesIn(id)).toHaveLength(0);
+  const [key, repeated] = bot.messagesIn(admin.id).slice(-2).map(m => {
+    const button = m.reply_markup?.inline_keyboard[0][0];
+    expect(button?.text).toBe('Открыть Quizzy');
+    return button?.url?.match(/\?startapp=([\w-]+)/)?.[1];
   });
   if (!key) throw new Error('Missing Mini App link in /setup reply');
   expect(repeated).toBe(key);

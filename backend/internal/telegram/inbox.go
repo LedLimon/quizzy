@@ -26,9 +26,18 @@ func (s Updates) prepare(ctx context.Context, id int64, kind string, e event) (o
 				VALUES ($1,coalesce(nullif($2,''),'Игрок'),true)
 				ON CONFLICT (telegram_user_id) DO UPDATE SET can_dm=true,
 					version=app_user.version+1,updated_at=clock_timestamp()`, e.ChatID, e.FirstName)
+			if err != nil {
+				return err
+			}
+			_, err = tx.Exec(ctx, `INSERT INTO telegram_setup_hint(update_id,chat_id,recipient_id,reason)
+				VALUES ($1,$2,$2,'START')`, id, e.ChatID)
 			return err
 		}, nil
 	case "setup":
+		allowed, known, err := manualSetup(ctx, s.Pool, e)
+		if err != nil || !allowed {
+			return nil, err
+		}
 		prepare := s.Teams.PrepareSetup
 		if e.FirstOnly {
 			prepare = s.Teams.PrepareFirstSetup
@@ -37,29 +46,41 @@ func (s Updates) prepare(ctx context.Context, id int64, kind string, e event) (o
 		var moved *teams.ChatMigrated
 		if errors.As(err, &moved) {
 			e.ChatID = moved.NewID
+			allowed, known, err = manualSetup(ctx, s.Pool, e)
+			if err != nil || !allowed {
+				return nil, err
+			}
 			plan, err = s.Teams.PrepareSetup(ctx, e.ChatID, e.UserID)
 		}
 		switch {
 		case errors.Is(err, teams.ErrChatConflict), err == teams.ErrNotFound:
 			return nil, nil
+		case !known && (errors.Is(err, teams.ErrRoleRequired) || errors.Is(err, teams.ErrBotRights)):
+			return nil, nil
 		case errors.Is(err, teams.ErrRoleRequired):
-			return queueSetupHint(id, e.ChatID, "ROLE_REQUIRED", "PENDING"), nil
+			return queueSetupHint(id, e.ChatID, e.UserID, "ROLE_REQUIRED", "PENDING"), nil
 		case errors.Is(err, teams.ErrBotCannotSend):
-			return queueSetupHint(id, e.ChatID, "BOT_RIGHTS", "FAILED"), nil
+			return queueSetupHint(id, e.ChatID, e.UserID, "BOT_RIGHTS", "FAILED"), nil
 		case errors.Is(err, teams.ErrBotRights):
-			return queueSetupHint(id, e.ChatID, "BOT_RIGHTS", "PENDING"), nil
+			return queueSetupHint(id, e.ChatID, e.UserID, "BOT_RIGHTS", "PENDING"), nil
 		case err != nil:
 			return nil, err
 		}
 		return func(ctx context.Context, tx pgx.Tx) error {
-			_, err := plan.Apply(ctx, tx)
+			if err := teams.LockChat(ctx, tx, e.ChatID); err != nil {
+				return err
+			}
+			ok, _, err := manualSetup(ctx, tx, e)
+			if err != nil || !ok {
+				return err
+			}
+			_, err = plan.Apply(ctx, tx)
 			switch {
 			case err == nil:
-				return queueSetupHint(id, e.ChatID, "CONNECTED", "PENDING")(ctx, tx)
+				return queueSetupHint(id, e.ChatID, e.UserID, "CONNECTED", "PENDING")(ctx, tx)
 			case errors.Is(err, teams.ErrAdminExists):
-				// Keep the verified bot permissions even when another admin
-				// won a concurrent first setup. No role was granted.
-				return queueSetupHint(id, e.ChatID, "ADMIN_EXISTS", "PENDING")(ctx, tx)
+				// A different Telegram administrator gets neither a grant nor a link.
+				return nil
 			case err == teams.ErrNotFound:
 				return nil // disconnected team; a migration must retry the checks
 			default:
@@ -80,9 +101,6 @@ func (s Updates) prepare(ctx context.Context, id int64, kind string, e event) (o
 			}
 		}, nil
 	case "depart", "join":
-		if allowed := s.Client.TestChatIDs; allowed != nil && !allowed[e.ChatID] {
-			return nil, nil
-		}
 		return func(ctx context.Context, tx pgx.Tx) error {
 			if kind == "join" {
 				return teams.MemberJoined(ctx, tx, e.ChatID, e.Date, id, teams.Participant{ID: e.UserID, Name: e.MemberName})
@@ -90,10 +108,30 @@ func (s Updates) prepare(ctx context.Context, id int64, kind string, e event) (o
 			return teams.MembershipChange(ctx, tx, e.ChatID, e.UserID, e.Date, id, false)
 		}, nil
 	case "bot":
-		return s.prepareBotChange(ctx, id, e)
+		return botChange(id, e), nil
 	default:
 		return nil, invalidUpdate
 	}
+}
+
+// A new group requires the actual inviter. For an existing group, let the
+// connector check for a vacant administration, without disclosing a link
+// or diagnostic to an unrelated caller. Repeat under the grant lock.
+func manualSetup(ctx context.Context, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, e event) (allowed, known bool, err error) {
+	err = db.QueryRow(ctx, `WITH target AS (
+		SELECT coalesce((SELECT new_chat_id FROM telegram_chat_migration WHERE old_chat_id=$1),$1) AS chat_id
+	)
+	SELECT EXISTS(SELECT FROM app_user WHERE telegram_user_id=$2 AND can_dm)
+		AND (t.id IS NOT NULL OR (coalesce(b.inviter_id=$2,false) AND NOT EXISTS (
+			SELECT FROM telegram_inbox i WHERE i.kind='bot' AND i.status<>'DONE'
+			AND (i.payload->>'ChatID')::bigint=target.chat_id AND i.payload->>'ResetWelcome'='true'
+			AND ((i.payload->>'Date')::bigint,i.update_id)>(b.membership_time,b.membership_update)))),
+		t.id IS NULL OR EXISTS (SELECT FROM team_member m JOIN app_user u ON u.id=m.user_id
+			WHERE m.team_id=t.id AND m.active AND m.role='ADMIN' AND u.telegram_user_id=$2)
+	FROM target LEFT JOIN team t USING(chat_id) LEFT JOIN telegram_unbound_bot b USING(chat_id)`, e.ChatID, e.UserID).Scan(&allowed, &known)
+	return
 }
 
 func (s Updates) ProcessOne(ctx context.Context) (bool, error) {
@@ -159,7 +197,7 @@ func (s Updates) ProcessOne(ctx context.Context) (bool, error) {
 			WHERE update_id=$1 AND attempts=$2 AND status='PROCESSING'`, id, attempt, delay)
 		return true, errors.Join(err, retryErr)
 	}
-	if kind == "setup" || kind == "bot" || kind == "callback" && isSetupButton(e.Data) {
+	if kind == "start" || kind == "setup" || kind == "bot" || kind == "callback" && isSetupButton(e.Data) {
 		_, err = s.sendSetupHint(ctx)
 	}
 	return true, err

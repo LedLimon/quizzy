@@ -19,6 +19,7 @@ import (
 func TestMigrationInbox(t *testing.T) {
 	f := setup(t)
 	ctx := t.Context()
+	testutil.SetupInviter(t, f.pool, 1, -101)
 	api := &bot{status: map[string]string{"1": "creator", "2": "creator"}}
 	client := telegram.Client{BotID: 42, Membership: telegram.Membership{Token: "fake", Transport: api}}
 	c := teams.Connector{Pool: f.pool, Telegram: client, Now: f.sessions.Now}

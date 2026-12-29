@@ -11,7 +11,6 @@ import (
 type Membership struct {
 	Token           string
 	Transport       http.RoundTripper
-	TestChatIDs     map[int64]bool
 	OnLookupFailure func(context.Context, int64)
 }
 

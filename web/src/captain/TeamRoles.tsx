@@ -105,7 +105,7 @@ export function TeamRoles({ members, team, save }: {
   return <>
     <p>{memberHint}</p>
     <small>Для личных уведомлений нужно нажать Start в диалоге с ботом.</small>
-    {!admins && <p className="cap-warning">Администратор Telegram может вернуть управление через /setup в чате.</p>}
+    {!admins && <p className="cap-warning">Администратор Telegram может вернуть управление через /setup в чате. Сначала нажмите «Старт» в личке с ботом.</p>}
     {!team.canChangeRoles && <small>Только администратор команды может менять роли.</small>}
     {people.map(member => {
       const { memberId, role, version, displayName } = member;

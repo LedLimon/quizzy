@@ -128,16 +128,34 @@ func MigrateChat(ctx context.Context, tx pgx.Tx, oldID, newID int64) error {
 	if err != nil {
 		return err
 	}
+	// Promoting a bot may upgrade a basic group before the inviter clicks.
+	// Keep the private message address. A new invitation at the destination wins.
+	if _, err = tx.Exec(ctx, `UPDATE telegram_setup_hint SET chat_id=$2
+		WHERE chat_id=$1 AND welcome_key IS NOT NULL AND status<>'FAILED'
+		AND NOT EXISTS (SELECT FROM team WHERE chat_id=$2)
+		AND NOT EXISTS (SELECT FROM telegram_setup_hint WHERE chat_id=$2 AND welcome_key IS NOT NULL AND status<>'FAILED')`, oldID, newID); err != nil {
+		return err
+	}
 	return replayMembership(ctx, tx, oldID, newID)
 }
 
 // Both chat locks are held. Consume early transitions atomically with the
 // binding, and let the normal member cursor discard duplicates and old events.
 func replayMembership(ctx context.Context, tx pgx.Tx, oldID, newID int64) error {
+	if _, err := tx.Exec(ctx, `WITH moved AS (
+		DELETE FROM telegram_unbound_bot WHERE chat_id=$1 AND NOT EXISTS (SELECT FROM team WHERE chat_id=$2) RETURNING *
+	) INSERT INTO telegram_unbound_bot AS b(chat_id,event_time,update_id,can_deliver,can_send,inviter_id,membership_time,membership_update)
+	SELECT $2,event_time,update_id,can_deliver,can_send,inviter_id,membership_time,membership_update FROM moved
+	ON CONFLICT(chat_id) DO UPDATE SET inviter_id=excluded.inviter_id,
+		membership_time=excluded.membership_time,membership_update=excluded.membership_update
+	WHERE b.membership_time=0`, oldID, newID); err != nil {
+		return err
+	}
 	var date, update int64
 	var deliver, send bool
 	err := tx.QueryRow(ctx, `
-		WITH early AS (DELETE FROM telegram_unbound_bot WHERE chat_id IN ($1,$2) RETURNING *)
+		WITH early AS (DELETE FROM telegram_unbound_bot WHERE chat_id IN ($1,$2)
+			AND EXISTS (SELECT FROM team WHERE chat_id=$2) RETURNING *)
 		SELECT event_time,update_id,can_deliver,can_send FROM early WHERE chat_id=$2`,
 		oldID, newID).Scan(&date, &update, &deliver, &send)
 	if err == nil {

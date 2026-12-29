@@ -90,6 +90,7 @@ func TestInbox(t *testing.T) {
 		return reply("true")
 	})}}
 	s := Updates{Pool: pool, Client: client}
+	testutil.SetupInviter(t, pool, 1, -1)
 	const setup = `{"update_id":10,"message":{"chat":{"id":-1,"type":"group"},"from":{"id":1},"text":"/setup"}}`
 	const callback = `{"update_id":11,"callback_query":{"id":"q","from":{"id":2},"data":"join:1","message":{"chat":{"id":-1},"message_id":9,"text":"private text"}}}`
 	send := func(method, scheme, secret, body string, want int) {
@@ -209,6 +210,7 @@ func TestInboxRechecksSetupAfterMigration(t *testing.T) {
 	if err = storage.Migrate(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
+	testutil.SetupInviter(t, pool, 1, -1)
 	var checked []string
 	var hints int
 	client := Client{BotID: 42, Membership: Membership{Token: "test", Transport: transport(func(r *http.Request) (*http.Response, error) {
@@ -233,7 +235,7 @@ func TestInboxRechecksSetupAfterMigration(t *testing.T) {
 			}
 			return reply(`{"user":{"id":1,"first_name":"Former admin"},"status":"member"}`)
 		case "/bottest/sendMessage":
-			if id != "-2" || !strings.Contains(r.PostFormValue("text"), "администратора") {
+			if id != "1" || !strings.Contains(r.PostFormValue("text"), "администратора") {
 				t.Fatal("sent rejection to the wrong chat")
 			}
 			hints++
