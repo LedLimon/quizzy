@@ -101,13 +101,9 @@ func (g scheduledGame) scheduleEntry(a actor, lineup Lineup, now time.Time) (Gam
 	// Authorization continues to use the current assignment in CaptainID.
 	if snap := g.snapshot; snap != nil && !snap.FrozenAt.IsZero() {
 		g.Captain, g.Conditions, a.teamName = snap.Captain, snap.Conditions, snap.TeamName
-		g.BookingStatus, g.confirmedSeats, g.Capacity = snap.BookingStatus, snap.ConfirmedSeats, snap.Capacity
+		g.BookingStatus, g.ConfirmedSeats, g.Capacity = snap.BookingStatus, snap.ConfirmedSeats, snap.Capacity
 	}
 	game := g.detail(a).Game
-	game.ConfirmedSeats = g.confirmedSeats
-	if g.BookingStatus == "CONFIRMED" && g.confirmedSeats != nil {
-		game.Roster.Capacity = min(g.Capacity, *g.confirmedSeats)
-	}
 	game.Roster.MainCount = len(lineup.Main)
 	game.Roster.WaitingCount = len(lineup.Waitlist)
 	game.Estimate = EstimatePrice(g.Price, game.Roster.MainCount)

@@ -115,6 +115,7 @@
   "snapshot": null,
   "management": {
     "capacity": 8,
+    "prebooked": true,
     "bookingDeadlineAt": null,
     "reminders": {
       "localTime": "12:00",

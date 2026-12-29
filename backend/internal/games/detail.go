@@ -92,6 +92,7 @@ type Actions struct {
 
 type Management struct {
 	Capacity          int        `json:"capacity"`
+	Prebooked         bool       `json:"prebooked"`
 	BookingDeadlineAt *time.Time `json:"bookingDeadlineAt"`
 	Reminders         Reminders  `json:"reminders"`
 	CatalogEventID    *string    `json:"catalogEventId"`
@@ -101,23 +102,22 @@ type Management struct {
 
 func (d draft) managedDetail(ctx context.Context, tx pgx.Tx, a actor, now time.Time) (Detail, error) {
 	detail := d.detail(a)
-	if d.Status != "PUBLISHED" {
-		return detail, nil
+	if d.Status == "PUBLISHED" {
+		entry := scheduledGame{draft: d}
+		lineups, err := scheduleLineups(ctx, tx, a.teamID, []scheduledGame{entry})
+		if err != nil {
+			return Detail{}, err
+		}
+		lineup := lineups[d.ID]
+		detail.Game, _ = entry.scheduleEntry(a, lineup, now)
+		detail.Lineup.Main = append(detail.Lineup.Main, lineup.Main...)
+		detail.Lineup.Waitlist = append(detail.Lineup.Waitlist, lineup.Waitlist...)
 	}
-	entry := scheduledGame{draft: d, confirmedSeats: d.ConfirmedSeats}
-	lineups, err := scheduleLineups(ctx, tx, a.teamID, []scheduledGame{entry})
-	if err != nil {
-		return Detail{}, err
-	}
-	lineup := lineups[d.ID]
-	detail.Game, _ = entry.scheduleEntry(a, lineup, now)
-	detail.Lineup.Main = append(detail.Lineup.Main, lineup.Main...)
-	detail.Lineup.Waitlist = append(detail.Lineup.Waitlist, lineup.Waitlist...)
 	if m := detail.Management; m != nil {
 		var id, name *string
-		err := tx.QueryRow(ctx, `SELECT g.booking_updated_at, b.id, b.display_name
+		err := tx.QueryRow(ctx, `SELECT g.prebooked, g.booking_updated_at, b.id, b.display_name
 			FROM game g LEFT JOIN team_member b ON b.team_id=g.team_id AND b.id=g.booking_updated_by
-			WHERE g.team_id=$1 AND g.id=$2`, a.teamID, d.ID).Scan(&m.BookingUpdatedAt, &id, &name)
+			WHERE g.team_id=$1 AND g.id=$2`, a.teamID, d.ID).Scan(&m.Prebooked, &m.BookingUpdatedAt, &id, &name)
 		if err != nil {
 			return Detail{}, err
 		}
@@ -130,11 +130,16 @@ func (d draft) managedDetail(ctx context.Context, tx pgx.Tx, a actor, now time.T
 
 func (d draft) detail(a actor) Detail {
 	lineup := Lineup{Main: []Participant{}, Waitlist: []Participant{}}
+	capacity := d.Capacity
+	if d.BookingStatus == "CONFIRMED" && d.ConfirmedSeats != nil {
+		capacity = min(capacity, *d.ConfirmedSeats)
+	}
 	game := Game{
 		ID: d.ID, TeamID: a.teamID, TeamName: a.teamName, TimeZone: d.TimeZone, City: d.City, Status: d.Status,
 		Conditions: d.Conditions, Captain: d.Captain, BookingStatus: d.BookingStatus,
-		Roster:        Roster{MainCount: len(lineup.Main), Capacity: d.Capacity, WaitingCount: len(lineup.Waitlist)},
-		RosterVersion: d.RosterVersion, MinToBook: d.MinToBook, WaitlistEnabled: d.WaitlistEnabled,
+		ConfirmedSeats: d.ConfirmedSeats,
+		Roster:         Roster{Capacity: capacity},
+		RosterVersion:  d.RosterVersion, MinToBook: d.MinToBook, WaitlistEnabled: d.WaitlistEnabled,
 		Estimate: EstimatePrice(d.Price, len(lineup.Main)), Note: d.Note, Version: d.Version,
 		Actions: Actions{CanManage: a.manages(d)},
 	}

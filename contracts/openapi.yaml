@@ -568,6 +568,8 @@ paths:
             examples:
               manual-draft: {externalValue: './examples/manual-draft.json'}
               import-draft: {externalValue: './examples/import-draft.json'}
+              prebooked-manual: {externalValue: './examples/prebooked-manual.json'}
+              prebooked-import: {externalValue: './examples/prebooked-import.json'}
       responses:
         '201':
           description: Черновик создан
@@ -1394,9 +1396,12 @@ components:
         Желаемый предел команды до учёта брони.
       type: object
       additionalProperties: false
-      required: [capacity, bookingDeadlineAt, reminders, catalogEventId, bookingUpdatedAt, bookingUpdatedBy]
+      required: [capacity, prebooked, bookingDeadlineAt, reminders, catalogEventId, bookingUpdatedAt, bookingUpdatedBy]
       properties:
         capacity: {type: integer, minimum: 1}
+        prebooked:
+          type: boolean
+          description: Текущая бронь подтверждена до открытия набора. После изменения брони через setBooking возвращается false.
         bookingDeadlineAt: {anyOf: [{$ref: '#/components/schemas/Instant'}, {type: 'null'}]}
         reminders: {$ref: '#/components/schemas/Reminders'}
         catalogEventId: {anyOf: [{$ref: '#/components/schemas/Id'}, {type: 'null'}]}
@@ -1560,9 +1565,17 @@ components:
       description: >-
         Только явные изменения. captainId — ID активного членства. Проверить 1 ≤ minToBook ≤
         capacity ≤ известный лимит организатора. Для исправления лимита источника требуется
-        пояснение. Срок заявки раньше старта.
+        пояснение. Срок заявки раньше старта. bookingStatus, confirmedSeats и acceptBelowMinimum
+        разрешены только до публикации. После неё использовать setBooking.
       type: object
       additionalProperties: false
+      if:
+        required: [bookingStatus]
+        properties:
+          bookingStatus: {const: NOT_REQUESTED}
+      then:
+        properties:
+          confirmedSeats: {type: 'null'}
       properties:
         title: {type: string, minLength: 1}
         organizer: {anyOf: [{type: string}, {type: 'null'}]}
@@ -1583,6 +1596,19 @@ components:
         minToBook: {type: integer, minimum: 1}
         capacity: {type: integer, minimum: 1}
         captainId: {$ref: '#/components/schemas/Id'}
+        bookingStatus:
+          type: string
+          enum: [NOT_REQUESTED, CONFIRMED]
+          description: При создании по умолчанию NOT_REQUESTED. Выбор NOT_REQUESTED очищает число мест.
+        confirmedSeats:
+          description: >-
+            Число мест при CONFIRMED. null означает бронь команды без фиксированного числа мест.
+            Рабочий предел roster.capacity равен меньшему из capacity и известного числа мест.
+            При редактировании пропущенное поле сохраняет прежнее значение.
+          anyOf: [{type: integer, minimum: 1, maximum: 2147483647}, {type: 'null'}]
+        acceptBelowMinimum:
+          type: boolean
+          description: Подтверждение меньшего состава при указании числа мест ниже minToBook или повышении минимума сверх числа мест.
         bookingDeadlineAt: {anyOf: [{$ref: '#/components/schemas/Instant'}, {type: 'null'}]}
         waitlistEnabled: {type: boolean}
         reminders: {$ref: '#/components/schemas/Reminders'}
@@ -1606,7 +1632,14 @@ components:
         properties:
           fields: {type: object, required: [title, startsAt]}
       properties:
-        fields: {$ref: '#/components/schemas/GameFields'}
+        fields:
+          $ref: '#/components/schemas/GameFields'
+          if:
+            required: [confirmedSeats]
+            properties:
+              confirmedSeats: {type: integer}
+          then:
+            required: [bookingStatus]
         catalogEventId: {$ref: '#/components/schemas/Id'}
         catalogVersion: {$ref: '#/components/schemas/Version'}
         templateKey: {type: string, minLength: 1}
@@ -1615,6 +1648,16 @@ components:
       type: object
       additionalProperties: false
       required: [expectedVersion, fields]
+      if:
+        required: [confirmedStartsAt]
+      then:
+        properties:
+          fields:
+            type: object
+            properties:
+              bookingStatus: false
+              confirmedSeats: false
+              acceptBelowMinimum: false
       properties:
         expectedVersion: {$ref: '#/components/schemas/Version'}
         confirmedStartsAt: {$ref: '#/components/schemas/Instant'}

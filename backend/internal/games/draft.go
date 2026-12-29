@@ -76,6 +76,8 @@ type draftFields struct {
 	LimitCorrectionReason *string    `json:"limitCorrectionReason"`
 	MinToBook             int        `json:"minToBook"`
 	Capacity              int        `json:"capacity"`
+	BookingStatus         string     `json:"bookingStatus"`
+	ConfirmedSeats        *int       `json:"confirmedSeats"`
 	WaitlistEnabled       bool       `json:"waitlistEnabled"`
 	BookingDeadlineAt     *time.Time `json:"bookingDeadlineAt"`
 	Reminders             Reminders  `json:"reminders"`
@@ -86,17 +88,16 @@ type draftFields struct {
 
 type draft struct {
 	draftFields
-	ID, TeamID, TimeZone, Status, BookingStatus string
-	City                                        *string
-	CatalogEventID                              *string
-	JoinCreatorID                               *string
-	Frozen                                      bool
-	snapshot                                    *gameSnapshot
-	ConfirmedSeats                              *int
-	Version, RosterVersion, TimingVersion       int64
-	Captain                                     *Person
-	storedCaptainID                             *string
-	captainMemberVersion                        int64
+	ID, TeamID, TimeZone, Status          string
+	City                                  *string
+	CatalogEventID                        *string
+	JoinCreatorID                         *string
+	Frozen                                bool
+	snapshot                              *gameSnapshot
+	Version, RosterVersion, TimingVersion int64
+	Captain                               *Person
+	storedCaptainID                       *string
+	captainMemberVersion                  int64
 }
 
 // decodeObject rejects unknown fields as well as absent or null required fields.
@@ -135,7 +136,8 @@ func present(value json.RawMessage) bool {
 	return len(value) > 0 && !bytes.Equal(value, []byte("null"))
 }
 
-func (f *draftFields) apply(data json.RawMessage, creating bool) (map[string]json.RawMessage, error) {
+func (d *draft) apply(data json.RawMessage, creating bool) (map[string]json.RawMessage, error) {
+	f := &d.draftFields
 	// A PATCH merges only top-level fields. Price and reminders are replaceable objects.
 	var updates map[string]json.RawMessage
 	if json.Unmarshal(data, &updates) != nil || updates == nil {
@@ -146,6 +148,13 @@ func (f *draftFields) apply(data json.RawMessage, creating bool) (map[string]jso
 	}
 	for key, value := range updates {
 		switch key {
+		case "bookingStatus", "confirmedSeats", "acceptBelowMinimum":
+			if d.Status == "PUBLISHED" {
+				return nil, invalidField("fields."+key, "После публикации меняй бронь отдельной командой")
+			}
+			if key != "confirmedSeats" && !present(value) {
+				return nil, invalidField("fields."+key, "Заполни поле")
+			}
 		case "title", "startsAt", "format", "price", "minToBook", "capacity", "captainId",
 			"limitCorrectionReason", "waitlistEnabled", "reminders", "showPrice", "showAddress":
 			if !present(value) {
@@ -178,13 +187,54 @@ func (f *draftFields) apply(data json.RawMessage, creating bool) (map[string]jso
 		}
 		f.Reminders = Reminders{}
 	}
-	if _, err := decodeObject(data, f); err != nil {
+	input := struct {
+		*draftFields
+		AcceptBelowMinimum bool `json:"acceptBelowMinimum"`
+	}{draftFields: f}
+	if _, err := decodeObject(data, &input); err != nil {
 		return nil, err
+	}
+	// Apply the organizer's limit to inherited defaults before comparing
+	// the offered seats with the actual minimum for this draft.
+	if creating && !present(updates["capacity"]) && f.OrganizerLimit != nil && *f.OrganizerLimit < f.Capacity {
+		f.Capacity = *f.OrganizerLimit
+		if !present(updates["minToBook"]) {
+			f.MinToBook = min(f.MinToBook, f.Capacity)
+		}
+	}
+	if d.Status != "PUBLISHED" {
+		if err := f.validateBooking(updates, input.AcceptBelowMinimum); err != nil {
+			return nil, err
+		}
 	}
 	if _, supplied := updates["format"]; supplied && f.Format != "OFFLINE" && f.Format != "ONLINE" {
 		return nil, invalidField("fields.format", "Выбери очную или онлайн-игру")
 	}
 	return updates, nil
+}
+
+func (f *draftFields) validateBooking(updates map[string]json.RawMessage, acceptBelowMinimum bool) error {
+	switch f.BookingStatus {
+	case "NOT_REQUESTED":
+		if present(updates["confirmedSeats"]) {
+			return invalidField("fields.confirmedSeats", "Укажи места только для подтверждённой брони")
+		}
+		f.ConfirmedSeats = nil
+	case "CONFIRMED":
+		if f.ConfirmedSeats == nil {
+			return nil
+		}
+		seats := *f.ConfirmedSeats
+		if seats < 1 || seats > math.MaxInt32 {
+			return invalidField("fields.confirmedSeats", "Укажи положительное число мест")
+		}
+		if seats < f.MinToBook && !acceptBelowMinimum && (present(updates["confirmedSeats"]) || present(updates["minToBook"])) {
+			return invalidField("fields.acceptBelowMinimum", "Подтверди меньший состав или измени минимум")
+		}
+	default:
+		return invalidField("fields.bookingStatus", "Выбери готовую бронь или набор без заявки")
+	}
+	return nil
 }
 
 func (f *draftFields) validate(zone string) error {

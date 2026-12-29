@@ -84,6 +84,17 @@ assert.equal(files.get("waitlist").registration.position, 1);
 assert.equal(files.get("last-seat").roster.mainCount, files.get("waitlist").roster.capacity);
 assert.equal(files.get("left").roster.waitingCount, 0);
 assert.equal(files.get("publish").expectedPreviewVersion, files.get("preview").previewVersion);
+const validateDraft = ajv.compile(api.components.schemas.CreateDraft);
+const manual = files.get("prebooked-manual");
+for (const change of [
+  { bookingStatus: "REQUESTED" }, { bookingStatus: "NOT_REQUESTED" }, { bookingStatus: undefined },
+  { confirmedSeats: 0 }, { confirmedSeats: 1.5 },
+]) {
+  assert(!validateDraft({ ...manual, fields: { ...manual.fields, ...change } }), JSON.stringify(change));
+}
+const validateEdit = ajv.compile(api.components.schemas.EditGame);
+assert(validateEdit({ expectedVersion: 1, fields: { confirmedSeats: 6 } }));
+assert(!validateEdit({ ...confirmed, fields: { confirmedSeats: 6 } }));
 const validateCard = ajv.compile(api.components.schemas.GameDetail);
 const cancelled = files.get("cancelled-game");
 assert(!validateCard({ ...cancelled, game: { ...cancelled.game, result: saved } }));
