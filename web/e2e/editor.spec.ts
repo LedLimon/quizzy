@@ -414,6 +414,37 @@ test('после трёх игр публикуется только четвё�
   await expect(dialog(page)).toContainText('60 секунд №5');
 });
 
+test('предпросмотр показывает обложку, состав и кнопки без возможности записи', async ({ page }) => {
+  const { preview, draft, writes } = await setup(page);
+  draft.conditions.organizer = '60 секунд';
+  draft.conditions.title = 'Первая лига';
+  const lines: { bold?: string; text?: string }[] = [
+    { bold: '60 секунд · Первая лига №6' },
+    { bold: '📅 Вт, 29 декабря · 19:30' },
+    { text: '📍 ЕдаВеда · Петроградская наб., 20\n🎟️ 700 ₽ с человека\n👤 Капитан Дима' },
+    { text: '✅ Бронь подтверждена' },
+    { bold: 'Состав ', text: '4/6 · Дима, Юля, Петя, Ева' },
+    { text: 'Свободных мест · 2' },
+  ];
+  preview.pinText = lines.map(l => (l.bold ?? '') + (l.text ?? '')).join('\n');
+  preview.pinSize = { format: 'rich', used: Array.from(preview.pinText).length, limit: 32768 };
+  Object.assign(preview, { compact: false, pinCards: [{ cover: 'club60', lines, buttons: ['Записаться', 'Выписаться'] }] });
+  await open(page);
+  await selectDraft(page);
+  await button(page, /Предпросмотр/).tap();
+  const post = dialog(page).getByRole('group', { name: 'Предпросмотр сообщения в Telegram' });
+  await expect(post.getByRole('img', { name: '60 секунд' })).toBeVisible();
+  await expect(post.locator('strong').first()).toHaveText('60 секунд · Первая лига №6');
+  await expect(post).toContainText('Состав 4/6 · Дима, Юля, Петя, Ева');
+  await expect(post.getByRole('button')).toHaveCount(0);
+  await post.getByText('Записаться', { exact: true }).tap();
+  expect(writes.map(w => w.path)).toEqual(['/schedule/preview']);
+  await fits(page);
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect(post.getByText('Выписаться', { exact: true })).toBeVisible();
+  await fits(page);
+});
+
 test('длинный rich, переполнение на сервере и защита действующей публикации', async ({ page }) => {
   await page.emulateMedia({ colorScheme: 'dark' });
   const { existing, draft, preview, writes } = await setup(page);

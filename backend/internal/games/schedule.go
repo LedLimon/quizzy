@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -94,6 +95,7 @@ func renderSchedule(a actor, games []scheduledGame, lineups map[string]Lineup, s
 	asOf := now.UTC()
 	p.AsOf, p.PinSize = &asOf, &payload.Size
 	p.PinText, p.Compact = payload.PreviewText, payload.Compact
+	p.PinCards = payload.Cards
 	return p, nil
 }
 
@@ -122,6 +124,18 @@ func (g scheduledGame) scheduleEntry(a actor, lineup Lineup, now time.Time) (Gam
 		ID:       g.ID, Title: g.Title, StartsAt: g.StartsAt, EndsAt: g.end(), Capacity: game.Roster.Capacity, ReserveEnabled: g.WaitlistEnabled,
 		CanJoin: join, CanLeave: future, Status: pinStatus(game, future), Details: g.pinDetails(),
 	}
+	if g.Organizer != nil {
+		pin.Organizer = *g.Organizer
+	}
+	if g.Icon != nil {
+		pin.Icon = *g.Icon
+	}
+	if g.City != nil {
+		pin.City = *g.City
+	}
+	if g.Number != nil {
+		pin.Title = editionTitle(g.Title, *g.Number)
+	}
 	names := func(players []Participant, status string) []string {
 		names := make([]string, len(players))
 		for i, p := range players {
@@ -147,45 +161,65 @@ func (g scheduledGame) scheduleEntry(a actor, lineup Lineup, now time.Time) (Gam
 	return game, pin
 }
 
+// Match the Mini App's editionTitle. Imported titles may already end with
+// either number marker, and a partial match (№1 in №10) is not an edition.
+func editionTitle(title, number string) string {
+	number = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(number), "#№"))
+	if number == "" {
+		return title
+	}
+	if prefix, ok := strings.CutSuffix(strings.TrimSpace(title), number); ok {
+		prefix = strings.TrimSpace(prefix)
+		if strings.HasSuffix(prefix, "#") || strings.HasSuffix(prefix, "№") {
+			return title
+		}
+	}
+	return title + " №" + number
+}
+
 func pinStatus(g Game, future bool) string {
 	switch {
 	case !future:
-		return "Игра идёт"
+		return "▶️ Игра идёт"
 	case g.BookingStatus == "DECLINED":
-		return "В брони отказано, запись приостановлена"
+		return "⛔ В брони отказано, запись приостановлена"
 	case g.BookingStatus == "CONFIRMED":
-		return "Бронь подтверждена"
+		return "✅ Бронь подтверждена"
 	case g.BookingStatus == "REQUESTED":
-		return "Ждём ответ"
+		return "⏳ Ждём ответа по брони"
 	case g.BookingAtRisk:
-		return "Бронь под вопросом"
+		return "⚠️ Бронь под вопросом"
 	case g.Roster.MainCount >= g.MinToBook:
-		return "Пора бронировать"
+		return "📋 Пора бронировать"
 	default:
-		return fmt.Sprintf("До брони ещё %d", g.MinToBook-g.Roster.MainCount)
+		return fmt.Sprintf("📋 До брони ещё %d", g.MinToBook-g.Roster.MainCount)
 	}
 }
 
 func (g scheduledGame) pinDetails() []string {
 	var details []string
 	if g.Format == "ONLINE" {
-		details = append(details, "Онлайн")
+		details = append(details, "💻 Онлайн")
 	} else {
+		var place []string
 		if g.Venue != nil {
-			details = append(details, *g.Venue)
+			place = append(place, *g.Venue)
 		}
 		if g.ShowAddress && g.Address != nil {
-			details = append(details, *g.Address)
+			place = append(place, *g.Address)
+		}
+		if len(place) > 0 {
+			details = append(details, "📍 "+strings.Join(place, " · "))
 		}
 	}
 	if g.ShowPrice {
-		details = append(details, delivery.PriceLabel(g.Price.Unit, g.Price.AmountKopecks))
+		details = append(details, "🎟️ "+delivery.PriceLabel(g.Price.Unit, g.Price.AmountKopecks))
 		if extra := g.Price.Extra; extra != nil {
-			details = append(details, extra.Description+" "+delivery.PriceLabel(extra.Unit, extra.AmountKopecks))
+			details = append(details, "🍽️ "+extra.Description+" "+delivery.PriceLabel(extra.Unit, extra.AmountKopecks))
 		}
 	}
 	if g.Captain != nil {
-		details = append(details, "Капитан "+g.Captain.DisplayName)
+		details = append(details, "👤 Капитан "+g.Captain.DisplayName)
 	}
 	return details
 }

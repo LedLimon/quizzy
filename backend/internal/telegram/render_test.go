@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -51,7 +52,8 @@ func pinTestRows(t *testing.T, payload PinPayload, format PinFormat) [][]PinButt
 		if payload.ReplyMarkup == nil || payload.RichMessage != nil || payload.ParseMode != "HTML" {
 			t.Fatalf("invalid text payload: %#v", payload)
 		}
-		if text := html.UnescapeString(payload.Text); text != payload.PreviewText || len(utf16.Encode([]rune(text))) > 4096 {
+		literal := strings.NewReplacer("<b>", "", "</b>", "").Replace(payload.Text)
+		if text := html.UnescapeString(literal); text != payload.PreviewText || len(utf16.Encode([]rune(text))) > 4096 {
 			t.Fatalf("text and preview differ or exceed the limit: %q", text)
 		}
 		return payload.ReplyMarkup.Rows
@@ -62,15 +64,46 @@ func pinTestRows(t *testing.T, payload PinPayload, format PinFormat) [][]PinButt
 	}
 	var rows [][]PinButton
 	var paragraphs []string
-	for _, block := range payload.RichMessage.Blocks {
+	photos := 0
+	for i, block := range payload.RichMessage.Blocks {
 		switch block.Type {
+		case "photo":
+			photos++
+			card := payload.Cards[len(paragraphs)]
+			if card.Cover == "" || block.Photo.Type != "photo" || block.Photo.Media != "attach://"+card.attachment(len(paragraphs)) ||
+				payload.RichMessage.Blocks[i+1].Type != "paragraph" {
+				t.Fatalf("misplaced cover: %#v", block)
+			}
 		case "paragraph":
-			paragraphs = append(paragraphs, block.Text)
+			var text strings.Builder
+			for _, part := range block.Text {
+				switch p := part.(type) {
+				case string:
+					text.WriteString(p)
+				case map[string]string:
+					if p["type"] != "bold" || p["text"] == "" {
+						t.Fatalf("invalid formatting: %#v", p)
+					}
+					text.WriteString(p["text"])
+				default:
+					t.Fatalf("unexpected rich text: %#v", part)
+				}
+			}
+			if len(payload.Cards[len(paragraphs)].Buttons) > 0 && payload.RichMessage.Blocks[i+1].Type != "buttons" {
+				t.Fatal("expected actions directly below game")
+			}
+			paragraphs = append(paragraphs, text.String())
 		case "buttons":
+			if block.Align != "center" {
+				t.Fatal("buttons not centered")
+			}
 			rows = append(rows, block.Buttons)
 		default:
 			t.Fatalf("unexpected rich block: %#v", block)
 		}
+	}
+	if photos > 50 || len(payload.RichMessage.Blocks) > 500 {
+		t.Fatal("rich message exceeds block or media limits")
 	}
 	if text := strings.Join(paragraphs, "\n\n"); text != payload.PreviewText || utf8.RuneCountInString(text) > 32768 {
 		t.Fatalf("rich text and preview differ or exceed the limit: %q", text)
@@ -103,36 +136,36 @@ func TestPinRendererSizes(t *testing.T) {
 					t.Fatalf("rendering depends on input order: %v", err)
 				}
 				parts := strings.Split(payload.PreviewText, "\n\n")
-				if payload.Compact || count > 0 && parts[0] != "Квизы · 23.12.2030–05.01.2031" {
+				if payload.Compact || count > 0 && !strings.Contains(parts[0], "Пн, 23 декабря · 18:00") {
 					t.Fatalf("unexpected layout: %q", payload.PreviewText)
 				}
 				if payload.Closed != (count == 0) || count == 0 && payload.PreviewText != "Запись закрыта" {
 					t.Fatalf("wrong empty period: %q", payload.PreviewText)
 				}
 				rows := pinTestRows(t, payload, format)
-				if len(rows) != count+1 || len(parts) != count+1 {
+				if len(rows) != count+1 || len(parts) != max(1, count) {
 					t.Fatalf("want all %d games and the app link, got %d rows and %d paragraphs", count, len(rows), len(parts))
 				}
 				for i, game := range ordered {
 					if schedule.Games[count-1-i].ID != game.ID {
 						t.Fatal("renderer changed the input ordering")
 					}
-					when := game.StartsAt.In(schedule.PeriodStart.Location()).Format("02.01 15:04")
-					want := when + " · " + game.Title + "\nЗал на набережной · 700 ₽/чел.\nБронь подтверждена · 2/2 · Аня, Витя\nРезерв · 1 · Саша"
-					if parts[i+1] != want {
-						t.Fatalf("game %d got %q, want %q", i, parts[i+1], want)
+					when := pinDate(game.StartsAt.In(schedule.PeriodStart.Location()), 2030)
+					prefix := ""
+					if format == PinText && count > 1 {
+						prefix = fmt.Sprintf("%d · ", i+1)
 					}
-					join, leave := "В резерв", "Выписаться"
-					if format == PinText {
-						join, leave = when+" "+game.Title+" +", when+" "+game.Title+" −"
-					} else {
-						blocks := payload.RichMessage.Blocks
-						if blocks[2*i+1].Text != want || blocks[2*i+2].Type != "buttons" {
-							t.Fatalf("expected rich buttons immediately after game %d", i)
-						}
+					want := prefix + game.Title + "\n📅 " + when + "\nЗал на набережной\n700 ₽/чел.\nБронь подтверждена\nСостав 2/2 · Аня, Витя\nРезерв · 1 · Саша"
+					if parts[i] != want {
+						t.Fatalf("game %d got %q, want %q", i, parts[i], want)
 					}
+					if (payload.Cards[i].Cover != "") != (format == PinRich && i == 0) {
+						t.Fatal("expected one shared header for identical art in rich mode")
+					}
+					join, leave := prefix+"В резерв", prefix+"Выписаться"
 					id := strings.ReplaceAll(game.ID, "-", "")
-					if !slices.Equal(rows[i], []PinButton{{Text: join, CallbackData: "j:" + id}, {Text: leave, CallbackData: "l:" + id}}) {
+					if !slices.Equal(payload.Cards[i].Buttons, []string{join, leave}) ||
+						!slices.Equal(rows[i], []PinButton{{Text: join, Style: "success", CallbackData: "j:" + id}, {Text: leave, CallbackData: "l:" + id}}) {
 						t.Fatalf("wrong button row for game %d: %#v", i, rows[i])
 					}
 				}
@@ -170,7 +203,7 @@ func TestPinRendererLiteralText(t *testing.T) {
 			}
 			if format == PinText {
 				if len(wire) != 3 || wire["text"] == nil || wire["parse_mode"] == nil || wire["reply_markup"] == nil ||
-					strings.Contains(payload.Text, "<") || !strings.Contains(payload.Text, "&amp;lt;текст&amp;gt;") {
+					!strings.Contains(payload.Text, "<b>Квиз &lt;b&gt;🎲&lt;/b&gt; &amp;lt;текст&amp;gt;</b>") {
 					t.Fatalf("wrong escaped text JSON: %s", data)
 				}
 			} else if len(wire) != 1 || wire["rich_message"] == nil {
@@ -207,7 +240,7 @@ func TestPinRendererCompaction(t *testing.T) {
 			shortened := mustRenderPin(t, schedule, format)
 			if !shortened.Compact || !utf8.ValidString(shortened.PreviewText) ||
 				strings.Count(shortened.PreviewText, "…") != 14 ||
-				strings.Count(shortened.PreviewText, "Бронь подтверждена · 2/2\nРезерв · 1") != 14 {
+				strings.Count(shortened.PreviewText, "Бронь подтверждена\nСостав 2/2\nРезерв · 1") != 14 {
 				t.Fatalf("compact text lost required fields or has invalid Unicode: %q", shortened.PreviewText)
 			}
 			rows, fullRows := pinTestRows(t, shortened, format), pinTestRows(t, original, format)
@@ -222,6 +255,52 @@ func TestPinRendererCompaction(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPinRendererLegacyTextEdit(t *testing.T) {
+	for _, count := range []int{32, 47} {
+		schedule := pinTestSchedule(count)
+		for i := range schedule.Games {
+			g := &schedule.Games[i]
+			g.Title, g.Organizer = "Классика", "Квиз, плиз!"
+			if count == 32 {
+				g.Title += strings.Repeat("а", 56)
+			}
+			g.Main, g.Reserve, g.Capacity = nil, nil, 6
+			g.Status = "📋 До брони ещё 4"
+		}
+		schedule.Games[0].Organizer = strings.Repeat("а", 100)
+		before := mustRenderPin(t, schedule, PinText)
+		schedule.Games[0].Main = []string{"Аня"}
+		schedule.Games[0].Status = "📋 До брони ещё 3"
+		after := mustRenderPin(t, schedule, PinText)
+		rows := pinTestRows(t, after, PinText)
+		if !after.Compact || len(rows) != count+1 || !reflect.DeepEqual(rows, pinTestRows(t, before, PinText)) ||
+			strings.Count(after.PreviewText, "Классика") != count || !strings.Contains(after.PreviewText, "23.12 18:00") ||
+			!strings.Contains(before.PreviewText, "0/6 · Резерв 0") || !strings.Contains(after.PreviewText, "1/6 · Резерв 0") {
+			t.Fatalf("lost game, seats or buttons on edit of %d games: %s", count, after.PreviewText)
+		}
+	}
+}
+
+func TestPinRendererLegacyNewYearEdit(t *testing.T) {
+	schedule := pinTestSchedule(49)
+	for i := range schedule.Games {
+		g := &schedule.Games[i]
+		g.Title = "Классика" + strings.Repeat("а", 16)
+		g.StartsAt = schedule.PeriodStart.AddDate(0, 0, 9).Add(20*time.Hour + 30*time.Minute)
+		g.Main, g.Reserve, g.Capacity, g.ReserveEnabled = nil, nil, 6, false
+		g.Status = "✅ Бронь подтверждена"
+	}
+	before := mustRenderPin(t, schedule, PinText)
+	schedule.Games[0].Main = []string{"Аня"}
+	after := mustRenderPin(t, schedule, PinText)
+	rows := pinTestRows(t, after, PinText)
+	if len(rows) != 50 || !reflect.DeepEqual(rows, pinTestRows(t, before, PinText)) ||
+		strings.Count(after.PreviewText, "Классика") != 49 || strings.Count(after.PreviewText, "01.01.31 20:30") != 49 ||
+		!strings.Contains(after.PreviewText, "1/6 · Без резерва") {
+		t.Fatal("new year edit lost the date, roster or actions")
 	}
 }
 
@@ -243,9 +322,9 @@ func TestPinRendererTextLength(t *testing.T) {
 	if atLimit.Compact || len([]rune(atLimit.Text)) <= 4096 || len(utf16.Encode([]rune(atLimit.PreviewText))) != 4096 {
 		t.Fatal("expected the limit to count UTF-16 units after entity parsing")
 	}
-	game.Status += "&"
+	game.Status += strings.Repeat("&", 32)
 	payload, err := Render(schedule, PinText)
-	if !errors.Is(err, ErrPinOverflow) || payload != (PinPayload{}) {
+	if !errors.Is(err, ErrPinOverflow) || !reflect.DeepEqual(payload, PinPayload{}) {
 		t.Fatalf("expected overflow and no payload, got %#v, %v", payload, err)
 	}
 }
@@ -276,7 +355,7 @@ func TestPinRendererCallbackBytesAndActions(t *testing.T) {
 		})
 	}
 	schedule.Games[0].ID += "b"
-	if payload, err := Render(schedule, PinText); err == nil || payload != (PinPayload{}) {
+	if payload, err := Render(schedule, PinText); err == nil || !reflect.DeepEqual(payload, PinPayload{}) {
 		t.Fatalf("accepted a 65-byte callback: %#v, %v", payload, err)
 	}
 }
@@ -316,7 +395,7 @@ func TestPinRendererCountLimits(t *testing.T) {
 			}
 			schedule.Games = games
 			payload, err := Render(schedule, test.format)
-			if !errors.Is(err, ErrPinOverflow) || payload != (PinPayload{}) {
+			if !errors.Is(err, ErrPinOverflow) || !reflect.DeepEqual(payload, PinPayload{}) {
 				t.Fatalf("expected overflow and no payload, got %#v, %v", payload, err)
 			}
 		})

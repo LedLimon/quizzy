@@ -20,7 +20,7 @@ func TestPrebookedRoster(t *testing.T) {
 	batch := `"drafts":[{"gameId":"` + id + `","expectedVersion":1}]`
 	var p games.Preview
 	f.call(t, "POST", team+"/schedule/preview", "{"+batch+"}", 200, &p)
-	if !strings.Contains(p.PinText, "Бронь подтверждена · 0/6") {
+	if !strings.Contains(p.PinText, "Бронь подтверждена\nСостав 0/6") {
 		t.Fatal(p.PinText)
 	}
 	f.check(t, id, `SELECT NOT EXISTS(SELECT FROM captain_task WHERE game_id=$1)

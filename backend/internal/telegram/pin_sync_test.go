@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"image/jpeg"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -43,6 +44,68 @@ func message(chat, id string) string {
 
 func rejected(code int, description string) string {
 	return fmt.Sprintf(`{"ok":false,"error_code":%d,"description":%q,"parameters":{"retry_after":60}}`, code, description)
+}
+
+func TestPinPhotoDelivery(t *testing.T) {
+	schedule := telegram.PinSchedule{PeriodStart: time.Now(), MyGamesURL: "https://t.me/quiz_bot/demo?startapp=north"}
+	schedule.Games = []telegram.PinGame{{
+		ID: "one", Title: "Классика", Organizer: "60 секунд", StartsAt: schedule.PeriodStart.Add(time.Hour),
+		Status: "Пора бронировать", Capacity: 6, CanJoin: true, CanLeave: true,
+	}}
+	for _, edit := range []bool{false, true} {
+		t.Run(fmt.Sprint("edit=", edit), func(t *testing.T) {
+			count := 0
+			api := botAPI(func(r *http.Request) string {
+				count++
+				defer r.Body.Close()
+				rich := r.PostFormValue("rich_message")
+				if edit != (r.URL.Path == "/bottest/editMessageText" && r.PostFormValue("message_id") == "11") ||
+					!strings.Contains(rich, "Классика") || !strings.Contains(rich, "j:one") || !strings.Contains(rich, "l:one") {
+					t.Fatalf("wrong post: %s %s", r.URL.Path, rich)
+				}
+				if count == 1 {
+					file, _, err := r.FormFile("club60_0")
+					if err != nil || !strings.Contains(rich, `"photo":{"type":"photo","media":"attach://club60_0"}`) {
+						t.Fatalf("missing JPEG attachment: %v %s", err, rich)
+					}
+					defer file.Close()
+					if _, err := jpeg.Decode(file); err != nil {
+						t.Fatal(err)
+					}
+					return rejected(400, "Bad Request: not enough rights to send photos to the chat")
+				}
+				if strings.Contains(rich, "attach://") || r.MultipartForm != nil || !strings.Contains(rich, "60 секунд · Классика") {
+					t.Fatal("fallback must keep the text and actions without photos")
+				}
+				return message("-1", "11")
+			})
+			syncer := telegram.PinSync{
+				Client: telegram.Client{BotID: 42, Membership: telegram.Membership{Token: "test", Transport: api}},
+				Render: func(context.Context, string, *string) (telegram.PinPayload, error) {
+					return telegram.Render(schedule, telegram.PinRich)
+				},
+			}
+			job := delivery.Job{Kind: "REFRESH_PIN", ChatID: -1, Payload: []byte("{}")}
+			if edit {
+				job.PinMessageID = 11
+			}
+			req, err := syncer.Prepare(t.Context(), job)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if id, err := req.Send(t.Context()); err != nil || id != 11 || count != 2 {
+				t.Fatalf("photo fallback: id=%d calls=%d err=%v", id, count, err)
+			}
+			job.PinMessageID, job.PinHash = 11, req.PinHash
+			req, err = syncer.Prepare(t.Context(), job)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := req.Send(t.Context()); err != nil || count != 2 {
+				t.Fatal("unchanged post was resent")
+			}
+		})
+	}
 }
 
 func pinDB(t *testing.T) *pgxpool.Pool {

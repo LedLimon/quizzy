@@ -14,6 +14,7 @@ COPY web/package*.json ./
 RUN npm ci --no-audit --no-fund
 COPY web/index.html web/vite.config.ts web/tsconfig.json ./
 COPY web/src src
+COPY backend/internal/telegram/covers /backend/internal/telegram/covers
 RUN npm run build
 
 # The same immutable image runs both services. Only the proxy gets the TLS key.

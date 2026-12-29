@@ -79,6 +79,15 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     await field(page, 'Лимит мест').fill('6');
     await tap('Сохранить черновик');
     await tap('Предпросмотр · 6');
+    const previewPost = modal.getByRole('group', { name: 'Предпросмотр сообщения в Telegram' });
+    await expect(previewPost.getByText('Записаться', { exact: true })).toHaveCount(6);
+    await expect(previewPost.getByText('Выписаться', { exact: true })).toHaveCount(6);
+    await expect(previewPost.getByRole('button')).toHaveCount(0);
+    await expect(previewPost.locator('img[src*="club60"]')).toHaveCount(1);
+    await expect(previewPost.locator('img[src*="microphone"]')).toHaveCount(1);
+    await expect.poll(() => previewPost.locator('img').evaluateAll(imgs =>
+      imgs.every(img => img instanceof HTMLImageElement && img.naturalWidth === 960))).toBe(true);
+    expect(await previewPost.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
     await expect(cards.filter({ hasText: 'К публикации' })).toHaveCount(6);
     await expect(cards).toHaveCount(6);
     await expect(selected).toContainText('Состав 1/2');
@@ -106,6 +115,10 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     expect(published).toHaveLength(8);
     expect(published.every(g => g.status === 'PUBLISHED')).toBe(true);
     const post = bot.post(north.id);
+    const artwork = post.message.rich_message!.blocks.flatMap(b => b.photo ? [b.photo.media] : []);
+    expect(artwork).toEqual(['attach://club60_0', 'attach://microphone_5']);
+    expect(post.buttons.filter(b => b.text === 'Записаться')).toHaveLength(6);
+    expect(post.buttons.filter(b => b.text === 'Выписаться')).toHaveLength(6);
     expect(post.message.message_id).not.toBe(original.message.message_id);
     expect(bot.message(north.id, original.message.message_id)).toEqual(original.message);
     expect(post.text).toContain(jack);
@@ -117,8 +130,20 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     });
     expect(Date.parse(manualGame.conditions.startsAt)).toBe(Date.parse(saturday + 'T19:30:00+03:00'));
     expect(manualGame.roster.capacity).toBe(6);
+    // "60 секунд" is both an earlier game title and the organizer of the new games.
+    // Check membership by game ID, and the displayed title next to its own actions.
+    const blocks = post.message.rich_message!.blocks;
+    expect(blocks.filter(b => b.text)).toHaveLength(pub.gameIds.length);
     for (const game of published) {
-      expect(post.text.includes(game.conditions.title)).toBe(pub.gameIds.includes(game.gameId));
+      const id = game.gameId.replaceAll('-', '');
+      const row = blocks.findIndex(b => b.buttons?.some(button => button.callback_data === 'j:' + id));
+      expect(row >= 0).toBe(pub.gameIds.includes(game.gameId));
+      if (row < 0) continue;
+      const parts = blocks[row - 1].text;
+      expect(Array.isArray(parts) && parts[0]).toEqual({
+        type: 'bold', text: expect.stringContaining(game.conditions.title),
+      });
+      expect(blocks[row].buttons?.map(b => b.callback_data)).toEqual(['j:' + id, 'l:' + id]);
     }
     expect(bot.calls.slice(start).filter(c => c.method === 'sendRichMessage')).toHaveLength(1);
     expect(bot.calls.slice(start).filter(c => c.method === 'editMessageText')).toHaveLength(0);

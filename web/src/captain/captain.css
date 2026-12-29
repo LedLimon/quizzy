@@ -59,6 +59,38 @@ dialog.captain {
   max-height: 45dvh;
   overflow-y: auto;
 }
+.post-preview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
+  margin-inline: -8px;
+  padding: 8px;
+  background: var(--base);
+  border-radius: 16px;
+  font-size: .94rem;
+  line-height: 1.36;
+  overflow-wrap: anywhere;
+}
+.post-game { display: grid; gap: 9px; }
+.post-game + .post-game { margin-top: 10px; }
+.post-game img { display: block; width: 100%; height: auto; border-radius: 10px; }
+.post-copy { padding-inline: 5px; white-space: pre-wrap; }
+.post-copy p:first-child { font-size: 1.08rem; line-height: 1.18; letter-spacing: -.02em; }
+.post-copy p + p { margin-top: 4px; }
+.post-copy p:nth-last-child(2) { margin-top: 10px; }
+.post-actions { display: flex; gap: 6px; }
+.post-actions span, .post-app {
+  flex: 1;
+  min-width: 0;
+  border-radius: 9px;
+  text-align: center;
+  background: light-dark(#dfeaf9, #293e59);
+  color: light-dark(#1564af, #a5d6ff);
+  padding: 10px 3px;
+  font-size: .85rem;
+  font-weight: 650;
+}
+.post-actions span:first-child:not(:only-child) { background: #158253; color: white; }
 .cap-game summary { cursor: pointer; color: var(--muted); }
 .cap-primary, .cap-danger { color: var(--paper); background: var(--brand); padding: 12px; font-weight: 700; }
 .cap-danger { background: var(--danger); }

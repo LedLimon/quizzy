@@ -7,6 +7,38 @@ import { when } from './time';
 type Game = Schema['Game'];
 export type SelectedPreview = Schema['Preview'] & { pinSize: NonNullable<Schema['Preview']['pinSize']> };
 
+// Use the very same JPEG files as the bot, including the captain's choice of art.
+const covers = import.meta.glob<string>('../../../backend/internal/telegram/covers/*.jpg', {
+  eager: true, import: 'default', query: '?url',
+});
+
+function ActionRow({ labels }: { labels?: string[] }) {
+  if (!labels?.length) return null;
+  return <div className="post-actions">
+    {labels.map(label => <span key={label}>{label}</span>)}
+  </div>;
+}
+
+function PostPreview({ preview }: { preview: SelectedPreview }) {
+  const cards = preview.pinCards;
+  if (!cards?.length) return <p className="cap-message">{preview.pinText}</p>;
+  const rich = preview.pinSize.format === 'rich';
+  return <div className="post-preview" role="group" aria-label="Предпросмотр сообщения в Telegram">
+    {cards.map(({ cover, lines, buttons }, index) => {
+      const src = cover && covers[`../../../backend/internal/telegram/covers/${cover}.jpg`];
+      return <div className="post-game" key={index}>
+        {src && <img src={src} width="960" height="240" alt={preview.games[index].conditions.organizer ?? ''} />}
+        <div className="post-copy">
+          {lines.map(({ bold, text }, i) => <p key={i}>{bold && <strong>{bold}</strong>}{text}</p>)}
+        </div>
+        {rich && <ActionRow labels={buttons} />}
+      </div>;
+    })}
+    {!rich && cards.map((card, i) => <ActionRow key={i} labels={card.buttons} />)}
+    <div className="post-app">Мои игры ↗</div>
+  </div>;
+}
+
 export function overlaps(game: Game, games: Game[]) {
   const start = (g: Game) => Date.parse(g.conditions.startsAt);
   const end = (g: Game) => g.conditions.endsAt ? Date.parse(g.conditions.endsAt) : start(g) + 10800000;
@@ -68,7 +100,7 @@ export function SchedulePreview({ preview, published, publish }: {
       <small>{preview.compact ? 'Компактный' : 'Полный'} · {size.format === 'rich' ? 'Rich' : 'Текст'}
         {' · '}{size.used} из {size.limit}</small>
       {preview.warnings.map((message, i) => <p key={i} className="warning">{message}</p>)}
-      <p className="cap-message">{preview.pinText}</p>
+      <PostPreview preview={preview} />
     </section>
     {preview.games.map(game => <article className="cap-panel cap-game" key={game.gameId}>
       <strong>К публикации</strong>

@@ -3,6 +3,7 @@
 !backend/go.sum
 !backend/cmd/**/*.go
 !backend/internal/**/*.go
+!backend/internal/telegram/covers/*.jpg
 !backend/migrations/*.go
 !backend/migrations/*.sql
 !web/package*.json

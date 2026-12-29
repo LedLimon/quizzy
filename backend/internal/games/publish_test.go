@@ -74,13 +74,29 @@ func checkPublication(t *testing.T, s gameFixture, published, jobs, revision int
 	}
 }
 
+func TestPreviewEdition(t *testing.T) {
+	s := setupGames(t)
+	var ids []string
+	for _, tc := range []struct{ title, number string }{
+		{"Квиз №10", "1"},
+		{"Другая #   5", "№5"},
+	} {
+		body := strings.Replace(draftBody, `"title":"Кино"`, fmt.Sprintf(`"title":%q,"number":%q`, tc.title, tc.number), 1)
+		ids = append(ids, createGame(t, s, command(body)).Game.ID)
+	}
+	p := preview(t, s, ids...)
+	if !strings.Contains(p.PinText, "Квиз №10 №1\n") || !strings.Contains(p.PinText, "Другая # 5\n") {
+		t.Fatalf("incorrect edition suffix: %s", p.PinText)
+	}
+}
+
 func TestPublishWeek(t *testing.T) {
 	s := setupGames(t)
 	ctx := t.Context()
 	first := createGame(t, s, command(draftBody)).Game
 	single := preview(t, s, first.ID)
 	if single.TeamID != testutil.North || single.TeamName != "Север" || single.PreviewVersion == "" || len(single.Games) != 1 ||
-		single.Games[0].Status != "DRAFT" || !strings.Contains(single.PinText, "01.01 00:30 · Кино") ||
+		single.Games[0].Status != "DRAFT" || !strings.Contains(single.PinText, "Кино\n📅 Пт, 1 января 2027 · 00:30") ||
 		strings.Contains(single.PinText, *first.Note) || single.Warnings == nil {
 		t.Fatalf("unexpected preview: %+v", single)
 	}
