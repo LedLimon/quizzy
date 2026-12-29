@@ -36,7 +36,7 @@ func reconcile(ctx context.Context, tx pgx.Tx, teamID, gameID string, previousMi
 	if err := g.Counts(ctx, tx); err != nil {
 		return err
 	}
-	if g.Capacity < g.Roster.MainCount {
+	if g.Capacity < g.OccupiedSeats() {
 		return ErrCapacity
 	}
 	if !g.Waitlist && g.Roster.WaitingCount > 0 {
@@ -46,10 +46,10 @@ func reconcile(ctx context.Context, tx pgx.Tx, teamID, gameID string, previousMi
 	if !bookingChanged && g.Minimum != previousMinimum && g.Minimum > g.Roster.Capacity {
 		return ErrMinimumAboveSeats
 	}
-	if err := g.Promote(ctx, tx); err != nil {
+	if err := g.Allocate(ctx, tx); err != nil {
 		return err
 	}
-	if g.PromotionCount() > 0 {
+	if g.Allocated() {
 		if _, err := tx.Exec(ctx, `UPDATE game SET roster_version=roster_version+1
 			WHERE team_id=$1 AND id=$2`, teamID, gameID); err != nil {
 			return err

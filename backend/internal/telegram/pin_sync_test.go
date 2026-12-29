@@ -399,7 +399,7 @@ func TestPinSyncRoster(t *testing.T) {
 	testutil.TwoTeams(t, pool)
 	var gameID string
 	err := pool.QueryRow(ctx, `INSERT INTO game(team_id,title,starts_at,time_zone,details,min_to_book,capacity,waitlist_enabled,reminders,status)
-        VALUES ($1,'Квиз & сон',now()+interval '1 day','Europe/Moscow','{}',2,2,true,'{}','PUBLISHED') RETURNING id`, testutil.North).Scan(&gameID)
+        VALUES ($1,'Квиз & сон',now()+interval '2 days','Europe/Moscow','{}',2,2,true,'{}','PUBLISHED') RETURNING id`, testutil.North).Scan(&gameID)
 	if err != nil {
 		t.Fatal(err)
 	}
