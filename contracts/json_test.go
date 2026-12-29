@@ -77,6 +77,7 @@ func TestWireJSON(t *testing.T) {
 	for name, value := range map[string]any{
 		"last-seat":       new(registrationChange),
 		"waitlist":        new(registrationChange),
+		"late-waitlist":   new(registrationChange),
 		"left":            new(registrationChange),
 		"offer-accepted":  new(registrationChange),
 		"offer-declined":  new(registrationChange),

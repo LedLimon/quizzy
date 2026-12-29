@@ -26,7 +26,6 @@ export function GameManagement({ api, detail, members, submit, edit, cancel, ref
   const path = { teamId, gameId };
   const [rosterOpen, setRosterOpen] = useState(false);
   const [remind, setRemind] = useState(false);
-  const conflict = roster.mainCount > roster.capacity;
 
   return <>
     <div className="cap-overview">
@@ -40,10 +39,6 @@ export function GameManagement({ api, detail, members, submit, edit, cancel, ref
       </div>
       <small>Желаемый лимит · {management.capacity}</small>
     </div>
-    {conflict && <div className="cap-warning">
-      <strong>{roster.mainCount} в составе, подтверждено {roster.capacity} мест</strong>
-      <p>Записи сохранены. Договоритесь о дополнительных местах и обновите бронь или согласуйте снятие игрока в разделе «Состав».</p>
-    </div>}
     <div className="cap-weeks">
       <button aria-pressed={!rosterOpen} onClick={() => setRosterOpen(false)}>Бронь</button>
       <button aria-pressed={rosterOpen} onClick={() => setRosterOpen(true)}>Состав</button>

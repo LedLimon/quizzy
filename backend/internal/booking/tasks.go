@@ -74,11 +74,11 @@ func readTask(row pgx.Row) (Task, error) {
 	var t Task
 	var allowed bool
 	var data struct {
-		MainCount, Minimum, ConfirmedSeats int
-		Message                            string
-		RuleID                             string
-		Urgent                             bool
-		SourceChange                       json.RawMessage
+		MainCount, Minimum int
+		Message            string
+		RuleID             string
+		Urgent             bool
+		SourceChange       json.RawMessage
 	}
 	err := row.Scan(&t.ID, &t.TeamID, &t.GameID, &t.AssigneeID, &t.Kind, &t.Status, &t.Version, &t.DueAt, &data, &allowed)
 	if err != nil {
@@ -105,9 +105,6 @@ func readTask(row pgx.Row) (Task, error) {
 		}
 	case "BOOK_NOW":
 		t.Message = fmt.Sprintf("В составе %d. Пора бронировать", data.MainCount)
-	case "SEAT_CONFLICT":
-		t.Message = fmt.Sprintf("%d в составе, подтверждено %d мест. Уточни бронь или состав", data.MainCount, data.ConfirmedSeats)
-		t.Urgent = true
 	case "LOW_ROSTER":
 		t.Message = fmt.Sprintf("В составе %d при минимуме %d. Проверь число мест", data.MainCount, data.Minimum)
 		if t.Status == "OPEN" {
@@ -124,8 +121,7 @@ func readTask(row pgx.Row) (Task, error) {
 
 var ErrDecision = errors.New("decision unavailable for this task")
 
-// Only advisory tasks can be acknowledged directly. A continuing seat
-// conflict must be resolved by changing the booking or the actual lineup.
+// Only advisory tasks can be acknowledged directly.
 func Resolve(ctx context.Context, tx pgx.Tx, a Actor, t Task, r Resolution) (Task, error) {
 	if !slices.Contains(t.Decisions, r.Decision) {
 		return Task{}, ErrDecision

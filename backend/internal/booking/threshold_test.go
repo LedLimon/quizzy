@@ -326,34 +326,34 @@ func TestThreshold(t *testing.T) {
 			AND (SELECT queue_seq FROM registration WHERE game_id=$1 AND status='WAITLIST')=9 FROM game WHERE id=$1`)
 	})
 
-	t.Run("A22 seven in six seats preserves registrations until exit", func(t *testing.T) {
+	t.Run("A22 late confirmation keeps all seven and admits new players to the waitlist", func(t *testing.T) {
 		id := f.publish(t, 8)
 		r := f.join(t, id, 7)
 		for _, p := range []int{8, 10, 11, 12, 13, 14} {
 			f.join(t, id, p)
 		}
+		before := f.detail(t, id)
 		d := f.set(t, id, 2, "CONFIRMED", "6")
-		if d.Game.Actions.CanJoin || d.Game.Roster.MainCount != 7 || d.Game.Roster.Capacity != 6 || len(d.Lineup.Main) != 7 || d.Game.RosterVersion != 7 {
-			t.Fatalf("conflict: %+v", d)
+		f.task(t, id, "")
+		sameLineup := slices.EqualFunc(d.Lineup.Main, before.Lineup.Main, func(a, b games.Participant) bool {
+			return a.RegistrationID == b.RegistrationID
+		})
+		if !d.Game.Actions.CanJoin || d.Game.Roster != (games.Roster{MainCount: 7, Capacity: 6}) ||
+			d.Game.RosterVersion != before.Game.RosterVersion || !sameLineup {
+			t.Fatalf("late booking: %+v", d)
 		}
-		task := f.task(t, id, "SEAT_CONFLICT")
-		if len(task.Decisions) != 0 || !strings.Contains(task.Message, "7 в составе, подтверждено 6 мест") {
-			t.Fatalf("conflict task: %+v", task)
+		f.check(t, id, `SELECT NOT EXISTS (SELECT FROM delivery_job WHERE game_id=$1 AND kind IN ('SEAT_CONFLICT','SEAT_REMOVED'))`)
+		f.patch(t, id, `"capacity":6`, 409)
+		waiter := f.join(t, id, 17)
+		if waiter.Status != "WAITLIST" || *waiter.Position != 1 {
+			t.Fatal("late confirmation bypassed the waitlist")
 		}
-		f.call(t, "POST", team+"/tasks/"+task.ID+"/resolve", `{"expectedVersion":1,"decision":"DISMISS"}`, 422, nil)
-		f.closed(t, id)
-		if got := f.leave(t, id, 7, r); got.Roster.MainCount != 6 || got.BookingStatus != "CONFIRMED" {
+		if got := f.leave(t, id, 7, r); got.Roster.MainCount != 6 || got.Roster.WaitingCount != 1 || got.BookingStatus != "CONFIRMED" {
 			t.Fatalf("exit: %+v", got)
 		}
 		f.task(t, id, "")
-		waiter := f.join(t, id, 17)
-		if waiter.Status != "WAITLIST" {
-			t.Fatal("lost seat limit after conflict")
-		}
 		f.set(t, id, 3, "CONFIRMED", "5")
-		if next := f.task(t, id, "SEAT_CONFLICT"); next.ID == task.ID {
-			t.Fatal("reused a resolved conflict")
-		}
+		f.task(t, id, "")
 		f.check(t, id, `SELECT count(*)=1 FROM registration WHERE game_id=$1 AND status='WAITLIST'`)
 		d = f.set(t, id, 4, "CONFIRMED", "7")
 		if len(d.Lineup.Main) != 7 || d.Lineup.Main[6].RegistrationID != waiter.ID {

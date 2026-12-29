@@ -126,7 +126,7 @@ func (s Service) Join(ctx context.Context, cmd JoinCommand) (RosterResult, error
 }
 
 func (g *game) join(ctx context.Context, tx pgx.Tx, add *Addition, preview bool) error {
-	if g.BookingStatus == "DECLINED" || g.Roster.MainCount > g.Roster.Capacity {
+	if g.BookingStatus == "DECLINED" {
 		return ErrClosed
 	}
 	member, guest, inviter := g.memberID, "", ""
@@ -198,7 +198,7 @@ func (s Service) Leave(ctx context.Context, cmd LeaveCommand) (RosterResult, err
 		if !directCallback && cmd.ExpectedStatus != "MAIN" && cmd.ExpectedStatus != "WAITLIST" {
 			return RosterResult{}, ErrInvalid
 		}
-	case "BY_REQUEST", "SEAT_CONFLICT", "DUPLICATE", "OTHER":
+	case "BY_REQUEST", "DUPLICATE", "OTHER":
 		op = "removeRegistration"
 	default:
 		return RosterResult{}, ErrInvalid

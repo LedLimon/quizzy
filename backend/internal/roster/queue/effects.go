@@ -137,12 +137,6 @@ func (g *Game) SaveRoster(ctx context.Context, tx pgx.Tx, userID string, before 
 		return err
 	}
 
-	if g.Reason == "SEAT_CONFLICT" && g.Registration != nil {
-		id := g.Registration.ID
-		if err := g.enqueue(ctx, tx, "SEAT_REMOVED", "seat-removed:"+id, map[string]string{"registrationId": id}); err != nil {
-			return err
-		}
-	}
 	return g.EnqueuePromotions(ctx, tx)
 }
 

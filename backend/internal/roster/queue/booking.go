@@ -16,9 +16,6 @@ func (g *Game) BookingTasks(ctx context.Context, tx pgx.Tx, warnOnShortfall bool
 	switch {
 	case g.BookingStatus == "DECLINED":
 		kind = "BOOKING_DECLINED"
-	case g.Roster.MainCount > g.Roster.Capacity:
-		kind = "SEAT_CONFLICT"
-		data["confirmedSeats"] = g.Roster.Capacity
 	case g.Prebooked && !g.PrebookingChecked:
 		// The day-before worker owns the first shortfall check.
 	case g.Roster.MainCount < min(g.Minimum, g.Roster.Capacity):
@@ -30,7 +27,7 @@ func (g *Game) BookingTasks(ctx context.Context, tx pgx.Tx, warnOnShortfall bool
 	_, err := tx.Exec(ctx, `
 		UPDATE captain_task SET status='DONE', version=version+1, updated_at=clock_timestamp()
 		WHERE team_id=$1 AND game_id=$2 AND status='OPEN' AND kind<>$3
-			AND kind IN ('BOOK_NOW','LOW_ROSTER','SEAT_CONFLICT','BOOKING_DECLINED')`,
+			AND kind IN ('BOOK_NOW','LOW_ROSTER','BOOKING_DECLINED')`,
 		g.TeamID, g.GameID, kind)
 	if err != nil || kind == "" {
 		return err

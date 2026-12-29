@@ -110,8 +110,7 @@ func (g scheduledGame) scheduleEntry(a actor, lineup Lineup, now time.Time) (Gam
 	game.Estimate = EstimatePrice(g.Price, game.Roster.MainCount)
 	game.BookingAtRisk = g.BookingStatus == "NOT_REQUESTED" && g.BookingDeadlineAt != nil && !g.BookingDeadlineAt.After(now)
 	future := !g.Frozen && g.StartsAt.After(now)
-	join := future && g.BookingStatus != "DECLINED" && (game.Roster.MainCount < game.Roster.Capacity ||
-		game.Roster.MainCount == game.Roster.Capacity && g.WaitlistEnabled)
+	join := future && g.BookingStatus != "DECLINED" && (game.Roster.MainCount < game.Roster.Capacity || g.WaitlistEnabled)
 	if g.Status == "PUBLISHED" {
 		game.Actions.CanCancel = game.Actions.CanManage && g.end().After(now)
 		game.Actions.CanRemind = game.Actions.CanManage && future && g.BookingStatus != "DECLINED"
