@@ -59,8 +59,8 @@ func (g *Game) Allocate(ctx context.Context, tx pgx.Tx) error {
 	return g.promote(ctx, tx, waiting, free, now)
 }
 
-// AcceptOffer uses the same promotion number and delivery as automatic
-// allocation, but only for the invitation checked under the game lock.
+// Retain the promotion number, but edit the invitation instead of sending
+// a second mention when the seat was explicitly accepted.
 func (g *Game) AcceptOffer(ctx context.Context, tx pgx.Tx, offerID string, now time.Time) error {
 	const selected = `WITH waiting AS (
 		SELECT id FROM registration WHERE team_id=$1 AND game_id=$2
@@ -137,7 +137,7 @@ func (g *Game) SaveRoster(ctx context.Context, tx pgx.Tx, userID string, before 
 		return err
 	}
 
-	return g.EnqueuePromotions(ctx, tx)
+	return g.EnqueueAllocations(ctx, tx)
 }
 
 func (g *Game) RefreshPin(ctx context.Context, tx pgx.Tx, chatID int64) error {
@@ -172,9 +172,21 @@ func (g *Game) enqueue(ctx context.Context, tx pgx.Tx, kind, key string, payload
 	})
 }
 
-func (g *Game) EnqueuePromotions(ctx context.Context, tx pgx.Tx) error {
+func (g *Game) EnqueueAllocations(ctx context.Context, tx pgx.Tx) error {
+	for _, o := range g.offered {
+		if err := g.enqueue(ctx, tx, "SEAT_OFFER", "seat-offer:"+o.ID, o); err != nil {
+			return err
+		}
+	}
 	for _, p := range g.promoted {
-		if err := g.enqueue(ctx, tx, "PROMOTED", delivery.PromotionKey(p.ID, p.Number), p); err != nil {
+		event := struct {
+			promotion
+			OfferID string `json:"offerId,omitempty"`
+		}{promotion: p}
+		if g.Action == "OFFER_ACCEPTED" {
+			event.OfferID = g.OfferID
+		}
+		if err := g.enqueue(ctx, tx, "PROMOTED", delivery.PromotionKey(p.ID, p.Number), event); err != nil {
 			return err
 		}
 	}

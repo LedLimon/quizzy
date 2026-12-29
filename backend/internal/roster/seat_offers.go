@@ -64,21 +64,18 @@ func (s Service) SeatOffers(ctx context.Context, cmd Command) ([]SeatOffer, erro
 // inactive inviter never grants a different manager the right to answer.
 func (g *game) readOffers(ctx context.Context, tx pgx.Tx, target *string) ([]SeatOffer, error) {
 	query := `
-		SELECT r.seat_offer_id, r.id, r.seat_offered_at, r.guest_name, m.id, m.display_name,
+		SELECT r.seat_offer_id, r.id, r.seat_offered_at, r.guest_name, m.member_id, m.display_name,
 			(SELECT count(*) FROM registration earlier WHERE earlier.game_id=r.game_id
 				AND earlier.team_id=r.team_id AND earlier.seat_offer_id IS NOT NULL AND earlier.queue_seq<r.queue_seq)
 		FROM registration r
-		JOIN game g ON g.team_id=r.team_id AND g.id=r.game_id
-		LEFT JOIN team_member m ON m.team_id=r.team_id AND m.active
-			AND m.id=coalesce(r.member_id,r.invited_by,g.captain_id)
-			AND (r.member_id IS NOT NULL OR r.invited_by IS NOT NULL OR current_captain(g,m))
+		LEFT JOIN registration_responsible m ON m.registration_id=r.id
 		WHERE r.team_id=$1 AND r.game_id=$2 AND r.status='WAITLIST' AND r.seat_offer_id IS NOT NULL`
 	args := []any{g.TeamID, g.GameID}
 	if target != nil {
 		query += " AND r.seat_offer_id=$3 FOR UPDATE OF r"
 		args = append(args, *target)
 	} else {
-		query += " AND ($3 OR m.id=$4) ORDER BY r.queue_seq"
+		query += " AND ($3 OR m.member_id=$4) ORDER BY r.queue_seq"
 		args = append(args, g.canManage, g.memberID)
 	}
 	rows, err := tx.Query(ctx, query, args...)
