@@ -19,6 +19,11 @@ function settings(city: string): Schema['Settings'] {
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 const dialog = (page: Page) => page.getByRole('dialog');
+function gate() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(done => { resolve = done; });
+  return { promise, resolve };
+}
 async function fits(page: Page) {
   expect(await dialog(page).evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
 }
@@ -181,6 +186,172 @@ test('по ссылке новой команды можно сразу откр
   await button(page, 'Назначить капитанов').tap();
   await expect(dialog(page)).toContainText('Выбрано 0 из 1');
   expect(writes).toHaveLength(0);
+});
+
+test('первый вход: обновление из чата сохраняет исключения и не выдаёт права новым игрокам', async ({ page }) => {
+  await page.clock.install();
+  const { profile, writes } = await start(page);
+  profile.suggestedTeamId = south.teamId;
+  await page.route('**/api/v1/me/games', route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  // Imported players have the same API fields as players who opened Quizzy.
+  const imported = { memberId: '00000000-0000-4000-8000-000000000033', displayName: 'Нина', role: 'PLAYER', version: 1 };
+  const people = [
+    { memberId: south.memberId, displayName: 'Дима', role: 'ADMIN', version: 1 },
+    imported,
+    { memberId: 'excluded', displayName: 'Петя', role: 'PLAYER', version: 3 },
+    { memberId: 'bot', displayName: 'Бот', role: 'PLAYER', version: 1, isBot: true },
+  ];
+  await page.route('**/teams/' + south.teamId + '/members', route => {
+    const req = route.request();
+    if (req.method() === 'GET') return route.fulfill({ json: { items: people } });
+    expect(req.method()).toBe('PATCH');
+    expect(req.headers()['x-csrf-token']).toBe(csrfToken);
+    writes.push({ team: south.teamId, method: req.method(), path: 'members', body: req.postDataJSON(),
+      key: req.headers()['idempotency-key'] });
+    Object.assign(imported, { role: 'CAPTAIN', version: 2 });
+    return route.fulfill({ json: { items: [imported] } });
+  });
+  await page.reload();
+  await button(page, 'Назначить капитанов · Мосты').tap();
+  await expect(dialog(page)).toContainText('Telegram может показать не всех');
+  await expect(dialog(page)).toContainText('открыть ссылку команды');
+  await expect(dialog(page)).toContainText('Выбрано 0 из 2');
+  await button(page, 'Выбрать всех').tap();
+  const check = (name: string) => dialog(page).getByRole('checkbox', { name });
+  await check('Петя').uncheck();
+  people.unshift({ memberId: 'new', displayName: 'Аня', role: 'PLAYER', version: 1 });
+  await page.clock.runFor(10000);
+  await expect(check('Аня')).not.toBeChecked();
+  await expect(check('Петя')).not.toBeChecked();
+  await expect(check('Нина')).toBeChecked();
+  await expect(dialog(page)).toContainText('Выбрано 1 из 3');
+  await fits(page);
+  await button(page, 'Проверить изменения · 1').tap();
+  await expect(dialog(page)).toContainText('Станут капитанами · 1');
+  await expect(dialog(page)).toContainText('Нина');
+  expect(writes).toHaveLength(0);
+  await button(page, 'Подтвердить').tap();
+  await expect(dialog(page)).toContainText('Список капитанов сохранён');
+  expect(writes).toEqual([{ team: south.teamId, path: 'members', method: 'PATCH', key: expect.any(String),
+    body: { changes: [{ memberId: imported.memberId, expectedVersion: 1, role: 'CAPTAIN' }] } }]);
+  await button(page, '‹ Мои игры').tap();
+  await button(page, 'Все игры').tap();
+  await page.getByLabel('Команда', { exact: true }).selectOption(north.teamId);
+  await button(page, 'Настройки').tap();
+  await button(page, 'Участники и роли').tap();
+  await expect(dialog(page)).toContainText('Юля');
+  await expect(dialog(page)).not.toContainText('Нина');
+});
+
+test('настройки: пустой ответ, сбой и долгая загрузка не блокируют известный список', async ({ page }) => {
+  await page.clock.install();
+  const { writes } = await start(page);
+  await page.getByLabel('Команда', { exact: true }).selectOption(south.teamId);
+  await button(page, 'Настройки').tap();
+  await button(page, 'Участники и роли').tap();
+  await expect(page.getByLabel('Роль · Юля')).toBeVisible();
+  const path = '**/teams/' + south.teamId + '/members';
+  const self = { memberId: south.memberId, displayName: 'Дима', role: 'ADMIN', version: 1 };
+  const player = { memberId: 'p', displayName: 'Петя', role: 'PLAYER', version: 1 };
+  const people = [self, player];
+  await page.route(path, route => route.fulfill({ json: { items: people } }));
+  await page.clock.runFor(10000);
+  await expect(page.getByLabel('Роль · Петя')).toBeVisible();
+  await page.route(path, route => route.fulfill({ json: { items: [] } }), { times: 1 });
+  const empty = page.waitForResponse(path);
+  await dialog(page).getByRole('button', { name: 'Назначить капитанов' }).tap();
+  await empty;
+  const check = page.getByRole('checkbox', { name: 'Петя' });
+  await check.check();
+  await page.route(path, route => route.fulfill({ status: 500, json: { code: 'INTERNAL_ERROR' } }), { times: 1 });
+  await button(page, 'Обновить список').tap();
+  await expect(dialog(page)).toContainText('Не удалось обновить список');
+  await expect(check).toBeChecked();
+  const slow = gate();
+  await page.route(path, async route => {
+    await slow.promise;
+    await route.fulfill({ json: { items: [self] } });
+  }, { times: 1 });
+  const pending = page.waitForRequest(path);
+  await button(page, 'Обновить список').tap();
+  await pending;
+  await button(page, 'Проверить изменения · 1').tap();
+  await expect(button(page, 'Подтвердить')).toBeEnabled();
+  slow.resolve();
+  await expect(dialog(page).getByRole('alert')).toContainText('Проверьте выбор');
+  await expect(button(page, 'Подтвердить')).toHaveCount(0);
+  await expect(dialog(page)).toContainText('Пока нет участников');
+  expect(writes).toHaveLength(0);
+});
+
+test('запоздалый ответ и выбор не переходят в другую команду или повторно открытый экран', async ({ page }) => {
+  const { profile, writes } = await start(page);
+  profile.teams[0] = { ...north, role: 'ADMIN', canChangeRoles: true };
+  await page.reload();
+  await button(page, 'Все игры').tap();
+  await button(page, 'Назначить капитанов').tap();
+  await button(page, 'Выбрать всех').tap();
+  const path = '**/teams/' + north.teamId + '/members';
+  const slow = gate();
+  const sent = gate();
+  await page.route(path, async route => {
+    await slow.promise;
+    await route.fulfill({ json: { items: [{ memberId: 'late', displayName: 'Поздний', role: 'PLAYER', version: 1 }] } });
+    sent.resolve();
+  }, { times: 1 });
+  const pending = page.waitForRequest(path);
+  await button(page, 'Обновить список').tap();
+  await pending;
+  await button(page, '‹ Все игры').tap();
+  await page.getByLabel('Команда', { exact: true }).selectOption(south.teamId);
+  await button(page, 'Назначить капитанов').tap();
+  await expect(dialog(page)).toContainText('Выбрано 0 из 1');
+  slow.resolve();
+  await sent.promise;
+  await expect(dialog(page)).toContainText('Мосты');
+  await expect(page.getByRole('checkbox', { name: 'Юля' })).not.toBeChecked();
+  await expect(dialog(page)).not.toContainText('Поздний');
+  await button(page, '‹ Все игры').tap();
+  await page.getByLabel('Команда', { exact: true }).selectOption(north.teamId);
+  await button(page, 'Назначить капитанов').tap();
+  await expect(dialog(page)).toContainText('Выбрано 0 из 1');
+  expect(writes).toHaveLength(0);
+});
+
+test('при отказе в доступе во время проверки изменений выбор закрывается', async ({ page }) => {
+  await page.clock.install();
+  const { writes } = await start(page);
+  await page.getByLabel('Команда', { exact: true }).selectOption(south.teamId);
+  await button(page, 'Назначить капитанов').tap();
+  await button(page, 'Выбрать всех').tap();
+  await button(page, 'Проверить изменения · 1').tap();
+  await page.route('**/teams/' + south.teamId + '/members', route =>
+    route.fulfill({ status: 403, json: { code: 'ROLE_REQUIRED' } }));
+  await page.clock.runFor(10000);
+  await expect(page.getByRole('alert')).toContainText('Нет доступа');
+  await expect(dialog(page)).toHaveCount(0);
+  expect(writes).toHaveLength(0);
+});
+
+test('недоступная проверка членства не подтверждает выдачу и не повторяет её при входе', async ({ page }) => {
+  await start(page);
+  await page.getByLabel('Команда', { exact: true }).selectOption(south.teamId);
+  await button(page, 'Назначить капитанов').tap();
+  await button(page, 'Выбрать всех').tap();
+  await button(page, 'Проверить изменения · 1').tap();
+  let attempts = 0;
+  await page.route('**/teams/' + south.teamId + '/members', route => {
+    if (route.request().method() === 'GET') return route.fallback();
+    attempts++;
+    return route.fulfill({ status: 503, json: { code: 'MEMBERSHIP_UNAVAILABLE' } });
+  });
+  await button(page, 'Подтвердить').tap();
+  await expect(page.getByRole('alert')).toContainText('Не удалось проверить членство');
+  await expect(dialog(page)).toHaveCount(0);
+  await button(page, 'Повторить').tap();
+  await button(page, 'Назначить капитанов').tap();
+  await expect(dialog(page)).toContainText('Выбрано 0 из 1');
+  expect(attempts).toBe(1);
 });
 
 test('администратор выбирает всех с исключениями и видит изменения до сохранения', async ({ page }) => {

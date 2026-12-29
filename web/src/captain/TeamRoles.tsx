@@ -3,32 +3,56 @@ import type { Schema } from '../api/client';
 
 export const roles = { ADMIN: 'Администратор', CAPTAIN: 'Капитан', PLAYER: 'Игрок' };
 
-const memberHint = 'Если кого-то не хватает, попросите его открыть Quizzy по ссылке команды после /setup или через «Мои игры» в чате.';
+const memberHint = 'Если кого-то нет, попросите его открыть ссылку команды или нажать «Мои игры» в чате. Тем, кто уже в списке, ничего делать не нужно.';
+
+// Telegram bots are filtered at import. Also reject an explicitly flagged record.
+function isPerson(member: Schema['Member']) {
+  return !('isBot' in member && member.isBot);
+}
+
+// Keep focus on the administrator's current control across background reads.
+function focusOnce(element: HTMLElement | null) {
+  element?.focus();
+}
 
 export function CaptainPicker({ members, refresh, save }: {
   members: Schema['Member'][];
   refresh: () => void;
   save: (body: Schema['CaptainChanges']) => void;
 }) {
-  const people = members.flatMap(({ memberId, displayName, role, version }) =>
+  const people = members.filter(isPerson).flatMap(({ memberId, displayName, role, version }) =>
     version && (role === 'PLAYER' || role === 'CAPTAIN')
       ? [{ memberId, displayName, current: role === 'CAPTAIN', version }] : []);
-  const [selected, setSelected] = useState(() => new Set(people.filter(p => p.current).map(p => p.memberId)));
-  const [review, setReview] = useState(false);
-  const changed = people.filter(p => selected.has(p.memberId) !== p.current);
+  type Candidate = typeof people[number];
+  // Store only explicit edits. A fresh snapshot supplies the defaults for everyone else.
+  const [edits, setEdits] = useState(new Map<string, Candidate>());
+  const [step, setStep] = useState<'choose' | 'review' | 'stale'>('choose');
+  const changed = people.filter(p => {
+    const edit = edits.get(p.memberId);
+    return edit && edit.version === p.version && edit.current === p.current && edit.displayName === p.displayName;
+  });
+  if (changed.length !== edits.size) {
+    setEdits(new Map(changed.map(p => [p.memberId, p])));
+    setStep('stale');
+  }
+  const checked = (p: Candidate) => p.current !== edits.has(p.memberId);
+  const count = people.filter(checked).length;
 
-  function toggle(id: string) {
-    const next = new Set(selected);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    setSelected(next);
+  function toggle(person: Candidate) {
+    const next = new Map(edits);
+    if (!next.delete(person.memberId)) next.set(person.memberId, person);
+    setEdits(next);
   }
 
-  if (review) {
+  function selectAll(selected: boolean) {
+    setEdits(new Map(people.filter(p => p.current !== selected).map(p => [p.memberId, p])));
+  }
+
+  if (step === 'review') {
     const added = changed.filter(p => !p.current).map(p => p.displayName);
     const removed = changed.filter(p => p.current).map(p => p.displayName);
     return <>
-      <h2 tabIndex={-1} ref={el => el?.focus()}>Проверьте изменения</h2>
+      <h2 tabIndex={-1} ref={focusOnce}>Проверьте изменения</h2>
       {added.length > 0 && <section className="cap-panel">
         <strong>Станут капитанами · {added.length}</strong><p>{added.join(', ')}</p>
       </section>}
@@ -39,33 +63,35 @@ export function CaptainPicker({ members, refresh, save }: {
       <button className="cap-primary" onClick={() => save({ changes: changed.map(p => ({
         memberId: p.memberId, expectedVersion: p.version, role: p.current ? 'PLAYER' : 'CAPTAIN',
       })) })}>Подтвердить</button>
-      <button onClick={() => setReview(false)}>Вернуться к выбору</button>
+      <button onClick={() => setStep('choose')}>Вернуться к выбору</button>
     </>;
   }
 
   return <>
     <p>Капитаны могут создавать и публиковать игры, вести все игры команды и менять её настройки.</p>
-    <small>Администраторы уже имеют эти права. Только они меняют роли. Новые участники останутся игроками.</small>
+    <small>Только администраторы меняют роли. Новые участники останутся игроками.</small>
+    {step === 'stale' && <p role="alert" tabIndex={-1} ref={focusOnce}>
+      Состав или роли изменились. Проверьте выбор ещё раз.
+    </p>}
     {people.length > 0 ? <>
-      <strong>Выбрано {selected.size} из {people.length}</strong>
+      <strong>Выбрано {count} из {people.length}</strong>
       <div className="cap-pair">
-        <button className="action" disabled={selected.size === people.length}
-          onClick={() => setSelected(new Set(people.map(p => p.memberId)))}>Выбрать всех</button>
-        <button className="action" disabled={!selected.size} onClick={() => setSelected(new Set())}>Снять все</button>
+        <button className="action" disabled={count === people.length} onClick={() => selectAll(true)}>Выбрать всех</button>
+        <button className="action" disabled={!count} onClick={() => selectAll(false)}>Снять все</button>
       </div>
       <section className="cap-panel captain-list">
         {people.map(p => <label className="cap-check" key={p.memberId}>
-          <input type="checkbox" checked={selected.has(p.memberId)} onChange={() => toggle(p.memberId)} />
+          <input type="checkbox" checked={checked(p)} onChange={() => toggle(p)} />
           {p.displayName}{p.current && <small aria-hidden="true">Сейчас капитан</small>}
         </label>)}
       </section>
       <button className={changed.length ? 'cap-primary cap-preview' : 'cap-primary'}
-        disabled={!changed.length} onClick={() => setReview(true)}>
+        disabled={!changed.length} onClick={() => setStep('review')}>
         Проверить изменения{changed.length > 0 && ' · ' + changed.length}
       </button>
     </> : <strong>Пока нет участников для назначения</strong>}
     <small>{memberHint}</small>
-    {!changed.length && <button className="action" onClick={refresh}>Обновить список</button>}
+    <button className="action" onClick={refresh}>Обновить список</button>
   </>;
 }
 
@@ -74,13 +100,14 @@ export function TeamRoles({ members, team, save }: {
   team: Schema['Membership'];
   save: (id: string, change: Schema['RoleChange']) => void;
 }) {
-  const admins = members.filter(m => m.role === 'ADMIN').length;
+  const people = members.filter(isPerson);
+  const admins = people.filter(m => m.role === 'ADMIN').length;
   return <>
     <p>{memberHint}</p>
     <small>Для личных уведомлений нужно нажать Start в диалоге с ботом.</small>
     {!admins && <p className="cap-warning">Администратор Telegram может вернуть управление через /setup в чате.</p>}
     {!team.canChangeRoles && <small>Только администратор команды может менять роли.</small>}
-    {members.map(member => {
+    {people.map(member => {
       const { memberId, role, version, displayName } = member;
       const last = role === 'ADMIN' && admins === 1;
       return <section className="cap-panel" key={memberId}>
