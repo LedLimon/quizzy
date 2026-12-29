@@ -123,6 +123,9 @@ export async function week(backend: Backend, anchor?: Date) {
     { ...shared, capacity: 8 },
     { title: 'Кино', startsAt: date(3, '20:00'), capacity: 7, price },
   ]);
+  // The first post now comes from publication. Let both posts arrive
+  // before signing up so each team exercises an edit of its own message.
+  await backend.idle();
   await a.api(b1 + '/registrations/me', 'PUT');
   await a.api(a2 + '/registrations/me', 'PUT');
   for (const user of north.players.slice(2, 6)) {
