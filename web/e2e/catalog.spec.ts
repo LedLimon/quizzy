@@ -5,7 +5,7 @@ import { openApp, week } from './week';
 import type { Schema } from '../src/api/client';
 import { csrfToken, me, mockTelegram } from './telegram';
 import catalogExample from '../../contracts/examples/catalog.json' with { type: 'json' };
-import previewExample from '../../contracts/examples/preview.json' with { type: 'json' };
+import previewExample from '../../contracts/examples/legacy-preview.json' with { type: 'json' };
 import detailExample from '../../contracts/examples/game.json' with { type: 'json' };
 import draftsExample from '../../contracts/examples/import-draft.json' with { type: 'json' };
 import publication from '../../contracts/examples/published.json' with { type: 'json' };
@@ -66,8 +66,8 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     await field(page, 'Адрес').fill(manual.fields.address);
     await tap('Сохранить черновик');
     await tap('Предпросмотр · 6');
-    await expect(cards).toHaveCount(8);
-    await expect(cards.filter({ hasText: 'Уже в расписании' })).toHaveCount(2);
+    await expect(cards.filter({ hasText: 'К публикации' })).toHaveCount(6);
+    await expect(cards).toHaveCount(6);
     await expect(selected).toContainText('Состав 1/7');
     expect(bot.pin(north.id)).toEqual(original);
     const [response] = await Promise.all([
@@ -88,10 +88,14 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     expect(published).toHaveLength(8);
     expect(published.every(g => g.status === 'PUBLISHED')).toBe(true);
     const pin = bot.pin(north.id);
-    expect(pin.message.message_id).toBe(original.message.message_id);
+    expect(pin.message.message_id).not.toBe(original.message.message_id);
+    expect(bot.message(north.id, original.message.message_id)).toEqual(original.message);
     expect(pin.text).toContain('Ручная игра');
-    for (const game of published) expect(pin.text).toContain(game.conditions.title);
-    expect(bot.calls.slice(start).filter(c => c.method === 'editMessageText')).toHaveLength(1);
+    for (const game of published) {
+      expect(pin.text.includes(game.conditions.title)).toBe(pub.gameIds.includes(game.gameId));
+    }
+    expect(bot.calls.slice(start).filter(c => c.method === 'sendRichMessage')).toHaveLength(1);
+    expect(bot.calls.slice(start).filter(c => c.method === 'editMessageText')).toHaveLength(0);
     expect(bot.pin(bridges.id)).toEqual(otherPin);
     const list = () => a.api<Schema['Catalog']>(a.path + '/catalog');
     const items = (await list()).items;
@@ -143,6 +147,8 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     expect(moved.game.roster).toMatchObject({ mainCount: 1, capacity: 7 });
     expect(moved.management?.capacity).toBe(7);
     expect(moved.game.conditions.venue).toBe('Большой зал');
+    expect(bot.message(north.id, original.message.message_id)).toEqual(original.message);
+    expect(bot.pin(north.id).text).toContain('Большой зал');
     expect(Date.parse(moved.game.conditions.startsAt) - Date.parse(initial.game.conditions.startsAt)).toBe(3600_000);
     const notices = bot.calls.slice(start).filter(c => c.method === 'sendMessage' && c.body.text.includes('Изменения в игре'));
     expect(notices).toHaveLength(1);

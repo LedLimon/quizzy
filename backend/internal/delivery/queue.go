@@ -13,12 +13,13 @@ import (
 // DedupeKey identifies a logical event globally, including across restarts.
 // Payload holds event details (e.g. revision and reason), not a rendered post.
 type Job struct {
-	TeamID    string
-	GameID    *string
-	Kind      string
-	DedupeKey string
-	Payload   json.RawMessage
-	RunAt     time.Time // zero means immediately
+	TeamID        string
+	GameID        *string
+	PublicationID *string
+	Kind          string
+	DedupeKey     string
+	Payload       json.RawMessage
+	RunAt         time.Time // zero means immediately
 
 	// Filled at claim time. A known pin must be edited in place.
 	ChatID       int64
@@ -38,16 +39,31 @@ func (Queue) Enqueue(ctx context.Context, tx pgx.Tx, job Job) error {
 	if !job.RunAt.IsZero() {
 		runAt = &job.RunAt
 	}
+	if job.Kind == "REFRESH_PIN" && job.GameID != nil {
+		if err := tx.QueryRow(ctx, "SELECT publication_id FROM game WHERE team_id=$1 AND id=$2",
+			job.TeamID, job.GameID).Scan(&job.PublicationID); err != nil {
+			return err
+		}
+	}
 	tag, err := tx.Exec(ctx, `
-		INSERT INTO delivery_job (team_id, game_id, kind, dedupe_key, payload, run_at)
-		VALUES ($1, $2, $3, $4, $5, COALESCE($6, now()))
+		INSERT INTO delivery_job (team_id, game_id, kind, dedupe_key, payload, run_at, publication_id)
+		VALUES ($1, $2, $3, $4, $5, COALESCE($6, now()), $7)
 		ON CONFLICT (dedupe_key) DO NOTHING`,
-		job.TeamID, job.GameID, job.Kind, job.DedupeKey, job.Payload, runAt)
+		job.TeamID, job.GameID, job.Kind, job.DedupeKey, job.Payload, runAt, job.PublicationID)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 1 {
 		if job.Kind == "REFRESH_PIN" {
+			if job.PublicationID != nil {
+				// Revisions for game changes are allocated under the team lock.
+				// Repairs reuse this publication's revision, even after newer batches.
+				if _, err := tx.Exec(ctx, `UPDATE publication SET revision=($3::jsonb->>'revision')::bigint
+					WHERE team_id=$1 AND id=$2 AND revision<($3::jsonb->>'revision')::bigint`,
+					job.TeamID, job.PublicationID, job.Payload); err != nil {
+					return err
+				}
+			}
 			return supersedePins(ctx, tx, job.TeamID)
 		}
 		return nil
@@ -59,8 +75,8 @@ func (Queue) Enqueue(ctx context.Context, tx pgx.Tx, job Job) error {
 	err = tx.QueryRow(ctx, `
 		SELECT EXISTS (SELECT FROM delivery_job
 			WHERE dedupe_key = $1 AND team_id = $2 AND kind = $3
-			  AND game_id IS NOT DISTINCT FROM $4)`,
-		job.DedupeKey, job.TeamID, job.Kind, job.GameID).Scan(&same)
+			  AND game_id IS NOT DISTINCT FROM $4 AND publication_id IS NOT DISTINCT FROM $5)`,
+		job.DedupeKey, job.TeamID, job.Kind, job.GameID, job.PublicationID).Scan(&same)
 	if err != nil {
 		return err
 	}
@@ -74,9 +90,10 @@ func (Queue) Enqueue(ctx context.Context, tx pgx.Tx, job Job) error {
 // For pins, JobID is the opaque value returned by ReadPin in this chat.
 // A stale decision must not affect a subsequent attempt.
 type Review struct {
-	TeamID  string
-	JobID   string
-	Attempt int
+	TeamID        string
+	PublicationID *string
+	JobID         string
+	Attempt       int
 	// Required for a private destination and after a group move.
 	CheckedChatID int64
 }
@@ -110,14 +127,16 @@ func (r Review) resolve(ctx context.Context, tx pgx.Tx, messageID *int64) error 
 		return err
 	}
 	var id, kind string
+	var publicationID *string
 	var attempted *int64
 	err = tx.QueryRow(ctx, `
-		SELECT j.id, j.kind, a.chat_id
+		SELECT j.id, j.kind, a.chat_id, j.publication_id
 		FROM delivery_job j LEFT JOIN delivery_attempt a ON a.job_id=j.id AND a.attempt=j.attempts
 		WHERE j.team_id=$1 AND j.attempts=$3 AND j.status='UNKNOWN'
+		  AND ($5::uuid IS NULL OR j.publication_id=$5)
 		  AND (j.id=$2 OR (j.kind='REFRESH_PIN' AND a.chat_id IS DISTINCT FROM $4))
 		ORDER BY (j.id=$2) DESC, j.created_at, j.id LIMIT 1 FOR UPDATE OF j`,
-		r.TeamID, r.JobID, r.Attempt, chatID).Scan(&id, &kind, &attempted)
+		r.TeamID, r.JobID, r.Attempt, chatID, r.PublicationID).Scan(&id, &kind, &attempted, &publicationID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrStaleReview
 	}
@@ -127,7 +146,7 @@ func (r Review) resolve(ctx context.Context, tx pgx.Tx, messageID *int64) error 
 	// Only ReadPin issues opaque review IDs. Legacy notifications with no
 	// recorded destination still use their own job ID and exact attempt.
 	if kind == "REFRESH_PIN" {
-		if reviewID(id, attempted, chatID) != r.JobID {
+		if ReviewID(id, attempted, chatID) != r.JobID {
 			return ErrStaleReview
 		}
 	} else {
@@ -142,6 +161,21 @@ func (r Review) resolve(ctx context.Context, tx pgx.Tx, messageID *int64) error 
 		// only if the team has never changed chats.
 		needsChat := attempted == nil && moved || attempted != nil && *attempted != chatID
 		if id != r.JobID || (needsChat || r.CheckedChatID != 0) && r.CheckedChatID != chatID {
+			return ErrStaleReview
+		}
+	}
+	if publicationID != nil {
+		// Reserve a found address before any edit. A different publication
+		// must never be overwritten, even if a captain entered its number.
+		tag, err := tx.Exec(ctx, `UPDATE publication SET chat_id=$3, message_id=$4,
+			rendered_revision=NULL, content_hash=NULL
+			WHERE team_id=$1 AND id=$2 AND NOT EXISTS (
+				SELECT FROM publication WHERE chat_id=$3 AND message_id=$4 AND id<>$2
+			)`, r.TeamID, publicationID, chatID, messageID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
 			return ErrStaleReview
 		}
 	}
