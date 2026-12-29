@@ -130,6 +130,7 @@ type PinLine struct {
 
 type pinEntry struct {
 	cover                               string
+	prefix, organizer, shortReserve     string
 	shortWhen                           string
 	when, title, status, seats, reserve string
 	details, mainNames, reserveNames    string
@@ -201,11 +202,15 @@ func Render(schedule PinSchedule, format PinFormat) (PinPayload, error) {
 			status:       status,
 			seats:        fmt.Sprintf("%d/%d", len(game.Main), game.Capacity),
 			reserve:      fmt.Sprintf("Резерв · %d", len(game.Reserve)),
+			shortReserve: fmt.Sprintf("Резерв %d", len(game.Reserve)),
 			details:      pinDisplayList(game.Details, "\n"),
 			mainNames:    pinDisplayList(game.Main, ", "),
 			reserveNames: pinDisplayList(game.Reserve, ", "),
 		}
 		if len(game.Reserve) == 0 {
+			if !game.ReserveEnabled {
+				entry.shortReserve = "Без резерва"
+			}
 			switch {
 			case game.CanJoin && len(game.Main) < game.Capacity:
 				entry.reserve = fmt.Sprintf("Свободных мест · %d", game.Capacity-len(game.Main))
@@ -218,16 +223,15 @@ func Render(schedule PinSchedule, format PinFormat) (PinPayload, error) {
 		if format == PinRich {
 			entry.cover = pinCover(game)
 		}
-		if org := pinDisplayText(game.Organizer); org != "" && (entry.cover == "" || entry.cover == "bulb" || game.Icon != "") &&
-			!strings.Contains(strings.ToLower(title), strings.ToLower(org)) {
-			entry.title = org + " · " + title
+		// A photo may be omitted by the media budget or by chat permissions.
+		// Keep the organizer searchable even when a logo is attached.
+		if org := pinDisplayText(game.Organizer); org != "" && !strings.Contains(strings.ToLower(title), strings.ToLower(org)) {
+			entry.organizer = org
 		}
-		prefix := ""
 		if format == PinText && len(games) > 1 {
-			prefix = fmt.Sprintf("%d · ", len(entries)+1)
-			entry.title = prefix + entry.title
+			entry.prefix = fmt.Sprintf("%d · ", len(entries)+1)
 		}
-		entry.buttons = pinActions(game, id, prefix)
+		entry.buttons = pinActions(game, id, entry.prefix)
 		entries = append(entries, entry)
 	}
 	return renderPin(entries, PinButton{Text: "Мои игры", URL: schedule.MyGamesURL}, format)
@@ -300,17 +304,16 @@ func renderPin(entries []pinEntry, appButton PinButton, format PinFormat) (PinPa
 	}
 
 	// Remove details first, then names in the roster, then shorten game titles.
-	for _, fields := range []struct {
-		details, names, shortTitles bool
-	}{
+	for _, fields := range []pinLayout{
 		{details: true, names: true},
 		{names: true},
 		{},
 		{shortTitles: true},
+		{minimal: true},
 	} {
 		var cards []PinCard
 		for _, entry := range entries {
-			card := entry.card(fields.details, fields.names, fields.shortTitles)
+			card := entry.card(fields)
 			cards = append(cards, card)
 		}
 		if len(entries) == 0 {
@@ -351,27 +354,47 @@ func renderPin(entries []pinEntry, appButton PinButton, format PinFormat) (PinPa
 	return PinPayload{}, ErrPinOverflow
 }
 
-func (e pinEntry) card(details, names, shortTitles bool) PinCard {
-	if shortTitles {
+type pinLayout struct {
+	details, names, shortTitles, minimal bool
+}
+
+func (e pinEntry) card(fields pinLayout) PinCard {
+	card := PinCard{Cover: e.cover}
+	for _, button := range e.buttons {
+		card.Buttons = append(card.Buttons, button.Text)
+	}
+	// Older text posts can contain many more games than the full layout
+	// accommodates. Keep the actual game title, independent of the organizer.
+	if fields.minimal {
+		card.Lines = []PinLine{
+			{Bold: e.prefix + shortenPinText(e.title, 24)},
+			{Text: e.shortWhen},
+			{Text: e.status},
+			{Text: e.seats + " · " + e.shortReserve},
+		}
+		return card
+	}
+	if fields.shortTitles {
 		e.title = shortenPinText(e.title, pinCompactTitleSize)
+		e.organizer = shortenPinText(e.organizer, 24)
 		e.when = e.shortWhen
 	}
-	card := PinCard{Cover: e.cover, Lines: []PinLine{{Bold: e.title}, {Bold: "📅 " + e.when}}}
-	if details && e.details != "" {
+	if e.organizer != "" {
+		e.title = e.organizer + " · " + e.title
+	}
+	card.Lines = []PinLine{{Bold: e.prefix + e.title}, {Bold: "📅 " + e.when}}
+	if fields.details && e.details != "" {
 		card.Lines = append(card.Lines, PinLine{Text: e.details})
 	}
 	card.Lines = append(card.Lines, PinLine{Text: e.status})
 	seats, reserve := e.seats, e.reserve
-	if names && e.mainNames != "" {
+	if fields.names && e.mainNames != "" {
 		seats += " · " + e.mainNames
 	}
-	if names && e.reserveNames != "" {
+	if fields.names && e.reserveNames != "" {
 		reserve += " · " + e.reserveNames
 	}
 	card.Lines = append(card.Lines, PinLine{Bold: "Состав ", Text: seats}, PinLine{Text: reserve})
-	for _, button := range e.buttons {
-		card.Buttons = append(card.Buttons, button.Text)
-	}
 	return card
 }
 

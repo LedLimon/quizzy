@@ -134,12 +134,7 @@ func (g scheduledGame) scheduleEntry(a actor, lineup Lineup, now time.Time) (Gam
 		pin.City = *g.City
 	}
 	if g.Number != nil {
-		// Imported titles often already include the number, with either prefix.
-		number := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(*g.Number), "#№"))
-		title := strings.ReplaceAll(strings.ReplaceAll(g.Title, "#", "№"), "№ ", "№")
-		if number != "" && !strings.Contains(title, "№"+number) {
-			pin.Title += " №" + number
-		}
+		pin.Title = editionTitle(g.Title, *g.Number)
 	}
 	names := func(players []Participant, status string) []string {
 		names := make([]string, len(players))
@@ -164,6 +159,22 @@ func (g scheduledGame) scheduleEntry(a actor, lineup Lineup, now time.Time) (Gam
 	pin.Main = names(lineup.Main, "MAIN")
 	pin.Reserve = names(lineup.Waitlist, "WAITLIST")
 	return game, pin
+}
+
+// Match the Mini App's editionTitle. Imported titles may already end with
+// either number marker, and a partial match (№1 in №10) is not an edition.
+func editionTitle(title, number string) string {
+	number = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(number), "#№"))
+	if number == "" {
+		return title
+	}
+	if prefix, ok := strings.CutSuffix(strings.TrimSpace(title), number); ok {
+		prefix = strings.TrimSpace(prefix)
+		if strings.HasSuffix(prefix, "#") || strings.HasSuffix(prefix, "№") {
+			return title
+		}
+	}
+	return title + " №" + number
 }
 
 func pinStatus(g Game, future bool) string {

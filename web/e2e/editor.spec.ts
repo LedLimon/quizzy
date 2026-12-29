@@ -419,7 +419,7 @@ test('предпросмотр показывает обложку, состав
   draft.conditions.organizer = '60 секунд';
   draft.conditions.title = 'Первая лига';
   const lines: { bold?: string; text?: string }[] = [
-    { bold: 'Первая лига №6' },
+    { bold: '60 секунд · Первая лига №6' },
     { bold: '📅 Вт, 29 декабря · 19:30' },
     { text: '📍 ЕдаВеда · Петроградская наб., 20\n🎟️ 700 ₽ с человека\n👤 Капитан Дима' },
     { text: '✅ Бронь подтверждена' },
@@ -434,7 +434,7 @@ test('предпросмотр показывает обложку, состав
   await button(page, /Предпросмотр/).tap();
   const post = dialog(page).getByRole('group', { name: 'Предпросмотр сообщения в Telegram' });
   await expect(post.getByRole('img', { name: '60 секунд' })).toBeVisible();
-  await expect(post.locator('strong').first()).toHaveText('Первая лига №6');
+  await expect(post.locator('strong').first()).toHaveText('60 секунд · Первая лига №6');
   await expect(post).toContainText('Состав 4/6 · Дима, Юля, Петя, Ева');
   await expect(post.getByRole('button')).toHaveCount(0);
   await post.getByText('Записаться', { exact: true }).tap();

@@ -74,7 +74,7 @@ func TestPinPhotoDelivery(t *testing.T) {
 					}
 					return rejected(400, "Bad Request: not enough rights to send photos to the chat")
 				}
-				if strings.Contains(rich, "attach://") || r.MultipartForm != nil {
+				if strings.Contains(rich, "attach://") || r.MultipartForm != nil || !strings.Contains(rich, "60 секунд · Классика") {
 					t.Fatal("fallback must keep the text and actions without photos")
 				}
 				return message("-1", "11")

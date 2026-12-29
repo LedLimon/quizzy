@@ -258,6 +258,32 @@ func TestPinRendererCompaction(t *testing.T) {
 	}
 }
 
+func TestPinRendererLegacyTextEdit(t *testing.T) {
+	for _, count := range []int{32, 47} {
+		schedule := pinTestSchedule(count)
+		for i := range schedule.Games {
+			g := &schedule.Games[i]
+			g.Title, g.Organizer = "Классика", "Квиз, плиз!"
+			if count == 32 {
+				g.Title += strings.Repeat("а", 56)
+			}
+			g.Main, g.Reserve, g.Capacity = nil, nil, 6
+			g.Status = "📋 До брони ещё 4"
+		}
+		schedule.Games[0].Organizer = strings.Repeat("а", 100)
+		before := mustRenderPin(t, schedule, PinText)
+		schedule.Games[0].Main = []string{"Аня"}
+		schedule.Games[0].Status = "📋 До брони ещё 3"
+		after := mustRenderPin(t, schedule, PinText)
+		rows := pinTestRows(t, after, PinText)
+		if !after.Compact || len(rows) != count+1 || !reflect.DeepEqual(rows, pinTestRows(t, before, PinText)) ||
+			strings.Count(after.PreviewText, "Классика") != count || !strings.Contains(after.PreviewText, "23.12 18:00") ||
+			!strings.Contains(before.PreviewText, "0/6 · Резерв 0") || !strings.Contains(after.PreviewText, "1/6 · Резерв 0") {
+			t.Fatalf("lost game, seats or buttons on edit of %d games: %s", count, after.PreviewText)
+		}
+	}
+}
+
 func TestPinRendererTextLength(t *testing.T) {
 	schedule := pinTestSchedule(1)
 	game := &schedule.Games[0]

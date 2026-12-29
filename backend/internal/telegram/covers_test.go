@@ -56,9 +56,12 @@ func TestPinCoverBudgetAndLabels(t *testing.T) {
 	}
 	first := &schedule.Games[0]
 	first.Main, first.Reserve = nil, nil
+	schedule.Games[50].Icon = ""
+	schedule.Games[50].Organizer = "Squiz"
 	payload := mustRenderPin(t, schedule, PinRich)
 	if len(pinTestRows(t, payload, PinRich)) != 53 || payload.Cards[49].Cover == "" || payload.Cards[50].Cover != "" ||
-		!strings.Contains(payload.PreviewText, "Свободных мест · 2") || !strings.Contains(payload.PreviewText, "60 секунд · Квиз 1") {
+		!strings.Contains(payload.PreviewText, "Свободных мест · 2") || !strings.Contains(payload.PreviewText, "60 секунд · Квиз 1") ||
+		!strings.Contains(payload.PreviewText, "Squiz · Квиз 51") {
 		t.Fatal("lost artwork, identity, seats or buttons at media limit")
 	}
 	schedule.Games = schedule.Games[1:2]
