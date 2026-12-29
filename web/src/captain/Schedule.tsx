@@ -9,13 +9,15 @@ import { Catalog, type CatalogSelection } from './Catalog';
 import { GameEditor } from './GameEditor';
 import { GameManagement } from './GameManagement';
 import type { Change, ManagedDetail } from './GameManagement';
-import { Publications } from './Publications';
+import { ChatMessages, messagesTitle } from './Publications';
 import { Tasks } from './Tasks';
 import type { EditorData, Errors, Form } from './form';
 import { useCatalogSeries } from './useCatalogSeries';
-import { GameSummary, missingConditions, SchedulePreview, type SelectedPreview } from './SchedulePreview';
+import { ScheduleCard } from './ScheduleCard';
+import { missingConditions, SchedulePreview, type SelectedPreview } from './SchedulePreview';
 import { localTime, schedulePeriod, shortDate, when } from './time';
 import './captain.css';
+import './schedule.css';
 
 type Props = {
   api: Client;
@@ -24,12 +26,15 @@ type Props = {
   accessError: (error: unknown) => boolean;
 };
 type Game = Schema['Game'];
+const publishedNotice = 'Игры сохранены. Запись открыта.';
+const recoveredNotice = 'Игры уже опубликованы. Запись открыта.';
 type GameScreen = {
   kind: 'game'; detail: ManagedDetail; members: Schema['Member'][]; rosterOpen?: boolean;
   offers?: Schema['SeatOffer'][]; offersUnavailable?: boolean;
 };
 type Screen =
-  | { kind: 'schedule' }
+  | { kind: 'schedule'; expanded?: string }
+  | { kind: 'messages'; id?: string }
   | { kind: 'catalog' }
   | GameScreen
   | { kind: 'edit'; data: EditorData }
@@ -59,8 +64,7 @@ function Workspace({ api, team, telegram, accessError, close, gameId }: DialogPr
   const [screen, setScreen] = useState<Screen>({ kind: 'schedule' });
   const [settings, setSettings] = useState<Schema['Settings']>();
   const [games, setGames] = useState<Game[]>([]);
-  const [publications, setPublications] = useState<Schema['PublicationRecord'][]>();
-  const [publicationId, setPublicationId] = useState<string>();
+  const [adding, setAdding] = useState(false);
   const [week, setWeek] = useState(0);
   const [selected, setSelected] = useState<string[]>([]);
   const [reason, setReason] = useState('');
@@ -70,6 +74,11 @@ function Workspace({ api, team, telegram, accessError, close, gameId }: DialogPr
   const [failure, setFailure] = useState('');
   const [fieldErrors, setFieldErrors] = useState<Errors>({});
   const [notice, setNotice] = useState('');
+  useEffect(() => {
+    if (notice !== publishedNotice && notice !== recoveredNotice) return;
+    const timer = window.setTimeout(() => setNotice(''), 5000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
   const [retry, setRetry] = useState<() => void>();
   const [catalogRevision, setCatalogRevision] = useState(0);
   const { teamId, teamName, timeZone } = team;
@@ -89,13 +98,11 @@ function Workspace({ api, team, telegram, accessError, close, gameId }: DialogPr
     return weeks.findIndex(w => w.includes(day));
   };
   const currentWeek = weeks[week] ? week : 0;
-  const byDay = new Map<string, Game[]>(weeks[currentWeek].map(day => [day, []]));
-  for (const game of games) {
-    if (weekOf(game) !== currentWeek) continue;
-    const day = dayOf(game);
-    if (!byDay.has(day)) byDay.set(day, []);
-    byDay.get(day)!.push(game);
-  }
+  const weekGames = games.filter(g => weekOf(g) === currentWeek)
+    .sort((a, b) => dayOf(a).localeCompare(dayOf(b)) || Date.parse(a.conditions.startsAt) - Date.parse(b.conditions.startsAt));
+  const expandedId = screen.kind === 'game' ? screen.detail.game.gameId : screen.kind === 'schedule' ? screen.expanded : undefined;
+  const inline = !gameId && screen.kind === 'game' && weekGames.some(g => g.gameId === expandedId);
+  const listing = !gameId && (screen.kind === 'schedule' || inline);
   const selectedDrafts = games.filter(g => g.status === 'DRAFT' && selected.includes(g.gameId));
   const drafts = selectedDrafts.map(g => ({ gameId: g.gameId, expectedVersion: g.version }));
   const hasIncompleteDraft = selectedDrafts.some(g => missingConditions(g.conditions).length);
@@ -107,14 +114,23 @@ function Workspace({ api, team, telegram, accessError, close, gameId }: DialogPr
   }
   function show(next: Screen, message = '') {
     rosterRequest.current?.abort();
+    setAdding(false);
     clearError();
     setNotice(message);
     setScreen(next);
-    dialog.current?.scrollTo(0, 0);
+    if (!(listing && (next.kind === 'game' || next.kind === 'schedule'))) dialog.current?.scrollTo(0, 0);
   }
   function back() {
-    if (gameId || screen.kind === 'schedule') close();
+    if (adding) setAdding(false);
+    else if (gameId || (screen.kind === 'schedule' && !screen.expanded)) close();
     else show({ kind: 'schedule' });
+  }
+
+  function toggleGame(game: Game) {
+    if (expandedId === game.gameId) show({ kind: 'schedule' });
+    else if (game.status === 'PUBLISHED' && game.actions.canManage && Date.parse(game.conditions.startsAt) > Date.now()) {
+      void run(signal => manage(game.gameId, signal));
+    } else show({ kind: 'schedule', expanded: game.gameId });
   }
 
   async function readGames(signal: AbortSignal) {
@@ -166,6 +182,8 @@ function Workspace({ api, team, telegram, accessError, close, gameId }: DialogPr
     const view: GameScreen = { kind: 'game', detail, members: members.items, rosterOpen };
     const next = rosterOpen ? await readGameScreen(view, signal) : view;
     signal.throwIfAborted();
+    const index = weekOf(next.detail.game);
+    if (!gameId && index >= 0) setWeek(index);
     updateGame(next.detail.game);
     show(next);
   }
@@ -186,7 +204,7 @@ function Workspace({ api, team, telegram, accessError, close, gameId }: DialogPr
   async function load(signal: AbortSignal) {
     if (gameId) return manage(gameId, signal);
     const [config, items] = await Promise.all([
-      api.get('/teams/{teamId}/settings', { path }, signal), readGames(signal), readPublications(signal),
+      api.get('/teams/{teamId}/settings', { path }, signal), readGames(signal),
     ]);
     signal.throwIfAborted();
     setSettings(config);
@@ -240,25 +258,6 @@ function Workspace({ api, team, telegram, accessError, close, gameId }: DialogPr
     });
   }
 
-  async function readPublications(signal: AbortSignal, publishedIds?: string[]) {
-    try {
-      const { items } = await api.get('/teams/{teamId}/publications', { path }, signal);
-      signal.throwIfAborted();
-      if (items.some(p => p.teamId !== teamId)) throw new ApiError(403);
-      setPublications(items);
-      setPublicationId(previous => {
-        const match = items.find(p => publishedIds
-          ? p.gameIds.length === publishedIds.length && publishedIds.every(id => p.gameIds.includes(id))
-          : p.publicationId === previous);
-        return (match ?? items[0])?.publicationId;
-      });
-    } catch (error) {
-      if (signal.aborted || accessError(error)) return;
-      // A delivery outage must not prevent editing drafts or allow stale decisions.
-      setPublications(undefined);
-    }
-  }
-
   async function afterChange(signal: AbortSignal, refresh: 'games' | 'schedule') {
     // Saving succeeded. A failed read must never trigger another write.
     try {
@@ -295,8 +294,7 @@ function Workspace({ api, team, telegram, accessError, close, gameId }: DialogPr
             current.some(g => g.gameId === d.gameId && g.status === 'PUBLISHED'))) {
             setGames(current);
             setSelected([]);
-            show({ kind: 'schedule' }, 'Игры уже опубликованы. Запись открыта.');
-            await readPublications(signal, screen.drafts.map(d => d.gameId));
+            show({ kind: 'schedule' }, recoveredNotice);
             return;
           }
         }
@@ -509,7 +507,6 @@ function Workspace({ api, team, telegram, accessError, close, gameId }: DialogPr
       if (game.status === 'DRAFT' && index >= 0) setSelected(ids => [...new Set([...ids, game.gameId])]);
       show({ kind: 'schedule' }, index < 0 ? 'Сохранено за пределами ближайших 14 дней.' :
         game.status === 'DRAFT' ? 'Черновик сохранён' : 'Изменения сохранены');
-      if (game.status === 'PUBLISHED') await readPublications(signal);
     });
   }
 
@@ -549,16 +546,9 @@ function Workspace({ api, team, telegram, accessError, close, gameId }: DialogPr
         accessError(new ApiError(403));
         return;
       }
-      if (result.publicationId && result.delivery) {
-        const record = { ...result, publicationId: result.publicationId, delivery: result.delivery };
-        setPublications(old => [record, ...(old ?? []).filter(p => p.publicationId !== record.publicationId)]);
-        setPublicationId(record.publicationId);
-      } else {
-        await readPublications(signal, result.gameIds);
-      }
       setGames(old => old.filter(g => !result.gameIds.includes(g.gameId)));
       setSelected([]);
-      show({ kind: 'schedule' }, 'Игры сохранены. Запись открыта.');
+      show({ kind: 'schedule' }, publishedNotice);
       await afterChange(signal, 'games');
     });
   }
@@ -573,87 +563,91 @@ function Workspace({ api, team, telegram, accessError, close, gameId }: DialogPr
       if (gameId) return close();
       setGames(old => old.filter(g => g.gameId !== game.gameId));
       show({ kind: 'schedule' }, 'Игра отменена');
-      await readPublications(signal);
     });
   }
 
-  function repair(publicationId: string, body?: Schema['PinDecision']) {
-    const send = api.command('post', '/teams/{teamId}/publications/{publicationId}/repair', {
-      path: { teamId, publicationId }, body,
-    });
-    void run(async signal => {
-      try {
-        const updated = await send(signal);
-        if (updated.teamId !== teamId || updated.publicationId !== publicationId) throw new ApiError(403);
-        setPublications(old => old?.map(p => p.publicationId === publicationId ? updated : p));
-      } catch (error) {
-        if (!(error instanceof ApiError && [404, 409].includes(error.status))) throw error;
-        // Never replay a decision for an old attempt against the new one.
-        setPublications(undefined);
-        await readPublications(signal);
-        setFailure('Статус доставки изменился. Проверьте публикацию в текущем чате ещё раз.');
-      }
-    });
+  function cancelGame(game: Game) {
+    setReason('');
+    show({ kind: 'cancel', game });
   }
+
+  const management = screen.kind === 'game' && <GameManagement key={screen.detail.game.gameId} inline={inline}
+    api={api} detail={screen.detail} members={screen.members}
+    rosterOpen={!!screen.rosterOpen} offers={screen.offers} offersUnavailable={screen.offersUnavailable}
+    setRosterOpen={rosterOpen => {
+      if (rosterOpen === !!screen.rosterOpen) return;
+      rosterRequest.current?.abort();
+      setScreen({ ...screen, rosterOpen, offers: undefined, offersUnavailable: false });
+    }}
+    submit={submit} edit={editManagedGame}
+    refresh={() => run(signal => manage(screen.detail.game.gameId, signal, screen.rosterOpen))}
+    cancel={() => cancelGame(screen.detail.game)} />;
 
   return <dialog className="captain shell" ref={dialog} aria-label={gameId ? 'Управление игрой' : 'Управление расписанием'}
     onCancel={e => { e.preventDefault(); if (!busy) back(); }}>
-    <div className="shell-content cap-stack">
-      <div className="cap-top">
-        <button onClick={back} disabled={busy}>‹ {gameId ? 'К карточке игры' : screen.kind === 'schedule' ? 'Все игры' : 'Расписание'}</button>
+    <div className={listing ? 'shell-content cap-stack schedule-list' : 'shell-content cap-stack'}>
+      {listing ? <div className="schedule-top">
+        <button disabled={busy} onClick={close} aria-label="‹ Все игры">‹ {teamName}</button>
+        <button aria-label="Обновить расписание" disabled={busy || !!retry} onClick={() => {
+          show({ kind: 'schedule' });
+          void run(load);
+        }}><Icon name="refresh" /></button>
+      </div> : <div className="cap-top">
+        <button onClick={back} disabled={busy}>‹ {gameId ? 'К карточке игры' : 'Расписание'}</button>
         <strong>{teamName}</strong>
-      </div>
-      {notice && <p className="cap-notice">{notice}</p>}
+      </div>}
+      {notice && !inline && <p className="cap-notice" role="status">{notice}</p>}
       {failure && <div role="alert" ref={el => { el?.scrollIntoView(); }}>
         {failure}
         {retry && <button className="action" onClick={retry}>Повторить запрос</button>}
       </div>}
       {busy && <p role="status">Загружаем…</p>}
       <fieldset className="cap-stack" disabled={busy || !!retry}>
-        {!gameId && screen.kind === 'schedule' && <>
-          <h1>Управление</h1>
-          {settings && <>
-            <small>{shortDate(weeks[0][0])} — {shortDate(weeks.at(-1)!.at(-1)!)} · {timeZone}</small>
-            <Tasks api={api} team={team} games={games} accessError={accessError} onPendingChange={setResolving}
-              open={id => run(signal => manage(id, signal))} refreshGames={refresh => run(signal => afterChange(signal, refresh))} />
+        {listing && settings && <>
+          <div className="schedule-heading">
+            <h1>Расписание</h1>
+            <button className="cap-primary" aria-expanded={adding} onClick={() => setAdding(!adding)}>＋ Игра</button>
+          </div>
+          {adding && <div className="cap-pair">
             <button className="action" onClick={() => show({ kind: 'catalog' })}>Найти игры</button>
-            <button className="cap-primary" onClick={() => edit()}>＋ Создать вручную</button>
-            <Publications items={publications} games={games} zone={timeZone} selected={publicationId}
-              select={setPublicationId} repair={repair} refresh={() => run(readPublications)} />
-            <div className="cap-weeks" aria-label="Недели расписания">
-              {weeks.map((w, index) => <button key={w[0]} aria-pressed={currentWeek === index} onClick={() => setWeek(index)}>
-                {index === 0 ? 'Эта неделя' : index === 1 ? 'Следующая' : 'С ' + shortDate(w[0])}
-              </button>)}
-            </div>
-            {[...byDay.keys()].sort().map(day => {
-              const items = byDay.get(day)!.sort((a, b) => Date.parse(a.conditions.startsAt) - Date.parse(b.conditions.startsAt));
-              return <section key={day} className="cap-stack">
-                <div className="cap-date"><time dateTime={day}>
-                  {new Date(day).toLocaleDateString('ru-RU', { weekday: 'short', day: 'numeric', month: 'long', timeZone: 'UTC' })}
-                </time>{!items.length && <small>Нет игр</small>}</div>
-                {items.map(g => <article className="cap-panel cap-game" key={g.gameId}>
-                  {g.status === 'DRAFT' ? <label className="cap-check">
-                    <input type="checkbox" checked={selected.includes(g.gameId)} onChange={e =>
-                      setSelected(e.target.checked ? [...selected, g.gameId] : selected.filter(id => id !== g.gameId))} />
-                    Черновик · к публикации
-                  </label> : <strong>В расписании</strong>}
-                  <GameSummary game={g} games={games} />
-                  {g.status === 'PUBLISHED' && g.actions.canManage && Date.parse(g.conditions.startsAt) > Date.now() &&
-                    <button className="action" onClick={() => run(signal => manage(g.gameId, signal))}>Бронь и состав</button>}
-                  <div className="cap-buttons">
-                    {g.actions.canManage && (g.status === 'DRAFT' || Date.parse(g.conditions.startsAt) > Date.now()) &&
-                      <button className="action" onClick={() => edit(g)}>Изменить</button>}
-                    {g.status === 'PUBLISHED' && g.actions.canCancel && <button className="cap-error"
-                      onClick={() => { setReason(''); show({ kind: 'cancel', game: g }); }}>Отменить игру</button>}
-                  </div>
-                </article>)}
-              </section>;
-            })}
-            {hasIncompleteDraft && <p className="warning">Заполните недостающие поля выбранных черновиков.</p>}
-            {drafts.length > 0 && <button className="cap-primary cap-preview" disabled={hasIncompleteDraft}
-              onClick={preview}>Предпросмотр · {drafts.length}</button>}
-          </>}
-          <button className="action" onClick={() => run(load)}>Обновить расписание</button>
+            <button className="action" onClick={() => edit()}>Создать вручную</button>
+          </div>}
+          <div className="cap-weeks" role="group" aria-label="Недели расписания">
+            {weeks.map((w, index) => <button key={w[0]} aria-pressed={currentWeek === index} onClick={() => {
+              if (index !== currentWeek) {
+                show({ kind: 'schedule' });
+                setWeek(index);
+              }
+            }}>
+              {w.length > 1 && (w[0].slice(0, 7) === w.at(-1)!.slice(0, 7) ? Number(w[0].slice(-2)) : shortDate(w[0]))}
+              {w.length > 1 && ' – '}{shortDate(w.at(-1)!)}
+            </button>)}
+          </div>
+          <Tasks compact api={api} team={team} games={games} accessError={accessError} onPendingChange={setResolving}
+            openMessages={id => show({ kind: 'messages', id })}
+            open={id => run(signal => manage(id, signal))} refreshGames={refresh => {
+              show({ kind: 'schedule' });
+              void run(signal => afterChange(signal, refresh));
+            }} />
+          {!weekGames.length && <p className="schedule-empty">На этой неделе нет игр</p>}
+          {weekGames.map(g => <ScheduleCard key={g.gameId} game={g} games={games} zone={timeZone}
+            expanded={expandedId === g.gameId} toggle={() => toggleGame(g)}
+            selected={selected.includes(g.gameId)} select={checked => setSelected(ids =>
+              checked ? [...ids, g.gameId] : ids.filter(id => id !== g.gameId))}
+            edit={() => edit(g)} cancel={() => cancelGame(g)}>
+            {inline && expandedId === g.gameId ? <>
+              {notice && <p className="cap-notice" role="status">{notice}</p>}
+              {management}
+            </> : undefined}
+          </ScheduleCard>)}
+          <small className="schedule-zone">{timeZone}</small>
+          {hasIncompleteDraft && <p className="warning">Заполните недостающие поля выбранных черновиков.</p>}
+          {drafts.length > 0 && <button className="cap-primary cap-preview" disabled={hasIncompleteDraft}
+            onClick={preview}>Предпросмотр · {drafts.length}</button>}
+        </>}
+        {screen.kind === 'messages' && <>
+          <h1>{messagesTitle}</h1>
+          <ChatMessages api={api} team={team} initialId={screen.id} accessError={accessError} run={run} />
         </>}
         {screen.kind === 'catalog' && settings && <Catalog key={catalogRevision}
           api={api} team={team} settings={settings} games={games} weeks={weeks} accessError={accessError}
@@ -662,16 +656,7 @@ function Workspace({ api, team, telegram, accessError, close, gameId }: DialogPr
             setWeek(weekOf(game));
             show({ kind: 'schedule' });
           }} />}
-        {screen.kind === 'game' && <GameManagement api={api} detail={screen.detail} members={screen.members}
-          rosterOpen={!!screen.rosterOpen} offers={screen.offers} offersUnavailable={screen.offersUnavailable}
-          setRosterOpen={rosterOpen => {
-            if (rosterOpen === !!screen.rosterOpen) return;
-            rosterRequest.current?.abort();
-            setScreen({ ...screen, rosterOpen, offers: undefined, offersUnavailable: false });
-          }}
-          submit={submit} edit={editManagedGame}
-          refresh={() => run(signal => manage(screen.detail.game.gameId, signal, screen.rosterOpen))}
-          cancel={() => { setReason(''); show({ kind: 'cancel', game: screen.detail.game }); }} />}
+        {!inline && management}
         {screen.kind === 'edit' && <GameEditor data={screen.data} save={save} serverErrors={fieldErrors} clearError={clearError}
           series={series} settings={settings} />}
         {screen.kind === 'preview' && <SchedulePreview preview={screen.preview}

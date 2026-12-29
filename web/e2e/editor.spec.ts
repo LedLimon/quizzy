@@ -99,11 +99,18 @@ async function open(page: Page) {
   await page.goto('/');
   await page.getByRole('button', { name: 'Все игры', exact: true }).tap();
   await page.getByRole('button', { name: 'Управление', exact: true }).tap();
-  await expect(button(page, /Создать вручную/)).toBeEnabled();
+  await expect(button(page, '＋ Игра')).toBeEnabled();
+}
+
+const week = (page: Page, index: number) => dialog(page).getByRole('group', { name: 'Недели расписания' }).getByRole('button').nth(index);
+
+async function more(page: Page) {
+  await button(page, /60 секунд №5/).tap();
+  await button(page, 'Ещё').tap();
 }
 
 async function selectDraft(page: Page) {
-  await button(page, 'Следующая').tap();
+  await week(page, 1).tap();
   await dialog(page).getByRole('checkbox').check();
 }
 
@@ -115,6 +122,7 @@ async function fits(page: Page) {
 test('календарь с понедельника и 24 часа даже при американской локали', async ({ page }) => {
   const { writes } = await setup(page);
   await open(page);
+  await button(page, '＋ Игра').tap();
   await button(page, /Создать вручную/).tap();
   await field(page, 'Название').fill('Ночной квиз');
   await button(page, 'Выбрать · Начало').tap();
@@ -153,6 +161,7 @@ test('организатор задаёт серии и лиги в ручной
     { conditions: { organizer: 'Другой клуб', series: 'Музыка', league: 'Вечерняя' } },
   ] } }));
   await open(page);
+  await button(page, '＋ Игра').tap();
   await button(page, /Создать вручную/).tap();
   const choose = async (label: string, name: string) => {
     await button(page, 'Варианты · ' + label).tap();
@@ -185,6 +194,7 @@ test('организатор задаёт серии и лиги в ручной
 test('первая игра из петербургского шаблона, смена серии и площадки', async ({ page }) => {
   const { writes } = await setup(page);
   await open(page);
+  await button(page, '＋ Игра').tap();
   await button(page, /Создать вручную/).tap();
   const select = field(page, 'Шаблон');
   await expect(select.locator('optgroup[label="Jack Quiz"] option')).toHaveCount(8);
@@ -223,6 +233,7 @@ test('первая игра из петербургского шаблона, с
 test('«Квиз, плиз!» меняет лигу, время и стоимость без потери даты выпуска', async ({ page }) => {
   const { writes } = await setup(page);
   await open(page);
+  await button(page, '＋ Игра').tap();
   await button(page, /Создать вручную/).tap();
   const select = field(page, 'Шаблон');
   await expect(select.locator('optgroup[label^="Квиз, плиз!"]')).toHaveCount(6);
@@ -270,6 +281,7 @@ test('избранное команды заменяет стартовый пр
     }],
   } }));
   await open(page);
+  await button(page, '＋ Игра').tap();
   await button(page, /Создать вручную/).tap();
   const select = field(page, 'Шаблон');
   await expect(select.locator('optgroup[label="Избранное команды"] option')).toHaveCount(1);
@@ -306,8 +318,9 @@ test('ручная игра, шаблон, локальное время, адр
   await open(page);
   expect(ranges[0].get('from')).toBe('2026-12-21T21:00:00.000Z');
   expect(ranges[0].get('to')).toBe('2027-01-04T21:00:00.000Z');
-  await button(page, /^С 4/).tap();
-  await expect(dialog(page).getByText(/4 января/)).toBeVisible();
+  await week(page, 2).tap();
+  await expect(week(page, 2)).toHaveAttribute('aria-pressed', 'true');
+  await button(page, '＋ Игра').tap();
   await button(page, /Создать вручную/).tap();
   await fits(page);
   await expect(field(page, 'Капитан')).toHaveValue(team.memberId);
@@ -382,10 +395,14 @@ test('ручной черновик сохраняет бронь, число м
   });
   const booking = field(page, 'Бронь подтверждена');
   const seats = field(page, 'Подтверждено мест');
-  const edit = () => dialog(page).getByRole('article').filter({ hasText: prebooked.fields.title })
-    .getByRole('button', { name: 'Изменить' }).tap();
+  const edit = async () => {
+    const card = dialog(page).getByRole('article').filter({ hasText: prebooked.fields.title });
+    await card.locator('.schedule-toggle').tap();
+    await card.getByRole('button', { name: 'Изменить' }).tap();
+  };
 
   await open(page);
+  await button(page, '＋ Игра').tap();
   await button(page, /Создать вручную/).tap();
   await expect(booking).not.toBeChecked();
   await expect(seats).toHaveCount(0);
@@ -473,14 +490,18 @@ test('после трёх игр публикуется только четвё�
   await expect(dialog(page)).toContainText('Компактный');
   await fits(page);
   await button(page, 'Опубликовать 1 игру в «Север»').evaluate((el: HTMLButtonElement) => { el.click(); el.click(); });
-  await expect(dialog(page)).toContainText('Обновляем сообщение');
+  await expect(dialog(page)).toContainText('Запись открыта');
+  await expect(button(page, /Публикации|Проверить доставку/)).toHaveCount(0);
   expect(writes.map(w => w.body)).toEqual([{ drafts: publish.drafts }, publish]);
   delivery.status = 'FAILED';
-  await button(page, 'Проверить доставку').tap();
+  await button(page, 'Обновить расписание').tap();
+  await button(page, /Не удалось отправить сообщение/).tap();
+  await expect(dialog(page).getByLabel('Подборка')).toHaveValue(published.publicationId);
   await button(page, 'Повторить доставку').tap();
   await expect(dialog(page)).toContainText('Обновляем сообщение');
   expect(writes.map(w => w.path)).toEqual(['/schedule/preview', '/schedule/publish', '/publications/' + published.publicationId + '/repair']);
-  await button(page, 'Эта неделя').tap();
+  await button(page, '‹ Расписание').tap();
+  await week(page, 0).tap();
   await expect(dialog(page)).toContainText('60 секунд №5');
 });
 
@@ -559,8 +580,9 @@ test('игра у границы окна остаётся на своей ка�
   existing.timeZone = 'Europe/Kaliningrad';
   existing.conditions.startsAt = '2026-12-21T21:30:00Z';
   await open(page);
-  const day = dialog(page).locator('section').filter({ has: page.locator('time[datetime="2026-12-21"]') });
-  await expect(day.getByRole('article')).toContainText('23:30 · Europe/Kaliningrad');
+  const day = dialog(page).getByRole('article').filter({ has: page.locator('time[datetime="2026-12-21"]') });
+  await expect(day).toContainText('23:30 · Europe/Kaliningrad');
+  await day.locator('.schedule-toggle').tap();
   await day.getByRole('button', { name: 'Отменить игру' }).tap();
   await expect(dialog(page)).toContainText('23:30 · Europe/Kaliningrad');
 });
@@ -576,7 +598,7 @@ test('14 длинных названий, вместимость с бронью
   preview.pinText = preview.games.map(g => g.conditions.title).join('\n');
   preview.pinSize.used = preview.pinText.length;
   await open(page);
-  await button(page, 'Следующая').tap();
+  await week(page, 1).tap();
   const choices = dialog(page).getByRole('checkbox');
   await expect(choices).toHaveCount(14);
   for (const choice of await choices.all()) await choice.check();
@@ -606,17 +628,19 @@ test('14 длинных названий, вместимость с бронью
 });
 
 test('прежний ответ публикации без идентификатора требует сверки списка', async ({ page }) => {
-  const { draft } = await setup(page);
+  const { draft, delivery } = await setup(page);
   await open(page);
   await selectDraft(page);
   await button(page, /Предпросмотр/).tap();
   await page.route('**/schedule/publish', route => {
+    delivery.status = 'FAILED';
     draft.status = 'PUBLISHED';
     return route.fulfill({ json: legacyPublished });
   });
   await button(page, /Опубликовать/).tap();
+  await button(page, /Не удалось отправить сообщение/).tap();
   await expect(dialog(page).getByLabel('Подборка')).toHaveValue(published.publicationId);
-  await expect(dialog(page)).toContainText('Публикации · 2');
+  await expect(dialog(page).getByRole('option')).toHaveCount(2);
 });
 
 test('переполнение повторно проверяется при публикации', async ({ page }) => {
@@ -641,7 +665,8 @@ for (const [code, message] of [
   test('конфликт состава сохраняет правку и показывает причину ' + code, async ({ page }) => {
     const { existing } = await setup(page);
     await open(page);
-    await button(page, 'Изменить').first().tap();
+    await more(page);
+    await button(page, /^Изменить$/).tap();
     await field(page, 'Лимит').fill('7');
     await button(page, 'Проверить изменения').tap();
     await page.route('**/games/' + existing.gameId, r => r.fulfill({ status: 409, json: { ...conflict, code } }));
@@ -654,7 +679,8 @@ for (const [code, message] of [
 test('переполнение сообщения при правке возвращает к полям и позволяет сократить адрес', async ({ page }) => {
   const { existing, writes } = await setup(page);
   await open(page);
-  await button(page, 'Изменить').first().tap();
+  await more(page);
+  await button(page, /^Изменить$/).tap();
   await field(page, 'Название').fill('Новая игра');
   await field(page, 'Адрес').fill('Невский проспект, 10');
   await button(page, 'Проверить изменения').tap();
@@ -712,7 +738,8 @@ test('перенос с уведомлением, отмена только вы
   const { existing, draft, writes } = await setup(page);
   draft.conditions.startsAt = existing.conditions.startsAt;
   await open(page);
-  await button(page, 'Изменить').first().tap();
+  await more(page);
+  await button(page, /^Изменить$/).tap();
   await expect(field(page, 'Лимит')).toHaveValue('8');
   await field(page, 'Начало').fill('22.12.2026 20:30');
   await button(page, 'Проверить изменения').tap();
@@ -724,6 +751,7 @@ test('перенос с уведомлением, отмена только вы
   await expect(dialog(page)).toContainText('Изменения сохранены');
   expect(writes[0]).toMatchObject({ method: 'PATCH', path: '/games/' + existing.gameId });
   expect(writes[0].body).toEqual({ expectedVersion: 4, confirmedStartsAt: '2026-12-22T16:30:00Z', fields: { startsAt: '2026-12-22T17:30:00.000Z' } });
+  await more(page);
   await button(page, 'Отменить игру').tap();
   await expect(dialog(page)).toContainText('Отменить «60 секунд» в «Север»?');
   const reason = '  Площадка закрыта  ';
@@ -743,6 +771,7 @@ for (const [label, reason] of [['пустое поле', ''], ['только п�
   test('отмена без причины · ' + label, async ({ page }) => {
     const { existing, writes } = await setup(page);
     await open(page);
+    await more(page);
     await button(page, 'Отменить игру').tap();
     await expect(dialog(page)).toContainText('Отменить «60 секунд» в «Север»?');
     await field(page, 'Причина отмены (необязательно)').fill(reason);
@@ -761,7 +790,8 @@ for (const [label, reason] of [['пустое поле', ''], ['только п�
 test('лимит меняется только после подтверждения выбранной даты', async ({ page }) => {
   const { existing, writes } = await setup(page);
   await open(page);
-  await button(page, 'Изменить').tap();
+  await more(page);
+  await button(page, /^Изменить$/).tap();
   await field(page, 'Лимит').fill('7');
   await button(page, 'Проверить изменения').tap();
   await expect(dialog(page)).toContainText('22 дек');
@@ -780,6 +810,7 @@ test('лимит меняется только после подтвержден
 test('после потери прав редактор закрывается, в чужой команде входа нет', async ({ page }) => {
   await setup(page);
   await open(page);
+  await button(page, '＋ Игра').tap();
   await button(page, /Создать вручную/).tap();
   await expect(field(page, 'Название')).toBeVisible();
   await page.route('**/api/v1/me', route => route.fulfill({ json: { ...me, teams: [me.teams[1]] } }));
@@ -796,7 +827,8 @@ test('ошибка поля от API и повтор с тем же ключом
   const { existing, writes } = await setup(page);
   const target = '**' + root + '/games/' + existing.gameId;
   await open(page);
-  await button(page, 'Изменить').tap();
+  await more(page);
+  await button(page, /^Изменить$/).tap();
   await field(page, 'Адрес').fill('Новый адрес');
   await button(page, 'Проверить изменения').tap();
   await page.route(target, route => route.fulfill({ status: 422, json: {
@@ -822,7 +854,8 @@ test('ошибка поля от API и повтор с тем же ключом
 test('внутренняя ошибка сохраняет введённые условия и ключ повтора', async ({ page }) => {
   const { existing, writes } = await setup(page);
   await open(page);
-  await button(page, 'Изменить').tap();
+  await more(page);
+  await button(page, /^Изменить$/).tap();
   await field(page, 'Адрес').fill('Новый адрес, 10');
   await button(page, 'Проверить изменения').tap();
   let key = '';
@@ -851,6 +884,7 @@ test('при потере ответа публикация сверяется �
   await button(page, /Опубликовать/).tap();
   await button(page, 'Повторить запрос').tap();
   await expect(dialog(page)).toContainText('Игры уже опубликованы');
+  await button(page, /Проверьте, есть ли сообщение в чате/).tap();
   await expect(button(page, /Проверил, сообщения нет/)).toBeVisible();
   expect(writes.map(w => w.path)).toEqual(['/schedule/preview']);
 });
@@ -870,7 +904,7 @@ test('выбор из двух недель и новый предпросмот
   await expect(button(page, 'Опубликовать 2 игры в «Север»')).toBeEnabled();
   expect(writes[0].body).toEqual({ drafts: [...publish.drafts, { gameId: extra.gameId, expectedVersion: 1 }] });
   await button(page, /Расписание/).tap();
-  await button(page, 'Эта неделя').tap();
+  await week(page, 0).tap();
   await dialog(page).getByRole('checkbox').uncheck();
   await expect(button(page, /Опубликовать/)).toHaveCount(0);
   preview.games.pop();

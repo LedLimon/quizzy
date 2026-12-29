@@ -66,22 +66,29 @@ export function MissingConditions({ conditions }: { conditions: Schema['Conditio
   return fields.length > 0 && <p className="warning">Заполните поля · {fields.join(', ')}</p>;
 }
 
-export function GameSummary({ game, games }: { game: Game; games: Game[] }) {
-  const { conditions: c, roster, captain, timeZone } = game;
+export function GameConditions({ game, heading }: { game: Game; heading?: boolean }) {
+  const { conditions: c, timeZone } = game;
   const host = c.organizerUrl && domain(c.organizerUrl);
   return <>
     <small>{when(c.startsAt, timeZone)}{c.endsAt && ' — ' + when(c.endsAt, timeZone)} · {timeZone}</small>
-    <div className="game-heading">
+    {heading && <div className="game-heading">
       <GameArt conditions={c} city={game.city} />
       <h3>{editionTitle(c.title, c.number)}</h3>
-    </div>
+    </div>}
     <p>{c.format === 'ONLINE' ? 'Онлайн · ' + c.instructions : [c.venue, c.address].filter(Boolean).join(' · ')}</p>
     <p>{priceText(c.price)}</p>
     {c.price.sourceText && <details><summary>Исходный текст о цене</summary>{c.price.sourceText}</details>}
     {host && <a target="_blank" rel="noreferrer" href={c.organizerUrl!}>{host}</a>}
+    {game.note && <p>{game.note}</p>}
+  </>;
+}
+
+export function GameSummary({ game, games }: { game: Game; games: Game[] }) {
+  const { conditions: c, roster, captain } = game;
+  return <>
+    <GameConditions game={game} heading />
     <p>Капитан · {captain?.displayName ?? 'Не назначен'}</p>
     <p>Состав {roster.mainCount}/{roster.capacity} · минимум {game.minToBook} · резерв {game.waitlistEnabled ? roster.waitingCount : 'выключен'}</p>
-    {game.note && <p>{game.note}</p>}
     {game.status === 'DRAFT' && <MissingConditions conditions={c} />}
     {overlaps(game, games) && <strong className="warning">Пересечение по времени</strong>}
   </>;

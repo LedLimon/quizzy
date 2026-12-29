@@ -547,9 +547,15 @@ test('filters open seats independently of my registration and excludes games in 
   await nav(page, 'Все игры').tap();
   const tickets = card(page, 'Север');
   await expect(tickets).toHaveCount(2);
+  await page.getByRole('button', { name: 'Фильтры' }).tap();
   await page.getByRole('button', { name: 'Есть места', exact: true }).tap();
   await expect(tickets).toHaveCount(1);
   await expect(tickets).toContainText(north.conditions.title);
+  const filters = page.getByRole('button', { name: 'Фильтры 1' });
+  await filters.tap();
+  await expect(page.getByRole('button', { name: 'Есть места', exact: true })).toBeHidden();
+  await expect(tickets).toHaveCount(1);
+  await filters.tap();
   await page.getByRole('button', { name: 'Я не записан' }).tap();
   await expect(tickets).toHaveCount(0);
 });
@@ -563,6 +569,7 @@ test('allows leaving a declined game without offering signup on a failed refresh
   await page.goto('/');
   await nav(page, 'Все игры').tap();
   const available = page.getByRole('button', { name: 'Есть места' });
+  await page.getByRole('button', { name: 'Фильтры' }).tap();
   await expect(page.getByRole('button', { name: 'Выписаться' })).toBeVisible();
   await available.tap();
   await expect(page.getByRole('article')).toHaveCount(0);
@@ -655,6 +662,7 @@ test('groups by the team calendar, resets filters and opens management for a cap
   await nav(page, 'Все игры').tap();
   await expect(page.getByRole('heading', { name: 'Завтра · 22 декабря' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'понедельник, 28 декабря' })).toBeVisible();
+  await page.getByRole('button', { name: 'Фильтры' }).tap();
   await page.getByRole('button', { name: 'Следующая неделя' }).tap();
   await expect(page.getByRole('article')).toHaveCount(1);
   await expect(page.getByRole('article')).toContainText(next.conditions.title);

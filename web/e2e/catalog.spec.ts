@@ -48,6 +48,7 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     await openApp(page, backend.url, dima, a.key);
     await page.getByRole('button', { name: 'Все игры', exact: true }).tap();
     await page.getByRole('button', { name: 'Управление', exact: true }).tap();
+    await tap('＋ Игра');
     await tap('Найти игры');
     await expect(cards).toHaveCount(5);
     await expect(cards.getByRole('img', { name: '60 секунд' })).toHaveCount(5);
@@ -57,6 +58,7 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     await selected.getByRole('checkbox', { name: 'Я тоже играю' }).check();
     await tap('Добавить в черновики · 5');
     await expect(modal).toContainText('Черновики добавлены · 5');
+    await selected.locator('.schedule-toggle').tap();
     await selected.getByRole('button', { name: 'Изменить' }).tap();
     await expect(field(page, 'Лимит мест')).toHaveValue('8');
     await expect(modal.getByRole('group', { name: 'Иконка игры' })).toHaveCount(0);
@@ -65,6 +67,7 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     await field(page, 'Вести резерв').check();
     await field(page, 'За два часа').check();
     await tap('Сохранить черновик');
+    await tap('＋ Игра');
     await tap(/Создать вручную/);
     await field(page, 'Шаблон').selectOption({ label: 'Jack Quiz · Блиц' });
     await expect(button(page, 'Логотип Jack Quiz')).toHaveAttribute('aria-pressed', 'true');
@@ -162,9 +165,11 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     await openApp(second, backend.url, bridges.captain, b.key);
     await second.getByRole('button', { name: 'Все игры', exact: true }).tap();
     await second.getByRole('button', { name: 'Управление', exact: true }).tap();
+    await button(second, '＋ Игра').tap();
     await button(second, 'Найти игры').tap();
     await dialog(second).getByRole('article').filter({ hasText: title }).getByRole('checkbox').check();
     await button(second, 'Добавить в черновики · 1').tap();
+    await dialog(second).getByRole('article').filter({ hasText: title }).locator('.schedule-toggle').tap();
     await dialog(second).getByRole('article').filter({ hasText: title }).getByRole('button', { name: 'Изменить' }).tap();
     await field(second, 'Минимум для брони').fill('1');
     await field(second, 'Лимит мест').fill('1');
@@ -207,6 +212,8 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     await catalog('move');
     await catalog('move');
     await tap('Обновить расписание');
+    await tap(/Ещё задачи/);
+    await dialog(page).locator('.schedule-source summary').first().tap();
     await expect(modal).toContainText('Малый зал');
     await expect(button(page, 'Принять изменение')).toHaveCount(1);
     expect(await detail()).toEqual(initial);
@@ -216,6 +223,7 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     await catalog('revision');
     await catalog('revision');
     await tap('Обновить расписание');
+    await dialog(page).locator('.schedule-source summary').first().tap();
     await expect(modal).toContainText('Большой зал');
     await expect(button(page, 'Принять изменение')).toHaveCount(1);
     expect(bot.calls.slice(changeStart).filter(c => c.method === 'editMessageText')).toEqual([]);
@@ -255,6 +263,7 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
       if (scenario === 'empty') {
         const warning = 'Афиша пуста. Сохранены предыдущие данные.';
         expect(current.sources[0].warnings).toContain(warning);
+        await tap('＋ Игра');
         await tap('Найти игры');
         await expect(button(page, 'Уже в расписании')).toHaveCount(5);
         await expect(modal).not.toContainText(warning);
@@ -262,6 +271,7 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
       }
     }
     // A failed import must keep the saved games visible and manual entry available.
+    await tap('＋ Игра');
     await tap('Найти игры');
     await expect(button(page, 'Уже в расписании')).toHaveCount(5);
     await expect(modal).not.toContainText('Сайт не обновился');
@@ -270,6 +280,8 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     await tap('‹ Расписание');
     await catalog('missing');
     await tap('Обновить расписание');
+    await tap(/Ещё задачи/);
+    await dialog(page).locator('.schedule-source summary').first().tap();
     await expect(modal).toContainText('Карточка пропала из афиши');
     await expect(button(page, 'Принять изменение')).toHaveCount(0);
     expect(await detail()).toEqual(moved);
@@ -288,6 +300,7 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
       await openApp(page, backend.url, dima, a.key);
       await page.getByRole('button', { name: 'Все игры', exact: true }).tap();
       await page.getByRole('button', { name: 'Управление', exact: true }).tap();
+      await button(page, '＋ Игра').tap();
       await button(page, 'Найти игры').tap();
 
       const card = (title: string) => dialog(page).getByRole('article').filter({ hasText: title });
@@ -334,6 +347,7 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
           minToBook: 4, roster: { capacity: row.seats ?? 8 } });
         const detail = await a.api<Schema['GameDetail']>(a.path + '/games/' + game.gameId);
         expect(detail.management).toMatchObject({ capacity: 8, prebooked: row.confirmed });
+        await card(row.title).locator('.schedule-toggle').tap();
         await card(row.title).getByRole('button', { name: 'Изменить' }).tap();
         await expect(field(page, 'Бронь подтверждена')).toBeChecked({ checked: row.confirmed });
         await expect(field(page, 'Минимум для брони')).toHaveValue('4');
@@ -477,6 +491,7 @@ test('пять прямых афиш Петербурга и поиск орга
   catalog.sources = ['club60', 'shakerquiz', 'squiz', 'albertparty', 'ligaindigo']
     .map(provider => ({ ...catalog.sources[0], provider }));
   catalog.items.forEach((item, i) => { item.conditions.organizer = names[i]; });
+  await button(page, '＋ Игра').tap();
   await button(page, 'Найти игры').tap();
   const cards = dialog(page).getByRole('article');
   for (const name of names) await expect(cards.filter({ hasText: name })).toHaveCount(1);
@@ -494,6 +509,7 @@ test('пять прямых афиш Петербурга и поиск орга
 test('фильтры серий и лиг показывают игры выбранного организатора', async ({ page }) => {
   const { catalog, queries } = await setup(page);
   Object.assign(catalog.items[1].conditions, { organizer: 'Синтетика', series: 'Хиты', league: 'Летняя лига' });
+  await button(page, '＋ Игра').tap();
   await button(page, 'Найти игры').tap();
   await button(page, 'Варианты · Организатор').tap();
   await page.getByRole('option', { name: 'Синтетика' }).tap();
@@ -516,6 +532,7 @@ test('фильтры серий и лиг показывают игры выбр
 test('границы поиска и выбор другой лиги после сужения афиши', async ({ page }) => {
   const { catalog, queries } = await setup(page);
   catalog.items[0].conditions.league = 'Вечерняя лига';
+  await button(page, '＋ Игра').tap();
   await button(page, 'Найти игры').tap();
   await field(page, 'Дата с').fill('32.12.2026');
   await button(page, 'Найти').tap();
@@ -534,6 +551,7 @@ test('границы поиска и выбор другой лиги после
 
 test('фильтры, три игры из каталога, дубль, правка и общий выпуск с ручной игрой', async ({ page }) => {
   const { queries, writes, games } = await setup(page);
+  await button(page, '＋ Игра').tap();
   await button(page, 'Найти игры').tap();
   await expect(dialog(page).getByRole('heading', { name: 'Найти игры' })).toBeVisible();
   await expect(dialog(page)).toContainText('Карточка пропала из афиши');
@@ -581,9 +599,11 @@ test('фильтры, три игры из каталога, дубль, пра�
   const incomplete = dialog(page).getByRole('article').filter({ hasText: 'Кино' });
   await expect(incomplete).toContainText('Заполните поля · адрес');
   await expect(button(page, 'Предпросмотр · 3')).toBeDisabled();
+  await incomplete.locator('.schedule-toggle').tap();
   await incomplete.getByRole('button', { name: 'Изменить' }).tap();
   await field(page, 'Адрес').fill('Ручной адрес, 10');
   await button(page, 'Сохранить черновик').tap();
+  await button(page, '＋ Игра').tap();
   await button(page, /Создать вручную/).tap();
   await field(page, 'Название').fill(manual.fields.title);
   await field(page, 'Начало').fill('30.12.2026 20:00');
@@ -619,6 +639,7 @@ test('после обрыва импорта продолжает подборк
     }
     return route.fallback();
   });
+  await button(page, '＋ Игра').tap();
   await button(page, 'Найти игры').tap();
   for (const title of ['Кино', 'Музыка', 'Наука']) {
     await dialog(page).getByRole('article').filter({ hasText: title }).getByRole('checkbox').check();
@@ -635,11 +656,13 @@ test('после обрыва импорта продолжает подборк
 test('устаревший предпросмотр требует новой проверки, у отказа каталога есть ручной путь', async ({ page }) => {
   const { writes } = await setup(page);
   await page.route('**/catalog?*', r => r.fulfill({ status: 503, json: conflict }), { times: 1 });
+  await button(page, '＋ Игра').tap();
   await button(page, 'Найти игры').tap();
   await expect(dialog(page)).toContainText('Каталог недоступен');
   await button(page, /Создать вручную/).tap();
   await expect(field(page, 'Название')).toBeVisible();
   await button(page, '‹ Расписание').tap();
+  await button(page, '＋ Игра').tap();
   await button(page, 'Найти игры').tap();
   await dialog(page).getByRole('article').filter({ hasText: 'Наука' }).getByRole('checkbox').check();
   await button(page, 'Добавить в черновики · 1').tap();
@@ -656,10 +679,12 @@ test('устаревший предпросмотр требует новой п
 test('формат онлайн сохраняется у импортированной игры без формата и открывает предпросмотр', async ({ page }) => {
   const { catalog, writes } = await setup(page);
   Object.assign(catalog.items[2].conditions, { format: 'UNKNOWN', venue: null, address: null });
+  await button(page, '＋ Игра').tap();
   await button(page, 'Найти игры').tap();
   await field(page, 'Выбрать «Наука»').check();
   await button(page, 'Добавить в черновики · 1').tap();
   await expect(button(page, 'Предпросмотр · 1')).toBeDisabled();
+  await dialog(page).getByRole('article').filter({ hasText: 'Наука' }).locator('.schedule-toggle').tap();
   await dialog(page).getByRole('article').filter({ hasText: 'Наука' }).getByRole('button', { name: 'Изменить' }).tap();
   await field(page, 'Формат').selectOption('ONLINE');
   await field(page, 'Как подключиться').fill('В чате команды');
@@ -672,6 +697,7 @@ test('формат онлайн сохраняется у импортирова
 
 test('капитан выбирает участие отдельно для каждой новой игры, повторный выбор черновика не меняет состав', async ({ page }) => {
   const { writes } = await setup(page);
+  await button(page, '＋ Игра').tap();
   await button(page, 'Найти игры').tap();
   const join = (title: string) => dialog(page).getByRole('article').filter({ hasText: title })
     .getByRole('checkbox', { name: 'Я тоже играю' });
@@ -683,6 +709,7 @@ test('капитан выбирает участие отдельно для к�
   await button(page, 'Добавить в черновики · 2').tap();
   await expect(dialog(page)).toContainText('Черновики добавлены · 2');
   expect(writes.map(w => [w.body.catalogEventId, w.body.joinCreator])).toEqual([[id(53), false], [id(54), true]]);
+  await button(page, '＋ Игра').tap();
   await button(page, 'Найти игры').tap();
   await field(page, 'Выбрать «Наука»').check();
   await expect(join('Наука')).toHaveCount(0);
@@ -693,6 +720,7 @@ test('капитан выбирает участие отдельно для к�
 
 test('после ошибки 422 капитан видит свежие условия и может отклонить изменение', async ({ page }) => {
   const { writes, sourceTask } = await setup(page);
+  await dialog(page).locator('.schedule-source summary').first().tap();
   await expect(dialog(page)).toContainText('Тестовая улица, 2');
   await page.route('**/tasks/' + sourceTask.taskId + '/resolve', route => {
     expect(route.request().postDataJSON().decision).toBe('ACCEPT_SOURCE');
@@ -709,8 +737,15 @@ test('после ошибки 422 капитан видит свежие усл�
   expect(writes.map(w => w.body)).toEqual([{ expectedVersion: sourceTask.version, decision: 'REJECT_SOURCE' }]);
 });
 
+async function openMessages(page: Page) {
+  await button(page, '‹ Все игры').tap();
+  await page.getByRole('button', { name: 'Настройки', exact: true }).tap();
+  await button(page, 'Сообщения в чате').tap();
+}
+
 test('ручное обновление недоступно до сохранения решения и загрузки нового расписания', async ({ page }) => {
   const { games, sourceTask } = await setup(page);
+  await dialog(page).locator('.schedule-source summary').first().tap();
   await expect(dialog(page)).toContainText('Тестовая улица, 2');
   let finish!: () => void;
   const decision = new Promise<void>(resolve => { finish = resolve; });
@@ -727,7 +762,7 @@ test('ручное обновление недоступно до сохране
   const refresh = button(page, 'Обновить расписание');
   await button(page, 'Принять изменение').tap();
   await expect(refresh).toBeDisabled();
-  await expect(button(page, 'Найти игры')).toBeDisabled();
+  await expect(button(page, '＋ Игра')).toBeDisabled();
   await expect(button(page, '‹ Все игры')).toBeDisabled();
   finish();
   await expect(dialog(page)).toContainText('Изменение принято');
@@ -735,7 +770,10 @@ test('ручное обновление недоступно до сохране
   release();
   await expect(refresh).toBeEnabled();
   const game = dialog(page).getByRole('article').filter({ hasText: games[0].conditions.title });
+  await game.locator('.schedule-toggle').tap();
+  await button(page, /^Условия$/).tap();
   await expect(game).toContainText('Тестовая улица, 2');
+  await openMessages(page);
   await expect(dialog(page)).toContainText('Обновляем сообщение');
 });
 
@@ -743,6 +781,9 @@ for (const decision of ['ACCEPT_SOURCE', 'REJECT_SOURCE'] as const) {
   test('сравнение условий и сохранение ручного лимита при ' + decision, async ({ page }) => {
     const { writes, games, sourceTask } = await setup(page);
     const address = games[0].conditions.address;
+    await button(page, /Ещё задачи/).tap();
+    await dialog(page).locator('.schedule-source summary').last().tap();
+    await dialog(page).locator('.schedule-source summary').first().tap();
     await expect(dialog(page)).toContainText('Карточка пропала из афиши');
     await expect(dialog(page)).toContainText('Было');
     await expect(dialog(page)).toContainText('Стало');
@@ -755,14 +796,18 @@ for (const decision of ['ACCEPT_SOURCE', 'REJECT_SOURCE'] as const) {
       path: '/tasks/' + sourceTask.taskId + '/resolve', body: { expectedVersion: sourceTask.version, decision },
     }]);
     const game = dialog(page).getByRole('article').filter({ hasText: games[0].conditions.title });
+    await game.locator('.schedule-toggle').tap();
+    await button(page, /^Условия$/).tap();
     await expect(game).toContainText(decision === 'ACCEPT_SOURCE' ? 'Тестовая улица, 2' : address!);
-    await expect(game).toContainText('Состав 6/6');
+    await expect(game).toContainText('6/6');
+    await openMessages(page);
     await expect(dialog(page)).toContainText(decision === 'ACCEPT_SOURCE' ? 'Обновляем сообщение' : 'Сообщение в чате');
   });
 }
 
 test('при конфликте решения показывает новую разницу и запрашивает повторное подтверждение', async ({ page }) => {
   const { writes, sourceTask } = await setup(page);
+  await dialog(page).locator('.schedule-source summary').first().tap();
   await expect(dialog(page)).toContainText('Тестовая улица, 2');
   await page.route('**/tasks/' + sourceTask.taskId + '/resolve', route => {
     expect(route.request().postDataJSON().expectedVersion).toBe(2);

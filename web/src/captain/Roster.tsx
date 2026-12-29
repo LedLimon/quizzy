@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { Schema } from '../api/client';
 import { ParticipantName } from '../shared/ParticipantName';
+import { reveal } from './reveal';
 import { SeatOffers } from './SeatOffers';
 
 const reasons = {
@@ -14,6 +15,7 @@ function removalLabel(displayName: string, memberId: string | null) {
 }
 
 type Props = {
+  compact?: boolean;
   game: Schema['Game'];
   lineup: Schema['Lineup'];
   members: Schema['Member'][];
@@ -24,7 +26,8 @@ type Props = {
   remove: (id: string, reason: Reason) => void;
 };
 
-export function Roster({ game, lineup, members, offers, offersUnavailable, pass, add, remove }: Props) {
+export function Roster({ game, lineup, members, offers, offersUnavailable, pass, add, remove, compact }: Props) {
+  const [adding, setAdding] = useState(!compact);
   const [selected, setSelected] = useState('');
   const [reason, setReason] = useState<Reason | ''>('');
   const [guest, setGuest] = useState(false);
@@ -57,16 +60,18 @@ export function Roster({ game, lineup, members, offers, offersUnavailable, pass,
     {offers && <SeatOffers items={offers} waitlist={lineup.waitlist} canManage={game.actions.canManage}
       unavailable={offersUnavailable} pass={pass} />}
     {(['main', 'waitlist'] as const).map(key => <section key={key} className="cap-panel cap-lineup">
-      <h2>{key === 'main' ? 'Основной состав' : 'Резерв'} · {entries[key].length}</h2>
+      {compact && key === 'waitlist' && !entries.waitlist.length
+        ? <small>{game.waitlistEnabled ? 'Резерв пуст' : 'Резерв выключен'}</small>
+        : <h2>{key === 'main' ? 'Основной состав' : 'Резерв'} · {entries[key].length}</h2>}
       {entries[key].map(({ player: { registrationId, displayName, memberId }, index: i }) => <div key={registrationId}>
         <div className="cap-row">
-          <span>{i + 1}. <ParticipantName displayName={displayName} memberId={memberId} /></span>
+          <span>{i + 1}. {compact && <b className="schedule-avatar" aria-hidden="true" data-initial={Array.from(displayName)[0]} />}<ParticipantName displayName={displayName} memberId={memberId} /></span>
           <button className="cap-error" aria-label={removalLabel(displayName, memberId)} onClick={() => {
             setSelected(registrationId);
             setReason('');
-          }}>Снять</button>
+          }}>{compact ? '•••' : 'Снять'}</button>
         </div>
-        {selected === registrationId && <div className="cap-stack">
+        {selected === registrationId && <div ref={compact ? reveal : undefined} className="cap-stack">
           <label>Причина снятия
             <select value={reason} onChange={e => setReason(e.target.value as Reason)}>
               <option value="">Выберите причину</option>
@@ -82,30 +87,34 @@ export function Roster({ game, lineup, members, offers, offersUnavailable, pass,
     {paused ? <p>Добавление и продвижение из резерва приостановлены.</p>
       : full && !game.waitlistEnabled ? <p>Свободных мест нет. Резерв выключен.</p>
       : <section className="cap-panel">
-        <h2>Добавить в {full ? 'резерв' : 'состав'}</h2>
-        <div className="cap-weeks">
-          <button aria-pressed={!guest} onClick={() => setGuest(false)}>Участник</button>
-          <button aria-pressed={guest} onClick={() => setGuest(true)}>Легионер</button>
-        </div>
-        {guest ? <>
-          <label>Имя легионера<input value={name} onChange={e => setName(e.target.value)} /></label>
-          <label>Кто пригласил
-            <select value={selectedInviter ?? ''} onChange={e => setInviter(e.target.value)}>
-              <option value="">Не указан</option>{options(members)}
+        {compact ? <button className="cap-primary" aria-expanded={adding} onClick={() => setAdding(!adding)}>
+          {adding ? 'Свернуть' : full ? '＋ Добавить в резерв' : '＋ Добавить в состав'}
+        </button> : <h2>Добавить в {full ? 'резерв' : 'состав'}</h2>}
+        {adding && <>
+          <div className="cap-weeks">
+            <button aria-pressed={!guest} onClick={() => setGuest(false)}>Участник</button>
+            <button aria-pressed={guest} onClick={() => setGuest(true)}>Легионер</button>
+          </div>
+          {guest ? <>
+            <label>Имя легионера<input value={name} onChange={e => setName(e.target.value)} /></label>
+            <label>Кто пригласил
+              <select value={selectedInviter ?? ''} onChange={e => setInviter(e.target.value)}>
+                <option value="">Не указан</option>{options(members)}
+              </select>
+            </label>
+          </> : <label>Участник команды
+            <select value={selectedMember ?? ''} onChange={e => setMember(e.target.value)}>
+              <option value="">Выберите участника</option>{options(available)}
             </select>
-          </label>
-        </> : <label>Участник команды
-          <select value={selectedMember ?? ''} onChange={e => setMember(e.target.value)}>
-            <option value="">Выберите участника</option>{options(available)}
-          </select>
-        </label>}
-        <button className="cap-primary" disabled={guest ? !name.trim() : !selectedMember}
-          onClick={() => {
-            if (guest) add({ guestName: name.trim(), invitedBy: selectedInviter });
-            else if (selectedMember) add({ memberId: selectedMember });
-          }}>
-          {guest ? 'Записать легионера' : 'Записать участника'}
-        </button>
+          </label>}
+          <button ref={compact ? reveal : undefined} className="cap-primary" disabled={guest ? !name.trim() : !selectedMember}
+            onClick={() => {
+              if (guest) add({ guestName: name.trim(), invitedBy: selectedInviter });
+              else if (selectedMember) add({ memberId: selectedMember });
+            }}>
+            {guest ? 'Записать легионера' : 'Записать участника'}
+          </button>
+        </>}
       </section>}
   </>;
 }

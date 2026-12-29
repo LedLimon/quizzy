@@ -4,6 +4,7 @@ import expired from '../../contracts/examples/expired.json' with { type: 'json' 
 import { csrfToken, games, initData, me, mockTelegram } from './telegram';
 
 test('uses raw Telegram data, scopes only All games and follows server permissions', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-21T14:00:00Z'));
   await mockTelegram(page);
   const login = page.waitForRequest('**/auth/telegram');
   const profile = page.waitForRequest('**/api/v1/me');
@@ -21,23 +22,27 @@ test('uses raw Telegram data, scopes only All games and follows server permissio
   const team = page.getByRole('combobox', { name: 'Команда' });
   await page.getByRole('button', { name: 'Все игры' }).tap();
   await expect(team).toHaveValue(me.teams[0].teamId);
-  await expect(page.getByText('Капитан · Управление командой')).toBeVisible();
-  await expect(page.getByText('Доступно управление игрой')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Настройки' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Управлять', exact: true })).toBeVisible();
   await expect(page.getByRole('article')).toHaveCount(1);
 
   await team.selectOption(me.teams[1].teamId);
   await expect(page.getByText('Игрок', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Настройки' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Выйти', exact: true })).toBeVisible();
   await expect(page.getByRole('article')).toContainText('Мосты');
   await expect(page.getByText(/управление/i)).toHaveCount(0);
 
   const assigned = structuredClone(games.items[1]);
   assigned.actions.canManage = true;
+  assigned.captain = { memberId: me.teams[1].memberId, displayName: me.teams[1].displayName };
+  await page.route('**/teams/*/tasks', route => route.fulfill({ json: { items: [] } }));
   await page.route('**/api/v1/games?*', route => route.fulfill({ json: { items: [assigned], nextCursor: null } }));
   await page.getByRole('button', { name: 'Мои игры' }).tap();
   await expect(page.getByRole('article')).toHaveCount(2);
   await page.getByRole('button', { name: 'Все игры' }).tap();
   await expect(team).toHaveValue(assigned.teamId);
-  await expect(page.getByText('Доступно управление игрой')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Управлять', exact: true })).toBeVisible();
 });
 
 test('a foreign link grants no membership or filter, even with a bad suggestion', async ({ page }) => {

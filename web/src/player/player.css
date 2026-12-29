@@ -15,7 +15,29 @@
 
 .game-day::first-letter { text-transform: uppercase; }
 
-.game-filters {
+.team-schedule { grid-template-columns: minmax(0, 1fr) auto; gap: 10px 8px; }
+.team-schedule > :not(.player-game-view, .filter-toggle) { grid-column: 1 / -1; }
+.team-schedule .player-game-view { grid-template-columns: auto auto; }
+.team-schedule .player-game-view button { padding-inline: 4px; font-size: .875rem; }
+.filter-toggle {
+  align-self: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  color: var(--brand);
+  font-size: .875rem;
+  font-weight: 600;
+}
+.filter-toggle[aria-expanded=true] { background: var(--tint); }
+.filter-toggle span {
+  min-width: 20px;
+  padding-inline: 4px;
+  border-radius: 10px;
+  background: var(--brand);
+  color: var(--paper);
+}
+.game-filters:not([hidden]) {
   display: grid;
   gap: 6px;
 }
@@ -38,6 +60,23 @@
   color: var(--brand);
   background: var(--tint);
 }
+
+.team-schedule .ticket-main { padding: 6px 14px 9px; }
+.team-schedule .ticket-heading { margin: 0 0 6px; }
+.team-schedule .ticket-heading .game-art { width: 52px; }
+.team-schedule .ticket .game-title { font-size: 1.125rem; }
+.ticket-meta { display: flex; flex-wrap: wrap; gap: 2px 10px; }
+.team-schedule .ticket .team { margin-top: 0; font-size: .8125rem; }
+.team-schedule .ticket-detail { margin-top: 2px; }
+.team-schedule .ticket-foot { padding: 8px 0; }
+.team-schedule .ticket { display: flex; flex-wrap: wrap; align-items: center; }
+.team-schedule :is(.ticket-main, .ticket-foot) { flex: 1 0 100%; min-width: 0; }
+.team-schedule .ticket-foot { margin-inline: 0; padding-inline: 14px; }
+.team-schedule .ticket-foot::before { left: -8px; }
+.team-schedule .ticket-foot::after { right: -8px; }
+.team-schedule .game-card-notices { flex: auto; padding-right: 0; }
+.team-schedule .card-actions { max-width: 100%; padding-bottom: 12px; }
+.team-schedule .ticket-featured .action { background: var(--brand); color: var(--paper); }
 
 .ticket h3 {
   margin: 0;

@@ -13,6 +13,70 @@ const review = second.delivery.review!;
 const button = (page: Page, name: RegExp) => page.getByRole('dialog').getByRole('button', { name });
 const number = (page: Page) => page.getByLabel(/Номер найденного сообщения/);
 
+async function schedule(page: Page, records: typeof publications.items, rightsTask = false) {
+  await page.clock.install({ time: new Date('2026-12-22T06:00:00Z') });
+  await mockTelegram(page);
+  let reads = 0;
+  await page.route('**' + root + '/**', route => {
+    const req = route.request();
+    expect(req.method()).toBe('GET');
+    const path = new URL(req.url()).pathname.slice(root.length);
+    if (path === '/publications') {
+      reads++;
+      return route.fulfill({ json: { items: records } });
+    }
+    if (path === '/tasks') return route.fulfill({ json: { items: rightsTask ? [{
+      teamId: team.teamId, taskId: crypto.randomUUID(), kind: 'PIN_REPAIR', status: 'OPEN',
+      urgent: true, message: 'Проблема с правами бота', gameId: null,
+    }] : [] } });
+    if (path === '/settings') return route.fulfill({ json: { timeZone: team.timeZone, version: 1 } });
+    return route.fulfill({ json: { items: [detail.game, { ...preview.games[0], status: 'PUBLISHED' }] } });
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Все игры', exact: true }).tap();
+  await page.getByRole('button', { name: 'Управление', exact: true }).tap();
+  await expect.poll(() => reads).toBeGreaterThan(0);
+  return page.getByRole('region', { name: 'Задачи капитана' });
+}
+
+test('обычная доставка не занимает места, сбой появляется и исчезает без перезагрузки', async ({ page }) => {
+  const record = structuredClone(second);
+  Object.assign(record.delivery, published.delivery);
+  const tasks = await schedule(page, [first, record]);
+  await expect(button(page, /Публикации|Сообщения в чате|Проверить доставку/)).toHaveCount(0);
+  await expect(tasks).toBeHidden();
+  record.delivery.status = 'FAILED';
+  await page.clock.fastForward(6000);
+  await expect(tasks.getByRole('button', { name: /Не удалось отправить сообщение.*60 секунд №6/ })).toBeVisible();
+  record.delivery.status = 'DELIVERED';
+  await page.clock.fastForward(31000);
+  await expect(tasks).toBeHidden();
+});
+
+test('одна задача при потере прав, даже если пострадали несколько сообщений', async ({ page }) => {
+  const records = structuredClone(publications.items);
+  for (const item of records) item.delivery.canSend = false;
+  const tasks = await schedule(page, records, true);
+  await expect(tasks.getByRole('button')).toHaveCount(1);
+  await expect(tasks).not.toContainText('Проблема с правами бота');
+  await button(page, /Проверьте права бота/).tap();
+  await expect(page.getByRole('dialog')).toContainText('Попросите администратора');
+  await expect(button(page, /Повторить доставку|Восстановить сообщение|Сообщение найдено/)).toHaveCount(0);
+});
+
+test('при двух сбоях задача открывает нужное сообщение, исчезнувшее не подменяется соседним', async ({ page }) => {
+  const records = structuredClone(publications.items);
+  records[1].delivery.status = 'FAILED';
+  await schedule(page, records);
+  await button(page, /Ещё сообщений с ошибками/).tap();
+  records.pop();
+  await button(page, /Не удалось отправить сообщение/).tap();
+  await expect(page.getByRole('alert')).toContainText('Это сообщение больше недоступно');
+  await expect(button(page, /Сообщение найдено|Повторить доставку/)).toHaveCount(0);
+  await page.getByLabel('Подборка').selectOption(second.publicationId);
+  await expect(number(page)).toBeVisible();
+});
+
 async function open(page: Page, scenario: 'success' | 'stale' | 'moved' | 'timeout' | 'missing' | 'failed') {
   await page.clock.setFixedTime(new Date('2026-12-22T06:00:00Z'));
   await mockTelegram(page);
@@ -58,11 +122,22 @@ async function open(page: Page, scenario: 'success' | 'stale' | 'moved' | 'timeo
   });
   await page.goto('/');
   await page.getByRole('button', { name: 'Все игры', exact: true }).tap();
-  await page.getByRole('button', { name: 'Управление', exact: true }).tap();
+  if (scenario === 'stale') {
+    await page.getByRole('button', { name: 'Управление', exact: true }).tap();
+    await page.getByRole('group', { name: 'Недели расписания' }).getByRole('button').nth(1).tap();
+    await page.getByRole('dialog').getByRole('checkbox').check();
+    await button(page, /Проверьте, есть ли сообщение в чате/).tap();
+  } else {
+    await page.getByRole('button', { name: 'Настройки', exact: true }).tap();
+    await button(page, /Сообщения в чате/).tap();
+  }
   const selector = page.getByLabel('Подборка');
-  const status = page.getByRole('region', { name: 'Публикации' }).getByRole('status');
-  await expect(status).toHaveText('Сообщение в чате · №53');
-  await selector.selectOption(second.publicationId);
+  const status = page.getByRole('region', { name: 'Сообщения в чате' }).getByRole('status');
+  if (scenario !== 'stale') {
+    await expect(status).toHaveText('Сообщение в чате · №53');
+    await selector.selectOption(second.publicationId);
+  }
+  await expect(selector).toHaveValue(second.publicationId);
   await expect(status).toHaveText(scenario === 'failed' ? 'Не удалось доставить сообщение' : 'Доставка не подтверждена');
   return { writes, selector, status, record };
 }
@@ -120,21 +195,20 @@ test('проверенное отсутствие и потеря ответа �
 
 test('409 обновляет только доставку и требует новой проверки', async ({ page }) => {
   const { writes } = await open(page, 'stale');
-  await button(page, /Следующая/).tap();
-  const draft = page.getByRole('dialog').getByRole('checkbox');
-  await draft.check();
   await number(page).fill('73');
   await button(page, /Сообщение найдено/).tap();
   const alert = page.getByRole('dialog').getByRole('alert');
   await expect(alert).toContainText('Статус доставки изменился');
   await expect(alert).not.toContainText('предпросмотр');
-  await expect(draft).toBeChecked();
   await expect(number(page)).toHaveValue('');
   expect(writes).toHaveLength(1);
   await button(page, /Проверил, сообщения нет/).tap();
   await expect(page.getByRole('dialog')).toContainText('Обновляем сообщение');
   expect(writes[1].body).toEqual({ ...review, attempt: review.attempt + 1, decision: 'ABSENT' });
   expect(writes[1].key).not.toBe(writes[0].key);
+  await button(page, /‹ Расписание/).tap();
+  await expect(page.getByRole('dialog').getByRole('checkbox')).toBeChecked();
+  await expect(button(page, /Проверьте, есть ли сообщение в чате/)).toHaveCount(0);
 });
 
 test('без идентификатора попытки доступна только проверка доставки', async ({ page }) => {

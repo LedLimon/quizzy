@@ -77,10 +77,31 @@ svg { flex: none; }
   font-size: 0.875rem;
 }
 
-.shell-header select {
+.all-games { padding-top: calc(8px + var(--safe-top)); }
+.all-header { display: grid; gap: 8px; margin-bottom: 8px; }
+.all-title, .all-title > button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.all-title h1 {
+  flex: 1;
+  font-size: 1.375rem;
+  line-height: 1.15;
+  letter-spacing: -.04em;
+}
+.all-title > button { justify-content: center; }
+.all-title .cap-entry {
+  width: auto;
+  margin: 0;
+  padding-inline: 12px;
+  font-size: .875rem;
+}
+.all-title small, .all-title > button:not(.cap-entry) { color: var(--muted); font-size: .875rem; }
+.all-header select {
   width: 100%;
+  min-width: 0;
   min-height: 44px;
-  margin-top: 14px;
   padding-inline: 12px;
   color: var(--ink);
   background: var(--paper);
@@ -88,6 +109,10 @@ svg { flex: none; }
   border-radius: 14px;
   font: inherit;
   text-overflow: ellipsis;
+}
+@media (max-width: 360px) {
+  .all-title .cap-entry svg { display: none; }
+  .all-title h1 { font-size: 1.2rem; }
 }
 
 .state-message + .games { margin-top: 12px; }
