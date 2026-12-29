@@ -3,6 +3,7 @@ import type { Schema } from '../api/client';
 import { changedFields, domain, initialForm, priceText, readForm } from './form';
 import type { EditorData, Errors, Form } from './form';
 import { localTime, toInstant, when } from './time';
+import { editionTitle, quizPlease, seriesChoices, topLeague } from './series';
 
 type Props = {
   data: EditorData;
@@ -15,6 +16,12 @@ export function GameEditor({ data, save, serverErrors, clearError }: Props) {
   const { team, templates, members, detail } = data;
   const [initial] = useState(() => initialForm(data));
   const [form, setForm] = useState(initial);
+  const [picked, setPicked] = useState('');
+  const [{ choices, places }] = useState(() => seriesChoices(data.city ?? '', {
+    showPrice: true, showAddress: true, ...data.defaults,
+  }, data.history, data.venues));
+  const choice = choices.find(c => c.key === picked);
+  const prior = choice?.game;
   const [errors, setErrors] = useState<Errors>({});
   const [review, setReview] = useState<Schema['GameFields']>();
   const standard = initialForm({ ...data, detail: undefined });
@@ -22,17 +29,40 @@ export function GameEditor({ data, save, serverErrors, clearError }: Props) {
   const zone = team.timeZone;
   const template = templates.find(t => t.key === form.templateKey);
 
-  function deadline(start: string, defaults: EditorData['defaults']) {
+  function offset(start: string, minutes?: number | null) {
     const time = toInstant(start, zone);
-    return time && defaults.deadlineMinutesBeforeStart
-      ? localTime(Date.parse(time) - defaults.deadlineMinutesBeforeStart * 60000, zone) : '';
+    return time && minutes ? localTime(Date.parse(time) + minutes * 60000, zone) : '';
+  }
+
+  function deadline(start: string, defaults: EditorData['defaults']) {
+    return offset(start, -(defaults.deadlineMinutesBeforeStart ?? 0));
+  }
+
+  function choose(value: string) {
+    const preset = choices.find(c => c.key === value);
+    if (!preset && !choice) return change('templateKey', value);
+    clearError();
+    setErrors({});
+    setPicked(preset?.key ?? '');
+    const saved = preset ? undefined : templates.find(t => t.key === value);
+    const next = initialForm(data, saved, preset?.game);
+    if (form.startsAt) {
+      next.day = form.startsAt.slice(0, 10);
+      next.startsAt = preset ? next.day + 'T' + next.clock : form.startsAt;
+      next.endsAt = offset(next.startsAt, preset?.game.durationMinutes);
+      next.bookingDeadlineAt = deadline(next.startsAt, preset?.game.defaults ?? saved?.defaults ?? data.defaults);
+    }
+    setForm(next);
   }
 
   function change(key: keyof Form, value: string | boolean) {
     clearError();
     setErrors({});
     const next = { ...form, [key]: value };
-    const defaults = template?.defaults ?? data.defaults;
+    const defaults = prior?.defaults ?? template?.defaults ?? data.defaults;
+    if (key === 'number' && prior && form.title === editionTitle(prior.title, form.number)) {
+      next.title = editionTitle(prior.title, next.number);
+    }
     if (key === 'templateKey') {
       const t = templates.find(t => t.key === value);
       const values = initialForm(data, t);
@@ -45,7 +75,13 @@ export function GameEditor({ data, save, serverErrors, clearError }: Props) {
         next.bookingDeadlineAt = deadline(form.startsAt, t?.defaults ?? data.defaults);
       }
     }
-    if (key === 'startsAt' && !detail && form.bookingDeadlineAt === deadline(form.startsAt, defaults)) {
+    if (key === 'day' || key === 'clock') {
+      next.startsAt = next.day && next.clock ? next.day + 'T' + next.clock : '';
+      if (form.endsAt === offset(form.startsAt, prior?.durationMinutes)) {
+        next.endsAt = offset(next.startsAt, prior?.durationMinutes);
+      }
+    }
+    if (next.startsAt !== form.startsAt && !detail && form.bookingDeadlineAt === deadline(form.startsAt, defaults)) {
       next.bookingDeadlineAt = deadline(next.startsAt, defaults);
     }
     setForm(next);
@@ -53,7 +89,8 @@ export function GameEditor({ data, save, serverErrors, clearError }: Props) {
 
   const issue = (name: string) => errors[name] ?? serverErrors[name];
   function field(key: keyof Form, label: string, type = 'text', options?: Record<string, string>) {
-    const error = issue(key);
+    const error = (key === 'day' && (!form.day || form.clock)) || (key === 'clock' && form.day && !form.clock)
+      ? issue('startsAt') : issue(key);
     const props = {
       name: key, 'aria-label': label, 'aria-invalid': !!error,
       'aria-describedby': error ? 'error-' + key : undefined,
@@ -138,18 +175,48 @@ export function GameEditor({ data, save, serverErrors, clearError }: Props) {
     onSubmit={event => { event.preventDefault(); submit(); }}>
     <section className="cap-panel">
       <h2>{detail ? 'Изменить игру' : 'Новая игра'}</h2>
-      {!detail && templates.length > 0 && select('templateKey', 'Шаблон', {
-        '': 'Настройки команды', ...Object.fromEntries(templates.map(t => [t.key, t.organizer + ' · ' + t.series])),
-      })}
+      {!detail && (choices.length > 0 || templates.length > 0) && <label>Шаблон
+        <select aria-label="Шаблон" value={picked || form.templateKey} onChange={event => choose(event.target.value)}>
+          <option value="">{choices.length ? 'Избранное и готовые шаблоны' : 'Настройки команды'}</option>
+          {[...new Set(choices.map(c => c.group))].map(group => <optgroup key={group} label={group}>
+            {choices.filter(c => c.group === group).map(c => <option key={c.key} value={c.key}>{c.label}</option>)}
+          </optgroup>)}
+          {templates.length > 0 && <optgroup label="Шаблоны команды">
+            {templates.map(t => <option key={t.key} value={t.key}>{t.organizer} · {t.series}</option>)}
+          </optgroup>}
+        </select>
+      </label>}
+      {choice && <small>{choice.fromHistory ? 'Условия последней публикации команды.' : 'Пример для первой игры в Петербурге.'}
+        {' '}Проверьте время, площадку, цену и состав. Все поля можно изменить.</small>}
+      {form.organizer === quizPlease && form.league.trim().toUpperCase() === topLeague &&
+        <small>ТОП-ЛИГА проводит закрытые игры. Проверьте допуск команды у организатора.</small>}
       {field('title', 'Название')}
-      {field('startsAt', 'Начало', 'datetime-local')}
+      {choice && form.organizer === quizPlease && <small>Тему выпуска можно дописать в названии, сохранив серию для избранного.</small>}
+      {choice ? <>
+        {field('number', 'Номер')}
+        <div className="cap-pair">{field('day', 'Дата игры', 'date')}{field('clock', 'Время начала', 'time')}</div>
+      </> : field('startsAt', 'Начало', 'datetime-local')}
       {field('endsAt', 'Окончание', 'datetime-local')}
       <small>Время команды · {zone}. Без окончания игра длится 3 часа.</small>
       {select('format', 'Формат', { ...(form.format === 'UNKNOWN' ? { UNKNOWN: 'Выберите формат' } : {}), OFFLINE: 'Очно', ONLINE: 'Онлайн' })}
       {form.format === 'ONLINE' ? <>
         {field('instructions', 'Как подключиться')}
         <small>Инструкции видны участникам. Не указывайте секретные коды.</small>
-      </> : <>{field('venue', 'Площадка')}{field('address', 'Адрес')}</>}
+      </> : <>
+        {!detail && places.length > 0 && <label>Выбрать площадку
+          <select aria-label="Выбрать площадку" value="" onChange={event => {
+            const place = places[Number(event.target.value)];
+            if (!place) return;
+            clearError();
+            setErrors({});
+            setForm({ ...form, venue: place.name, address: place.address });
+          }}>
+            <option value="" disabled>Площадки и адреса</option>
+            {places.map((place, i) => <option key={i} value={i}>{place.name} · {place.address}</option>)}
+          </select>
+        </label>}
+        {field('venue', 'Площадка')}{field('address', 'Адрес')}
+      </>}
     </section>
     <section className="cap-panel">
       <h2>Команда</h2>
@@ -175,7 +242,7 @@ export function GameEditor({ data, save, serverErrors, clearError }: Props) {
     <section className="cap-panel">
       <h2>Организатор и бронь</h2>
       {field('organizer', 'Организатор')}{field('series', 'Серия')}{field('league', 'Лига')}
-      <div className="cap-pair">{field('number', 'Номер')}{field('season', 'Сезон')}</div>
+      <div className="cap-pair">{!choice && field('number', 'Номер')}{field('season', 'Сезон')}</div>
       {field('organizerUrl', 'Ссылка на игру или бронь', 'url')}
       {host && <small><a target="_blank" rel="noreferrer" href={form.organizerUrl.trim()}>{host}</a> · Ссылка не подтверждает бронь</small>}
       {field('bookingDeadlineAt', 'Срок подачи заявки', 'datetime-local')}
@@ -185,6 +252,7 @@ export function GameEditor({ data, save, serverErrors, clearError }: Props) {
       {field('localTime', 'В день игры', 'time')}
       <small>Оставьте время пустым, чтобы отключить.</small>
       {check('dayBefore', 'За сутки')}{check('twoHoursBefore', 'За два часа')}
+      {choice && <>{check('showPrice', 'Показывать цену')}{check('showAddress', 'Показывать адрес')}</>}
       {field('note', 'Заметка')}
     </section>
     {Object.keys(errors).length > 0 && <p role="alert">{errors.form ?? 'Исправьте отмеченные поля'}</p>}

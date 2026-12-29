@@ -70,8 +70,7 @@ func RegisterTeamManagement(mux *http.ServeMux, sessions identity.Sessions, serv
 		return m.UpdateSettings(r.Context(), r.PathValue("teamId"), cmd)
 	})
 	handle("GET "+team+"/templates", func(r *http.Request, m teams.Manager, _ teams.Command) (any, error) {
-		items, err := m.Templates(r.Context(), r.PathValue("teamId"))
-		return map[string][]teams.Template{"items": items}, err
+		return m.Templates(r.Context(), r.PathValue("teamId"), r.URL.Query().Get("includeHistory") == "true")
 	})
 	handle("PUT "+team+"/templates/{key}", func(r *http.Request, m teams.Manager, cmd teams.Command) (any, error) {
 		return m.SaveTemplate(r.Context(), r.PathValue("teamId"), r.PathValue("key"), cmd)

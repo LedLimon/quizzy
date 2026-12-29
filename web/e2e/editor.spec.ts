@@ -99,6 +99,121 @@ async function fits(page: Page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
 }
 
+test('первая игра из петербургского шаблона, смена серии и площадки', async ({ page }) => {
+  const { writes } = await setup(page);
+  await open(page);
+  await button(page, /Создать вручную/).tap();
+  const select = field(page, 'Шаблон');
+  await expect(select.locator('optgroup[label="Jack Quiz"] option')).toHaveCount(8);
+  await select.selectOption({ label: 'Квиз, плиз! · Классика' });
+  await expect(field(page, 'Площадка')).toHaveValue('Зодчий');
+  await select.selectOption({ label: 'Jack Quiz · Визуальный Свояк' });
+  await expect(field(page, 'Номер')).toHaveValue('');
+  await expect(field(page, 'Дата игры')).toHaveValue('');
+  await expect(field(page, 'Время начала')).toHaveValue('19:30');
+  await expect(field(page, 'Стоимость, ₽')).toHaveValue('700');
+  await expect(field(page, 'Лимит организатора')).toHaveValue('');
+  await expect(field(page, 'Адрес')).toHaveValue('ул. Ломоносова, 16');
+  await fits(page);
+  await field(page, 'Выбрать площадку').selectOption({ label: 'ФаСоль · Невский проспект, 46' });
+  await expect(field(page, 'Адрес')).toHaveValue('Невский проспект, 46');
+  await field(page, 'Дата игры').fill('2026-12-27');
+  await field(page, 'Номер').fill('50');
+  await expect(field(page, 'Название')).toHaveValue('Jack Quiz · Визуальный Свояк №50');
+  await field(page, 'Минимум').fill('3');
+  await field(page, 'Лимит').fill('6');
+  await button(page, 'Сохранить черновик').tap();
+  await expect(dialog(page)).toContainText('Черновик сохранён');
+  expect(writes).toHaveLength(1);
+  expect(writes[0].body).not.toHaveProperty('templateKey');
+  expect(writes[0].body).toMatchObject({ joinCreator: false, fields: {
+    organizer: 'Jack Quiz', series: 'Визуальный Свояк', number: '50', venue: 'ФаСоль',
+    startsAt: '2026-12-27T16:30:00.000Z', bookingDeadlineAt: '2026-12-27T15:30:00.000Z',
+    capacity: 6, minToBook: 3, organizerUrl: null,
+  } });
+});
+
+test('«Квиз, плиз!» меняет лигу, время и стоимость без потери даты выпуска', async ({ page }) => {
+  const { writes } = await setup(page);
+  await open(page);
+  await button(page, /Создать вручную/).tap();
+  const select = field(page, 'Шаблон');
+  await expect(select.locator('optgroup[label^="Квиз, плиз!"]')).toHaveCount(6);
+  await select.selectOption({ label: 'Квиз, плиз! · Большая игра · ТОП-ЛИГА' });
+  await expect(field(page, 'Лига')).toHaveValue('ТОП-ЛИГА');
+  await expect(dialog(page)).toContainText('Проверьте допуск команды');
+  await expect(field(page, 'Стоимость, ₽')).toHaveValue('800');
+  await field(page, 'Дата игры').fill('2026-12-27');
+  await select.selectOption({ label: 'Квиз, плиз! · Кино и музыка · Семейная 6+' });
+  await expect(field(page, 'Лига')).toHaveValue('');
+  await expect(dialog(page)).not.toContainText('Проверьте допуск команды');
+  await expect(field(page, 'Время начала')).toHaveValue('15:30');
+  await expect(field(page, 'Стоимость, ₽')).toHaveValue('700');
+  await fits(page);
+  await select.selectOption({ label: 'Квиз, плиз! · Кино и музыка · 90–00-е' });
+  await expect(field(page, 'Цена')).toHaveValue('UNKNOWN');
+  await expect(field(page, 'Стоимость, ₽')).toHaveCount(0);
+  await select.selectOption({ label: 'Квиз, плиз! · Караоке' });
+  await expect(field(page, 'Дата игры')).toHaveValue('2026-12-27');
+  await expect(field(page, 'Площадка')).toHaveValue('Авеню 12');
+  await expect(field(page, 'Адрес')).toHaveValue('ул. Решетникова, 12, Московский рынок, 2 этаж');
+  await expect(field(page, 'Стоимость, ₽')).toHaveValue('700');
+  await field(page, 'Название').fill('Караоке · Хиты нулевых');
+  await field(page, 'Номер').fill('8');
+  await field(page, 'Стоимость, ₽').fill('750');
+  await button(page, 'Сохранить черновик').tap();
+  await expect(dialog(page)).toContainText('Черновик сохранён');
+  expect(writes).toHaveLength(1);
+  expect(writes[0].body).toMatchObject({ fields: {
+    organizer: 'Квиз, плиз!', series: 'Караоке', league: null, number: '8', title: 'Караоке · Хиты нулевых',
+    startsAt: '2026-12-27T16:00:00.000Z', bookingDeadlineAt: '2026-12-27T15:00:00.000Z',
+    price: { unit: 'PER_PERSON', amountKopecks: 75000 }, venue: 'Авеню 12', organizerUrl: null,
+  } });
+});
+
+test('избранное команды заменяет стартовый пример и переносит условия на новую дату', async ({ page }) => {
+  const { writes } = await setup(page);
+  await page.route('**/templates?includeHistory=true', route => route.fulfill({ json: {
+    items: [], history: [{
+      title: 'Вечерний блиц', organizer: 'Jack Quiz', series: 'Блиц', league: '', season: 'Зима',
+      startTime: '20:15', durationMinutes: 150, venue: { name: 'Сцена', address: 'Невский, 10' },
+      price: { unit: 'PER_TEAM', amountKopecks: 280000, sourceText: null, extra: null },
+      captainId: me.userId, organizerLimit: 9,
+      defaults: { ...defaults, minToBook: 3, capacity: 7, waitlistEnabled: false, deadlineMinutesBeforeStart: 120 },
+    }],
+  } }));
+  await open(page);
+  await button(page, /Создать вручную/).tap();
+  const select = field(page, 'Шаблон');
+  await expect(select.locator('optgroup[label="Избранное команды"] option')).toHaveCount(1);
+  await expect(select.locator('option').filter({ hasText: 'Jack Quiz · Блиц' })).toHaveCount(1);
+  await select.selectOption({ label: 'Jack Quiz · Блиц' });
+  await expect(field(page, 'Название')).toHaveValue('Вечерний блиц');
+  await expect(field(page, 'Капитан')).toHaveValue(me.userId);
+  await expect(field(page, 'Лимит')).toHaveValue('7');
+  await expect(field(page, 'Минимум')).toHaveValue('3');
+  await expect(field(page, 'Вести резерв')).not.toBeChecked();
+  await expect(field(page, 'Стоимость, ₽')).toHaveValue('2800');
+  await expect(field(page, 'Площадка')).toHaveValue('Сцена');
+  await expect(field(page, 'Ссылка на игру или бронь')).toHaveValue('');
+  await expect(field(page, 'Номер')).toHaveValue('');
+  await button(page, 'Сохранить черновик').tap();
+  await expect(field(page, 'Дата игры')).toHaveAttribute('aria-invalid', 'true');
+  await field(page, 'Дата игры').fill('2026-12-28');
+  await expect(field(page, 'Окончание')).toHaveValue('2026-12-28T22:45');
+  await field(page, 'Время начала').fill('22:00');
+  await expect(field(page, 'Окончание')).toHaveValue('2026-12-29T00:30');
+  await expect(field(page, 'Срок подачи заявки')).toHaveValue('2026-12-28T20:00');
+  await field(page, 'Стоимость, ₽').fill('3200');
+  await button(page, 'Сохранить черновик').tap();
+  await expect(dialog(page)).toContainText('Черновик сохранён');
+  expect(writes).toHaveLength(1);
+  expect(writes[0].body).toMatchObject({ joinCreator: false, fields: {
+    series: 'Блиц', price: { unit: 'PER_TEAM', amountKopecks: 320000 }, organizerLimit: 9,
+    number: null, organizerUrl: null, startsAt: '2026-12-28T19:00:00.000Z',
+  } });
+});
+
 test('ручная игра, шаблон, локальное время, адрес, лимит и участие автора', async ({ page }) => {
   const { writes, ranges } = await setup(page);
   await open(page);

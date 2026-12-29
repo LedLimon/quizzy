@@ -386,7 +386,7 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
     void run(async signal => {
       const [members, templates, detail] = await Promise.all([
         api.get('/teams/{teamId}/members', { path }, signal),
-        api.get('/teams/{teamId}/templates', { path }, signal),
+        api.get('/teams/{teamId}/templates', { path, query: { includeHistory: !game || undefined } }, signal),
         game && api.get('/teams/{teamId}/games/{gameId}', { path: { teamId, gameId: game.gameId } }, signal),
       ]);
       if (detail && (detail.game.teamId !== teamId || detail.game.gameId !== game?.gameId ||
@@ -396,6 +396,7 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
       show({ kind: 'edit', data: {
         team: detail ? { ...team, timeZone: detail.game.timeZone } : team,
         detail, defaults: settings!.defaults, members: members.items, templates: templates.items,
+        city: settings!.city, history: templates.history, venues: templates.venues,
       } });
     });
   }
