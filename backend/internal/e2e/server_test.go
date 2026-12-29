@@ -23,7 +23,11 @@ import (
 
 	"github.com/LedLimon/quizzy/backend/internal/app"
 	"github.com/LedLimon/quizzy/backend/internal/config"
+	"github.com/LedLimon/quizzy/backend/internal/delivery"
+	"github.com/LedLimon/quizzy/backend/internal/games"
 	"github.com/LedLimon/quizzy/backend/internal/storage"
+	"github.com/LedLimon/quizzy/backend/internal/teams"
+	"github.com/LedLimon/quizzy/backend/internal/telegram"
 	"github.com/LedLimon/quizzy/backend/internal/testutil"
 	"github.com/LedLimon/quizzy/backend/internal/testutil/catalogweek"
 )
@@ -54,6 +58,20 @@ func TestMiniApp(t *testing.T) {
 	for input.Scan() {
 		command, arg, _ := strings.Cut(input.Text(), " ")
 		switch command {
+		case "timers":
+			at, err := time.Parse(time.RFC3339, arg)
+			check(t, err)
+			runTimers(t, db, at)
+			fmt.Println("e2e timers")
+		case "kickoff":
+			game, minutes, _ := strings.Cut(arg, " ")
+			tag, err := db.Exec(t.Context(), `UPDATE game SET starts_at=date_trunc('second',clock_timestamp())+make_interval(mins=>$2::text::int)
+				WHERE id=$1 AND status='PUBLISHED' AND ends_at IS NULL`, game, minutes)
+			check(t, err)
+			if tag.RowsAffected() != 1 {
+				t.Fatal("expected one upcoming game")
+			}
+			fmt.Println("e2e kickoff")
 		case "catalog":
 			week.Import(t, db, arg)
 			fmt.Println("e2e catalog")
@@ -139,6 +157,29 @@ func TestMiniApp(t *testing.T) {
 		}
 	}
 	check(t, input.Err())
+}
+
+// Only advance the booking and notification clocks. Authentication, webhook
+// leases and the running browser still use real time. Drain the actual slots,
+// including any superseded by a move, without rewriting their deadlines.
+func runTimers(t *testing.T, db *pgxpool.Pool, at time.Time) {
+	t.Helper()
+	now := func() time.Time { return at }
+	service := games.Service{Pool: db, Access: teams.Access{Now: now}}
+	check(t, service.ProcessBookingChecks(t.Context()))
+	client := telegram.Client{BotID: 1001, Membership: telegram.Membership{Token: "probe", Transport: &localBot{}}}
+	worker := delivery.NotificationSender{
+		Now: now, MiniAppURL: "https://t.me/quizzy_fixture_bot/probe",
+		Send: client.SendNotification, Offer: client.DeliverOffer,
+	}.Worker(db)
+	for range 100 {
+		worked, err := worker.RunOnce(t.Context())
+		check(t, err)
+		if !worked {
+			return
+		}
+	}
+	t.Fatal("notification queue did not drain")
 }
 
 func race(t *testing.T, db *pgxpool.Pool, game string) {

@@ -43,11 +43,11 @@ export async function openApp(page: Page, url: string, user: User, key: string) 
 export async function login(url: string, user: User, key: string) {
   const client = await request.newContext({ baseURL: url, ignoreHTTPSErrors: true, failOnStatusCode: true, maxRedirects: 0 });
   let token = '';
-  async function api<T>(path: string, method = 'GET', data?: unknown, expectedError?: number): Promise<T> {
-    const headers: Record<string, string> = { 'Idempotency-Key': randomUUID() };
+  async function api<T>(path: string, method = 'GET', data?: unknown, expected?: number | number[], key = randomUUID()): Promise<T> {
+    const headers: Record<string, string> = { 'Idempotency-Key': key };
     if (token) headers['X-CSRF-Token'] = token;
-    const response = await client.fetch('/api/v1' + path, { method, headers, data, failOnStatusCode: !expectedError });
-    if (expectedError) expect(response.status(), method + ' ' + path).toBe(expectedError);
+    const response = await client.fetch('/api/v1' + path, { method, headers, data, failOnStatusCode: !expected });
+    if (expected) expect([expected].flat(), method + ' ' + path).toContain(response.status());
     return response.json();
   }
   const auth = await api<Schema['Session']>('/auth/telegram', 'POST', { initData: launch(user, key) });
@@ -55,7 +55,7 @@ export async function login(url: string, user: User, key: string) {
   return { api, close: () => client.dispose() };
 }
 
-async function setup({ url, bot, webhook, idle }: Backend, team: typeof north, offset: number) {
+export async function setup({ url, bot, webhook, idle }: Backend, team: typeof north, offset: number) {
   const { id, title, type, admin } = team;
   const start = bot.calls.length;
   for (const update_id of [offset, offset + 1]) {
@@ -91,8 +91,8 @@ async function setup({ url, bot, webhook, idle }: Backend, team: typeof north, o
   return { ...captain, key, teamId, path };
 }
 
-async function publish(team: Awaited<ReturnType<typeof setup>>, games: Schema['GameFields'][]) {
-  const drafts = [];
+export async function publish(team: Awaited<ReturnType<typeof setup>>, games: Schema['GameFields'][]) {
+  const drafts: Schema['DraftVersion'][] = [];
   for (const fields of games) {
     const { game } = await team.api<Schema['GameDetail']>(team.path + '/games', 'POST', {
       fields: { ...manual.fields, minToBook: 4, waitlistEnabled: true, ...fields }, joinCreator: false,
@@ -101,7 +101,18 @@ async function publish(team: Awaited<ReturnType<typeof setup>>, games: Schema['G
   }
   const schedule = team.path + '/schedule/';
   const preview = await team.api<Schema['Preview']>(schedule + 'preview', 'POST', { drafts });
-  await team.api(schedule + 'publish', 'POST', { drafts, expectedPreviewVersion: preview.previewVersion });
+  for (const [i, fields] of games.entries()) {
+    if (fields.bookingStatus === 'CONFIRMED') {
+      expect(preview.games.find(g => g.gameId === drafts[i].gameId)).toMatchObject({
+        bookingStatus: 'CONFIRMED', confirmedSeats: fields.confirmedSeats, roster: { capacity: fields.confirmedSeats },
+      });
+    }
+  }
+  const key = randomUUID();
+  const send = () => team.api<Schema['Publication']>(schedule + 'publish', 'POST',
+    { drafts, expectedPreviewVersion: preview.previewVersion }, undefined, key);
+  const published = await send();
+  expect(await send()).toEqual(published);
   return drafts.map(d => team.path + '/games/' + d.gameId);
 }
 
