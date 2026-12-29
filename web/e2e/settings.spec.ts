@@ -286,7 +286,7 @@ test('настройки: пустой ответ, сбой и долгая за
 
 test('запоздалый ответ и выбор не переходят в другую команду или повторно открытый экран', async ({ page }) => {
   const { profile, writes } = await start(page);
-  Object.assign(profile.teams[0], { role: 'ADMIN', canChangeRoles: true });
+  profile.teams[0] = { ...north, role: 'ADMIN', canChangeRoles: true };
   await page.reload();
   await button(page, 'Все игры').tap();
   await button(page, 'Назначить капитанов').tap();
@@ -316,6 +316,42 @@ test('запоздалый ответ и выбор не переходят в �
   await button(page, 'Назначить капитанов').tap();
   await expect(dialog(page)).toContainText('Выбрано 0 из 1');
   expect(writes).toHaveLength(0);
+});
+
+test('при отказе в доступе во время проверки изменений выбор закрывается', async ({ page }) => {
+  await page.clock.install();
+  const { writes } = await start(page);
+  await page.getByLabel('Команда', { exact: true }).selectOption(south.teamId);
+  await button(page, 'Назначить капитанов').tap();
+  await button(page, 'Выбрать всех').tap();
+  await button(page, 'Проверить изменения · 1').tap();
+  await page.route('**/teams/' + south.teamId + '/members', route =>
+    route.fulfill({ status: 403, json: { code: 'ROLE_REQUIRED' } }));
+  await page.clock.runFor(10000);
+  await expect(page.getByRole('alert')).toContainText('Нет доступа');
+  await expect(dialog(page)).toHaveCount(0);
+  expect(writes).toHaveLength(0);
+});
+
+test('недоступная проверка членства не подтверждает выдачу и не повторяет её при входе', async ({ page }) => {
+  await start(page);
+  await page.getByLabel('Команда', { exact: true }).selectOption(south.teamId);
+  await button(page, 'Назначить капитанов').tap();
+  await button(page, 'Выбрать всех').tap();
+  await button(page, 'Проверить изменения · 1').tap();
+  let attempts = 0;
+  await page.route('**/teams/' + south.teamId + '/members', route => {
+    if (route.request().method() === 'GET') return route.fallback();
+    attempts++;
+    return route.fulfill({ status: 503, json: { code: 'MEMBERSHIP_UNAVAILABLE' } });
+  });
+  await button(page, 'Подтвердить').tap();
+  await expect(page.getByRole('alert')).toContainText('Не удалось проверить членство');
+  await expect(dialog(page)).toHaveCount(0);
+  await button(page, 'Повторить').tap();
+  await button(page, 'Назначить капитанов').tap();
+  await expect(dialog(page)).toContainText('Выбрано 0 из 1');
+  expect(attempts).toBe(1);
 });
 
 test('администратор выбирает всех с исключениями и видит изменения до сохранения', async ({ page }) => {

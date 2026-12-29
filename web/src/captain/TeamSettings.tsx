@@ -28,6 +28,10 @@ type Page = keyof typeof titles;
 type Entry = 'home' | 'captains';
 type Task = (signal: AbortSignal) => Promise<void>;
 
+function revealError(element: HTMLDivElement | null) {
+  element?.scrollIntoView({ block: 'center' });
+}
+
 export function TeamSettings(props: Props) {
   const [initial, setInitial] = useState<Entry>();
   return <>
@@ -306,7 +310,7 @@ function SettingsDialog({ api, team, accessError, refreshProfile, fromMine, init
       <h1>{titles[page]}</h1>
       {notice && <p className="cap-notice" role="status">{notice}</p>}
       {busy && <p role="status">Загружаем…</p>}
-      {error && <div role="alert" ref={el => { el?.scrollIntoView({ block: 'center' }); }}>
+      {error && <div role="alert" key={error} ref={revealError}>
         {error}
         {retry && <button className="action" onClick={() => run(retry)}>Повторить запрос</button>}
       </div>}

@@ -5,24 +5,25 @@ export const roles = { ADMIN: 'Администратор', CAPTAIN: 'Капит
 
 const memberHint = 'Если кого-то нет, попросите его открыть ссылку команды или нажать «Мои игры» в чате. Тем, кто уже в списке, ничего делать не нужно.';
 
-function candidates(members: Schema['Member'][]) {
-  return members.flatMap(member => {
-    // Telegram bots are filtered at import. Also reject an explicitly flagged record.
-    if ('isBot' in member && member.isBot) return [];
-    const { memberId, displayName, role, version } = member;
-    return version && (role === 'PLAYER' || role === 'CAPTAIN')
-      ? [{ memberId, displayName, current: role === 'CAPTAIN', version }] : [];
-  });
+// Telegram bots are filtered at import. Also reject an explicitly flagged record.
+function isPerson(member: Schema['Member']) {
+  return !('isBot' in member && member.isBot);
 }
 
-type Candidate = ReturnType<typeof candidates>[number];
+// Keep focus on the administrator's current control across background reads.
+function focusOnce(element: HTMLElement | null) {
+  element?.focus();
+}
 
 export function CaptainPicker({ members, refresh, save }: {
   members: Schema['Member'][];
   refresh: () => void;
   save: (body: Schema['CaptainChanges']) => void;
 }) {
-  const people = candidates(members);
+  const people = members.filter(isPerson).flatMap(({ memberId, displayName, role, version }) =>
+    version && (role === 'PLAYER' || role === 'CAPTAIN')
+      ? [{ memberId, displayName, current: role === 'CAPTAIN', version }] : []);
+  type Candidate = typeof people[number];
   // Store only explicit edits. A fresh snapshot supplies the defaults for everyone else.
   const [edits, setEdits] = useState(new Map<string, Candidate>());
   const [step, setStep] = useState<'choose' | 'review' | 'stale'>('choose');
@@ -51,7 +52,7 @@ export function CaptainPicker({ members, refresh, save }: {
     const added = changed.filter(p => !p.current).map(p => p.displayName);
     const removed = changed.filter(p => p.current).map(p => p.displayName);
     return <>
-      <h2 tabIndex={-1} ref={el => el?.focus()}>Проверьте изменения</h2>
+      <h2 tabIndex={-1} ref={focusOnce}>Проверьте изменения</h2>
       {added.length > 0 && <section className="cap-panel">
         <strong>Станут капитанами · {added.length}</strong><p>{added.join(', ')}</p>
       </section>}
@@ -69,7 +70,9 @@ export function CaptainPicker({ members, refresh, save }: {
   return <>
     <p>Капитаны могут создавать и публиковать игры, вести все игры команды и менять её настройки.</p>
     <small>Только администраторы меняют роли. Новые участники останутся игроками.</small>
-    {step === 'stale' && <p role="alert">Состав или роли изменились. Проверьте выбор ещё раз.</p>}
+    {step === 'stale' && <p role="alert" tabIndex={-1} ref={focusOnce}>
+      Состав или роли изменились. Проверьте выбор ещё раз.
+    </p>}
     {people.length > 0 ? <>
       <strong>Выбрано {count} из {people.length}</strong>
       <div className="cap-pair">
@@ -97,13 +100,14 @@ export function TeamRoles({ members, team, save }: {
   team: Schema['Membership'];
   save: (id: string, change: Schema['RoleChange']) => void;
 }) {
-  const admins = members.filter(m => m.role === 'ADMIN').length;
+  const people = members.filter(isPerson);
+  const admins = people.filter(m => m.role === 'ADMIN').length;
   return <>
     <p>{memberHint}</p>
     <small>Для личных уведомлений нужно нажать Start в диалоге с ботом.</small>
     {!admins && <p className="cap-warning">Администратор Telegram может вернуть управление через /setup в чате.</p>}
     {!team.canChangeRoles && <small>Только администратор команды может менять роли.</small>}
-    {members.map(member => {
+    {people.map(member => {
       const { memberId, role, version, displayName } = member;
       const last = role === 'ADMIN' && admins === 1;
       return <section className="cap-panel" key={memberId}>

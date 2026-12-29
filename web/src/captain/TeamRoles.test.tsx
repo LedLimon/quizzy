@@ -21,8 +21,11 @@ test('выбор относится только к видимым игрока�
   click(/Выбрать всех/);
   fireEvent.click(checkbox('Олег'));
   click(/Проверить изменения/);
+  const confirm = screen.getByRole('button', { name: 'Подтвердить' });
+  confirm.focus();
   rerender(picker([{ ...player, memberId: '6', displayName: 'Катя' }, ...people,
     { ...captain, memberId: '7', displayName: 'Вова' }]));
+  expect(confirm).toHaveFocus();
   expect(save).not.toHaveBeenCalled();
   click(/Вернуться к выбору/);
   expect(checkbox('Катя')).not.toBeChecked();
