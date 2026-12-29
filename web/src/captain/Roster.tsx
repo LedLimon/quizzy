@@ -1,11 +1,16 @@
 import { useEffect, useState } from 'react';
 import type { Schema } from '../api/client';
+import { ParticipantName } from '../shared/ParticipantName';
 
 const reasons = {
   BY_REQUEST: 'По просьбе игрока',
   DUPLICATE: 'Повторная запись', OTHER: 'Другая причина',
 };
 export type Reason = keyof typeof reasons;
+
+function removalLabel(displayName: string, memberId: string | null) {
+  return memberId === null ? `Снять легионера «${displayName}»` : `Снять ${displayName}`;
+}
 
 type Props = {
   game: Schema['Game'];
@@ -41,8 +46,8 @@ export function Roster({ game, lineup, members, add, remove }: Props) {
       <h2>{key === 'main' ? 'Основной состав' : 'Резерв'} · {lineup[key].length}</h2>
       {lineup[key].map(({ registrationId, displayName, memberId }, i) => <div key={registrationId}>
         <div className="cap-row">
-          <span>{i + 1}. {displayName}{!memberId && <small> · гость</small>}</span>
-          <button className="cap-error" aria-label={'Снять ' + displayName} onClick={() => {
+          <span>{i + 1}. <ParticipantName displayName={displayName} memberId={memberId} /></span>
+          <button className="cap-error" aria-label={removalLabel(displayName, memberId)} onClick={() => {
             setSelected(registrationId);
             setReason('');
           }}>Снять</button>
@@ -54,7 +59,7 @@ export function Roster({ game, lineup, members, add, remove }: Props) {
               {Object.entries(reasons).map(([v, label]) => <option key={v} value={v}>{label}</option>)}
             </select>
           </label>
-          <p>Снять {displayName} с игры «{game.conditions.title}»? Бронь останется без изменений.</p>
+          <p>{removalLabel(displayName, memberId)} с игры «{game.conditions.title}»? Бронь останется без изменений.</p>
           <button className="cap-danger" disabled={!reason} onClick={() => reason && remove(registrationId, reason)}>Подтвердить снятие</button>
           <button onClick={() => setSelected('')}>Оставить в списке</button>
         </div>}
@@ -66,10 +71,10 @@ export function Roster({ game, lineup, members, add, remove }: Props) {
         <h2>Добавить в {full ? 'резерв' : 'состав'}</h2>
         <div className="cap-weeks">
           <button aria-pressed={!guest} onClick={() => setGuest(false)}>Участник</button>
-          <button aria-pressed={guest} onClick={() => setGuest(true)}>Гость</button>
+          <button aria-pressed={guest} onClick={() => setGuest(true)}>Легионер</button>
         </div>
         {guest ? <>
-          <label>Имя гостя<input value={name} onChange={e => setName(e.target.value)} /></label>
+          <label>Имя легионера<input value={name} onChange={e => setName(e.target.value)} /></label>
           <label>Кто пригласил
             <select value={selectedInviter ?? ''} onChange={e => setInviter(e.target.value)}>
               <option value="">Не указан</option>{options(members)}
@@ -85,7 +90,7 @@ export function Roster({ game, lineup, members, add, remove }: Props) {
             if (guest) add({ guestName: name.trim(), invitedBy: selectedInviter });
             else if (selectedMember) add({ memberId: selectedMember });
           }}>
-          {guest ? 'Записать гостя' : 'Записать участника'}
+          {guest ? 'Записать легионера' : 'Записать участника'}
         </button>
       </section>}
   </>;

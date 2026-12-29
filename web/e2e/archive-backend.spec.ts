@@ -68,11 +68,11 @@ test('A31–A33 · явка и замена в архиве после пере�
       await expect(card).toContainText(text);
     }
     await card.getByRole('button', { name: game.conditions.title }).tap();
-    await expect(outcome.getByText('Саша · гость', { exact: true })).toHaveCount(2);
+    await expect(outcome.getByText('Саша · легионер', { exact: true })).toHaveCount(2);
     await expect(outcome).not.toContainText('Дима');
     const original = page.getByRole('region', { name: 'Запись на момент старта' });
-    await expect(original.locator('ul li')).toHaveText([...lineup!.main.slice(0, 7).map(p => p.displayName), 'Саша · гость']);
-    await expect(original.locator('ol li')).toHaveText(['Саша · гость', 'Ира · гость']);
+    await expect(original.locator('ul li')).toHaveText([...lineup!.main.slice(0, 7).map(p => p.displayName), 'Саша · легионер']);
+    await expect(original.locator('ol li')).toHaveText(['Саша · легионер', 'Ира · легионер']);
     const saved = await detail();
     expect(saved.snapshot!.lineup).toEqual(lineup);
     expect(saved.game.result).toMatchObject({ score: 48.5, place: 3, totalTeams: 25, version: 3 });

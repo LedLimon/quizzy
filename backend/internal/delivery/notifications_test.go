@@ -209,7 +209,7 @@ func TestNotificationSender(t *testing.T) {
 			step(t, true)
 		}
 		if len(sent) != 1 || sent[0].chat != groupID || !strings.Contains(sent[0].text, "tg://user?id=5000000007") ||
-			!strings.Contains(sent[0].text, "&lt;a&gt;") || strings.Contains(sent[0].text, "@stranger") {
+			!strings.Contains(sent[0].text, "твой легионер «&lt;a&gt;") || strings.Contains(sent[0].text, "@stranger") {
 			t.Fatal(sent)
 		}
 	})

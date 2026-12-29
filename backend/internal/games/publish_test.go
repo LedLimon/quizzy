@@ -303,8 +303,8 @@ func TestPublishWeekRoster(t *testing.T) {
 		t.Fatal(err)
 	}
 	execGameSQL(t, s, `INSERT INTO registration(team_id,game_id,added_by,member_id,guest_name,status,queue_seq,left_at)
-		VALUES ($1,$2,$3,NULL,'Гость','MAIN',2,NULL),($1,$2,$3,$3,NULL,'MAIN',1,NULL),
-			($1,$2,$3,NULL,'Резервист','WAITLIST',3,NULL),($1,$2,$3,NULL,'Ушёл','LEFT',4,now())`, testutil.North, id, memberID(t, s.Pool, testutil.North, testutil.Dima))
+		VALUES ($1,$2,$3,NULL,'Саша','MAIN',2,NULL),($1,$2,$3,$3,NULL,'MAIN',1,NULL),
+			($1,$2,$3,NULL,'Кира','WAITLIST',3,NULL),($1,$2,$3,NULL,'Ушёл','LEFT',4,now())`, testutil.North, id, memberID(t, s.Pool, testutil.North, testutil.Dima))
 	execGameSQL(t, s, `UPDATE game SET roster_version=3, next_seq=5 WHERE id=$1`, id)
 	execGameSQL(t, s, `UPDATE team SET schedule_revision=2 WHERE id=$1`, testutil.North)
 	replay, err := s.Preview(ctx, testutil.North, s.dima, cmd)
@@ -345,8 +345,8 @@ func TestPublishWeekRoster(t *testing.T) {
 		WHERE kind='REFRESH_PIN' AND status='PENDING'`, original.ID)
 	message, err := s.RenderPin(ctx, testutil.North, &original.ID)
 	if err != nil || !strings.Contains(message.PreviewText, "Изменено") ||
-		!strings.Contains(message.PreviewText, "2/6 · Дима, Гость") ||
-		!strings.Contains(message.PreviewText, "Резерв · 1 · Резервист") ||
+		!strings.Contains(message.PreviewText, "2/6 · Дима, Саша · легионер") ||
+		!strings.Contains(message.PreviewText, "Резерв · 1 · Кира · легионер") ||
 		strings.Contains(message.PreviewText, "Ушёл") || strings.Contains(message.PreviewText, "Кино") {
 		t.Fatalf("wrong post after edit: %s %v", message.PreviewText, err)
 	}

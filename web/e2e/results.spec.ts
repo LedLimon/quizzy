@@ -224,7 +224,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await expect(page.locator('form time')).toHaveAttribute('datetime', game.conditions.startsAt);
     await expect(page.getByText('Пришли: 8', { exact: true })).toBeVisible();
     await expect(checked(page)).toHaveCount(8);
-    await expect(person(page, 'Гость')).toBeChecked();
+    await expect(person(page, 'Саша · легионер')).toBeChecked();
     const reserve = page.getByRole('group', { name: 'Резерв' });
     await expect(reserve.getByRole('checkbox')).toHaveCount(2);
     await expect(reserve.getByRole('checkbox', { checked: false })).toHaveCount(2);
@@ -244,7 +244,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await enter(page).tap();
     await save(page).tap();
     await expect(outcome(page)).toContainText('Явка · 8');
-    await expect(outcome(page)).toContainText('Гость');
+    await expect(outcome(page)).toContainText('Саша · легионер');
     await back(page).tap();
     await expect(card(page)).toContainText('Явка · 8');
     expect(requests).toHaveLength(1);
@@ -282,7 +282,8 @@ test('saves a missed player and decimal score, then confirms a substitute withou
   await expect(outcome(page)).toContainText('Явка · 8');
   await expect(outcome(page)).toContainText('Лена');
   const original = page.getByRole('region', { name: 'Запись на момент старта' });
-  await expect(original.locator('ul li')).toHaveText(snapshot.lineup.main.map(person => person.displayName));
+  await expect(original.locator('ul li')).toHaveText(snapshot.lineup.main.map(person =>
+    person.memberId === null ? `${person.displayName} · легионер` : person.displayName));
   await expect(original.locator('ol li')).toHaveText(['Лена', 'Лиза']);
   await back(page).tap();
   await expect(card(page)).toContainText('3-е место из 25');

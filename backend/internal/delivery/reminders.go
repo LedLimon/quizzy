@@ -160,7 +160,7 @@ func recipients(ctx context.Context, tx pgx.Tx, j Job, cancel bool) (main, reser
 		FROM game g CROSS JOIN (VALUES('MAIN','main'),('WAITLIST','waitlist')) list(status,field)
 		CROSS JOIN LATERAL jsonb_array_elements(g.roster_snapshot->'lineup'->list.field) WITH ORDINALITY p(item,seq)
 		WHERE g.team_id=$1 AND g.id=$2 AND $3)
-		SELECT p.status,coalesce(u.telegram_user_id,0),coalesce(p.name,m.display_name)
+		SELECT p.status,coalesce(u.telegram_user_id,0),coalesce(p.name,m.display_name),p.member_id IS NULL
 		FROM people p LEFT JOIN team_member m ON m.team_id=$1 AND m.id=p.member_id
 		LEFT JOIN app_user u ON u.id=m.user_id
 		WHERE $3 OR p.member_id IS NULL OR m.active ORDER BY p.queue_seq`, j.TeamID, j.GameID, cancel, j.Kind != "REMINDER")
@@ -171,11 +171,14 @@ func recipients(ctx context.Context, tx pgx.Tx, j Job, cancel bool) (main, reser
 	for rows.Next() {
 		var status, name string
 		var user int64
-		if err := rows.Scan(&status, &user, &name); err != nil {
+		var guest bool
+		if err := rows.Scan(&status, &user, &name, &guest); err != nil {
 			return nil, nil, err
 		}
 		label := visible(name)
-		if user > 0 {
+		if guest {
+			label += " · легионер"
+		} else if user > 0 {
 			label = fmt.Sprintf(`<a href="tg://user?id=%d">%s</a>`, user, label)
 		}
 		if status == "MAIN" {

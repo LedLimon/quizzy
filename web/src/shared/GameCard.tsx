@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import type { Schema } from '../api/client';
 import { canJoin } from '../api/games';
 import { Icon } from './Icon';
+import { ParticipantName } from './ParticipantName';
 import bulb from './quiz-bulb.svg';
 
 export const booking = {
@@ -142,12 +143,12 @@ function GameDetails({ details, route }: { details: Schema['GameDetail']; route?
         <div className="game-lineup">
           <h4>Состав · {game.roster.mainCount}/{game.roster.capacity}</h4>
           {lineup.main.length ? (
-            <ul>{lineup.main.map(person => <li key={person.registrationId}>{person.displayName}</li>)}</ul>
+            <ul>{lineup.main.map(person => <li key={person.registrationId}><ParticipantName {...person} /></li>)}</ul>
           ) : <p>В составе пока никого нет</p>}
           {lineup.waitlist.length > 0 && (
             <>
               <h4>Резерв · {game.roster.waitingCount}</h4>
-              <ol>{lineup.waitlist.map(person => <li key={person.registrationId}>{person.displayName}</li>)}</ol>
+              <ol>{lineup.waitlist.map(person => <li key={person.registrationId}><ParticipantName {...person} /></li>)}</ol>
             </>
           )}
         </div>

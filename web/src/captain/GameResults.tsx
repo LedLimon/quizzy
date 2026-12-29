@@ -4,6 +4,7 @@ import { canEditGameResult, loadArchivedGame } from '../api/archive';
 import { ApiError } from '../api/client';
 import type { Client, Schema } from '../api/client';
 import type { GameTarget } from '../api/games';
+import { ParticipantName } from '../shared/ParticipantName';
 import { StateMessage } from '../shared/StateMessage';
 import './results.css';
 
@@ -249,7 +250,7 @@ function ResultsForm({ api, detail, accessError, onSaved, canSave, conflict, onC
                       return next;
                     });
                   }} />
-                  <span>{person.displayName}{person.memberId === null && person.displayName !== 'Гость' && <small> · гость</small>}</span>
+                  <span><ParticipantName {...person} /></span>
                 </label>
               ))}
             </fieldset>

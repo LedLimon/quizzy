@@ -182,7 +182,7 @@ func (n *notification) render(ctx context.Context, tx pgx.Tx, j Job) error {
 	case j.Kind == "PROMOTED" && booking != "DECLINED":
 		body = "освободилось место! Ты в основном составе."
 		if guest != "" {
-			body = fmt.Sprintf("твой гость «%s» перешёл из резерва в основной состав.", visible(guest))
+			body = fmt.Sprintf("твой легионер «%s» перешёл из резерва в основной состав.", visible(guest))
 		}
 	case j.Kind == "BOOK_NOW" && booking == "NOT_REQUESTED" && count >= minimum &&
 		cycle > 0 && j.DedupeKey == fmt.Sprintf("book:%s:%d", *j.GameID, cycle):

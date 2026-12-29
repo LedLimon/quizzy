@@ -313,19 +313,19 @@ test('резерв нельзя скрыть, после роста лимита
   await expect(dialog(page)).toContainText('1. Ира');
 });
 
-test('участник, гость с пригласившим и подтверждение внепланового напоминания', async ({ page }) => {
+test('участник, легионер с пригласившим и подтверждение внепланового напоминания', async ({ page }) => {
   const { players, writes } = await setup(page);
   await manage(page);
   await button(page, 'Состав').tap();
   await dialog(page).getByLabel('Участник команды').selectOption(players[4].memberId!);
   await button(page, 'Записать участника').tap();
   await expect(dialog(page)).toContainText('5. Оля');
-  await button(page, 'Гость').tap();
-  await dialog(page).getByLabel('Имя гостя').fill(' Никита ');
+  await button(page, 'Легионер').tap();
+  await dialog(page).getByLabel('Имя легионера').fill(' Никита ');
   await dialog(page).getByLabel('Кто пригласил').selectOption(players[0].memberId!);
   await fits(page);
-  await button(page, 'Записать гостя').tap();
-  await expect(dialog(page)).toContainText('6. Никита · гость');
+  await button(page, 'Записать легионера').tap();
+  await expect(dialog(page)).toContainText('6. Никита · легионер');
   expect(writes.map(r => r.body)).toEqual([{ memberId: players[4].memberId },
     { guestName: 'Никита', invitedBy: players[0].memberId }]);
   await button(page, 'Напомнить об игре').tap();
@@ -345,8 +345,8 @@ test('обновление участников исключает выбывш�
   await button(page, 'Состав').tap();
   const id = players[4].memberId!;
   await dialog(page).getByLabel('Участник команды').selectOption(id);
-  await button(page, 'Гость').tap();
-  await dialog(page).getByLabel('Имя гостя').fill('Никита');
+  await button(page, 'Легионер').tap();
+  await dialog(page).getByLabel('Имя легионера').fill('Никита');
   await dialog(page).getByLabel('Кто пригласил').selectOption(id);
   members.splice(members.findIndex(m => m.memberId === id), 1);
   await button(page, 'Обновить игру').tap();
@@ -354,9 +354,9 @@ test('обновление участников исключает выбывш�
   await button(page, 'Участник').tap();
   await expect(dialog(page).getByLabel('Участник команды')).toHaveValue('');
   await expect(button(page, 'Записать участника')).toBeDisabled();
-  await button(page, 'Гость').tap();
-  await button(page, 'Записать гостя').tap();
-  await expect(dialog(page)).toContainText('Никита · гость');
+  await button(page, 'Легионер').tap();
+  await button(page, 'Записать легионера').tap();
+  await expect(dialog(page)).toContainText('Никита · легионер');
   expect(writes.map(w => w.body)).toEqual([{ guestName: 'Никита' }]);
 });
 
@@ -461,13 +461,13 @@ test('после успешной записи и ошибки чтения по
   const { writes } = await setup(page);
   await manage(page);
   await button(page, 'Состав').tap();
-  await button(page, 'Гость').tap();
-  await dialog(page).getByLabel('Имя гостя').fill('Маша');
+  await button(page, 'Легионер').tap();
+  await dialog(page).getByLabel('Имя легионера').fill('Маша');
   await page.route('**' + root + path, route => writes.length === 1 ? route.abort() : route.fallback(), { times: 2 });
-  await button(page, 'Записать гостя').tap();
+  await button(page, 'Записать легионера').tap();
   await expect(dialog(page).getByRole('alert')).toContainText('Не удалось обновить игру');
   await button(page, 'Повторить запрос').tap();
-  await expect(dialog(page)).toContainText('5. Маша');
+  await expect(dialog(page)).toContainText('5. Маша · легионер');
   expect(writes.map(r => r.body)).toEqual([{ guestName: 'Маша' }]);
 });
 
@@ -686,10 +686,36 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
     await julia.api(path + '/registrations/me', 'PUT');
     await gameRow(page, title).getByRole('button', { name: 'Бронь и состав' }).tap();
     await button(page, 'Состав').tap();
-    await button(page, 'Гость').tap();
-    await field('Имя гостя').fill('Маша');
-    await button(page, 'Записать гостя').tap();
-    await expect(dialog(page)).toContainText('3. Маша');
+    await button(page, 'Легионер').tap();
+    await field('Имя легионера').fill('Маша');
+    await button(page, 'Записать легионера').tap();
+    await expect(dialog(page)).toContainText('3. Маша · легионер');
+    await button(page, 'Легионер').tap();
+    await field('Имя легионера').fill('Маша');
+    await field('Кто пригласил').selectOption({ label: yulia.first_name });
+    await button(page, 'Записать легионера').tap();
+    const remove = button(page, 'Снять легионера «Маша»');
+    await expect(remove).toHaveCount(2);
+    const [, , firstMasha, secondMasha] = (await detail()).lineup!.main;
+    expect(firstMasha.registrationId).not.toBe(secondMasha.registrationId);
+    await remove.first().tap();
+    await expect(dialog(page)).toContainText('Снять легионера «Маша» с игры «Марафон»?');
+    await field('Причина снятия').selectOption('BY_REQUEST');
+    await button(page, 'Подтвердить снятие').tap();
+    await expect(remove).toHaveCount(1);
+    expect((await detail()).lineup!.main[2]).toEqual(secondMasha);
+    await julia.api(path + '/registrations/' + secondMasha.registrationId + '?reason=BY_REQUEST', 'DELETE', undefined, 403);
+
+    const player = await browser.newPage();
+    await openApp(player, url, yulia, a.key);
+    await tap(player, title);
+    await expect(player.getByText('Маша · легионер', { exact: true })).toBeVisible();
+    await expect(player.getByRole('button', { name: /\+\s*1|легионер|Управлять игрой/i })).toHaveCount(0);
+    await tap(player, 'Выписаться');
+    await expect.poll(async () => (await detail()).lineup!.main.slice(1)).toEqual([secondMasha]);
+    await player.close();
+    await julia.api(path + '/registrations/me', 'PUT');
+
     await backend.deadline(id);
     await button(page, '‹ Расписание').tap();
     await button(page, /Срочно.*Марафон.*Срок подачи/).tap();
@@ -707,14 +733,21 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
     await expect(dialog(page)).toContainText('Напоминание в очереди');
     const reminders = () => messages().filter(m => m.includes('Свободных мест:'));
     await expect.poll(() => reminders().length).toBe(1);
-    expect(reminders()[0]).toContain('Маша');
+    expect(reminders()[0]).toContain('Маша · легионер');
     expect(reminders()[0].match(/tg:\/\/user\?id=\d+/g)).toEqual([dima, yulia, petya].map(u => 'tg://user?id=' + u.id));
     expect(reminders()[0]).not.toContain('Резерв:');
 
+    await button(page, 'Состав').tap();
+    await button(page, 'Легионер').tap();
+    await field('Имя легионера').fill('Лера');
+    await button(page, 'Записать легионера').tap();
+    await expect(dialog(page)).toContainText('2. Лера · легионер');
     const before = await detail();
-    expect(before.lineup!.waitlist).toHaveLength(1);
+    expect(before.lineup!.waitlist).toHaveLength(2);
     await idle();
     const old = bot.post(north.id, publishedPost.message.message_id);
+    expect(old.text).toContain('Маша · легионер');
+    expect(old.text).toContain('Лера · легионер');
     const join = old.buttons.find(b => b.callback_data === 'j:' + id.replaceAll('-', ''));
     expect(join).toBeDefined();
     await button(page, 'Отменить игру').tap();
@@ -741,8 +774,13 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
     await tap(page, 'Архив');
     await tap(page, title);
     await expect(page.getByRole('article')).toContainText('Закрыта площадка');
-    await expect(page.getByRole('region', { name: 'Запись на момент отмены' })).toContainText('Петя');
-    expect(messages().filter(m => m.includes('Игра отменена'))).toEqual([expect.stringMatching(/Марафон.*Закрыта площадка.*Резерв:.*Игрок 10/s)]);
+    const snapshot = page.getByRole('region', { name: 'Запись на момент отмены' });
+    await expect(snapshot.locator('ul')).toContainText('Петя');
+    await expect(snapshot.locator('ul')).toContainText('Маша · легионер');
+    await expect(snapshot.locator('ol')).toContainText('Лера · легионер');
+    expect(messages().filter(m => m.includes('Игра отменена'))).toEqual([
+      expect.stringMatching(/Марафон.*Закрыта площадка.*Маша · легионер.*Резерв:.*Игрок 10.*Лера · легионер/s),
+    ]);
     const closed = bot.post(north.id, old.message.message_id);
     expect(closed.text.trim()).toBe('Запись закрыта');
     expect(closed.buttons).toEqual([{ text: 'Мои игры', url: expect.stringContaining('?startapp=' + a.key) }]);

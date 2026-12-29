@@ -11,7 +11,7 @@ const textLimit = 4096;
 const richTextLimit = 32768;
 const richBlockLimit = 500;
 const heading = "Проверка Quizzy · Расписание";
-const guest = "Гость & команда";
+const guest = "Саша & команда";
 
 export function makeGames(count) {
   if (!gameCounts.includes(count)) throw new Error("Укажите 2, 7 или 14 игр.");
@@ -104,7 +104,7 @@ export function reminder(chatId, game) {
   return {
     chat_id: chatId,
     parse_mode: "HTML",
-    text: `Напоминание · ${game.shortTitle}\nВ составе: ${[...mentions, escapeHtml(guest)].join(", ")}`,
+    text: `Напоминание · ${game.shortTitle}\nВ составе: ${[...mentions, escapeHtml(guest) + " · легионер"].join(", ")}`,
   };
 }
 

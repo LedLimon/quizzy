@@ -95,7 +95,7 @@ for (const count of gameCounts) {
       assert.equal(player.username, undefined);
       const notification = reminder(chatId, games[0]);
       assert.match(notification.text, /<a href="tg:\/\/user\?id=2001">Игрок &lt;А&gt;<\/a>/);
-      assert.match(notification.text, /Гость &amp; команда/);
+      assert.match(notification.text, /Саша &amp; команда · легионер/);
       assert.doesNotMatch(notification.text, /2002|Игрок Б/);
       assert.equal(notification.parse_mode, "HTML");
       assert.equal(notification.chat_id, chatId);

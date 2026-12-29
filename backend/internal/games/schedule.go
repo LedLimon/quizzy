@@ -126,6 +126,9 @@ func (g scheduledGame) scheduleEntry(a actor, lineup Lineup, now time.Time) (Gam
 		names := make([]string, len(players))
 		for i, p := range players {
 			names[i] = p.DisplayName
+			if p.MemberID == nil {
+				names[i] += " · легионер"
+			}
 			if p.RegistrationID != "" && p.MemberID != nil && *p.MemberID == a.memberID {
 				var position *int
 				if status == "WAITLIST" {

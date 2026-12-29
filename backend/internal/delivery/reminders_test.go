@@ -192,7 +192,7 @@ func TestReminderClock(t *testing.T) {
 	}
 	join(3)
 	leaving := join(7)
-	f.call("POST", reg, `{"guestName":"Гость <лёд>","invitedBy":"00000000-0000-4000-8000-000000000021"}`, 200)
+	f.call("POST", reg, `{"guestName":"Саша <лёд>","invitedBy":"00000000-0000-4000-8000-000000000021"}`, 200)
 	join(8)
 	join(10)
 	f.call("PATCH", path, `{"expectedVersion":3,"confirmedStartsAt":"2032-01-07T14:00:00Z",
@@ -204,7 +204,7 @@ func TestReminderClock(t *testing.T) {
   "fields":{"reminders":{"localTime":"12:30","twoHoursBefore":false,"dayBefore":false}}}`, 200)
 	notice := f.tick("2032-01-05T00:01:00Z", 1)
 	expectText(t, notice, "-1000000000001", "07.01.2032 19:00 → 08.01.2032 20:00", "Бар → Зал", "Улица, 1 → Улица, 2",
-		"2100,50 ₽ за команду", "Резерв:", "id=5000000010",
+		"2100,50 ₽ за команду", "Саша &lt;лёд&gt; · легионер", "Резерв:", "id=5000000010",
 		`<a href="https://t.me/quiz_bot/demo?startapp=north">Открыть расписание</a>`)
 	f.request(7, "POST", path+"/reminders", "", uuid.NewString(), 403)
 	f.call("POST", path+"/reminders", `{"chat":42}`, 422)
@@ -225,7 +225,7 @@ func TestReminderClock(t *testing.T) {
 	f.exec(`UPDATE delivery_job SET status='LEASED',lease_until=now()-interval '1 minute',attempts=1
   WHERE game_id=$1 AND kind='REMINDER' AND status='PENDING'`, id)
 	text := f.tick("2032-01-08T07:30:00Z", 1)
-	expectText(t, text, "Кино &lt;&amp;&gt;", "20:00", "id=5000000003", "id=5000000008", "Гость &lt;лёд&gt;", "Свободных мест: 0", "2100,50 ₽", "Улица, 2")
+	expectText(t, text, "Кино &lt;&amp;&gt;", "20:00", "id=5000000003", "id=5000000008", "Саша &lt;лёд&gt; · легионер", "Свободных мест: 0", "2100,50 ₽", "Улица, 2")
 	if strings.Contains(text, "id=5000000007") || strings.Contains(text, "id=5000000010") || strings.Count(text, "tg://user") != 2 {
 		t.Fatal(text)
 	}
@@ -236,7 +236,7 @@ func TestReminderClock(t *testing.T) {
 	}
 	f.exec(`UPDATE team_member SET active=false,display_name='Новое имя' WHERE team_id=$1 AND display_name='Петя'`, testutil.North)
 	cancelled := f.tick("2032-01-08T07:31:00Z", 1)
-	expectText(t, cancelled, "Игра отменена", "Дима", "Петя", "Ремонт &lt;зала&gt;", "Резерв:", "id=5000000010")
+	expectText(t, cancelled, "Игра отменена", "Дима", "Петя", "Саша &lt;лёд&gt; · легионер", "Ремонт &lt;зала&gt;", "Резерв:", "id=5000000010")
 	f.call("POST", path+"/reminders", "", 409)
 	f.tick("2032-01-09T01:00:00Z", 0)
 }
