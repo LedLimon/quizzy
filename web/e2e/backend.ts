@@ -88,8 +88,19 @@ async function telegram() {
     },
     failEdits() { outage = true; },
     get failures() { return failures; },
+    messagesIn(chat: number): Message[] {
+      return [...mock.messages.values()].filter(m => m.chat.id === chat);
+    },
     message(chat: number, id: number): Message | undefined {
       return mock.messages.get(`${chat}:${id}`);
+    },
+    invitation(chat: number, offerId: string): Message {
+      const data = 'a:' + offerId.replaceAll('-', '');
+      const messages: Message[] = [...mock.messages.values()];
+      const offers = messages.filter(m => m.chat.id === chat &&
+        m.reply_markup?.inline_keyboard.flat().some(b => b.callback_data === data));
+      expect(offers).toHaveLength(1);
+      return offers[0];
     },
     post(chat: number, id?: number) {
       // Only a publication has a Mini App button. Setup replies and
@@ -135,6 +146,8 @@ export type Backend = {
   bot: Awaited<ReturnType<typeof telegram>>;
   webhook(data: object): Promise<void>;
   idle(): Promise<void>;
+  timers(at: Date): Promise<void>;
+  kickoff(gameId: string, minutes: number): Promise<void>;
   catalog(scenario: 'initial' | 'move' | 'revision' | 'missing' | 'empty' | 'broken'): Promise<void>;
   deadline(gameId: string): Promise<void>;
   verifySlots(gameId: string, previousStart?: string): Promise<void>;
@@ -196,6 +209,8 @@ export const test = base.extend<{ backend: Backend; format: Format }, { binary: 
           expect(response.status()).toBe(200);
         },
         idle: () => command('idle', 'idle'),
+        timers: at => command('timers ' + at.toISOString(), 'timers'),
+        kickoff: (gameId, minutes) => command(`kickoff ${gameId} ${minutes}`, 'kickoff'),
         catalog: scenario => command('catalog ' + scenario, 'catalog'),
         deadline: gameId => command('deadline ' + gameId, 'deadline'),
         verifySlots: (gameId, previousStart) => command(['slots', gameId, previousStart].filter(Boolean).join(' '), 'slots'),

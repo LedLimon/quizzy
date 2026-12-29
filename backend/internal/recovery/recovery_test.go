@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"path"
 	"reflect"
 	"slices"
@@ -79,7 +81,8 @@ set -eu
 createuser -U postgres --no-superuser --no-createdb --no-createrole quizzy
 psql -X -U postgres -d quizzy -v ON_ERROR_STOP=1 -c 'ALTER DATABASE quizzy OWNER TO quizzy'
 pg_restore -U quizzy -d quizzy --single-transaction --exit-on-error --no-acl --no-owner /tmp/quizzy.dump
-psql -X -U quizzy -d quizzy -v ON_ERROR_STOP=1 -f /tmp/quarantine.sql
+test "$EXTERNAL_DELIVERY_ENABLED" = false
+psql -X -U quizzy -d quizzy -v ON_ERROR_STOP=1 -f /tmp/quarantine.sql -f /tmp/quarantine.sql
 `
 	return database(t, testcontainers.WithFiles(
 		testcontainers.ContainerFile{Reader: dump, ContainerFilePath: "/tmp/quizzy.dump", FileMode: 0644},
@@ -120,7 +123,9 @@ func boot(t *testing.T, db *postgres.PostgresContainer, bot *botAPI, at time.Tim
 	}
 	sync := telegram.PinSync{Client: client, Render: f.RenderPin}
 	f.pins = delivery.Worker{Pool: pool, Kind: "REFRESH_PIN", Prepare: sync.Prepare}
-	f.notices = (delivery.NotificationSender{Now: now, MiniAppURL: f.MiniAppURL, Send: client.SendNotification}).Worker(pool)
+	f.notices = (delivery.NotificationSender{
+		Now: now, MiniAppURL: f.MiniAppURL, Send: client.SendNotification, Offer: client.DeliverOffer,
+	}).Worker(pool)
 	return f
 }
 
@@ -283,6 +288,7 @@ type botAPI struct {
 	posts            map[address]*post
 	sends, edits     int
 	answers, notices []string
+	invitations      map[int]string
 	interrupt        context.CancelFunc
 	loseSend         bool
 }
@@ -321,6 +327,12 @@ func (b *botAPI) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		b.notices = append(b.notices, req.PostFormValue("text"))
 		id = 500 + len(b.notices)
+		if keyboard := req.PostFormValue("reply_markup"); keyboard != "" {
+			if b.invitations == nil {
+				b.invitations = make(map[int]string)
+			}
+			b.invitations[id] = keyboard
+		}
 	case "sendRichMessage":
 		b.sends++
 		id = 100 + b.sends
@@ -330,6 +342,13 @@ func (b *botAPI) RoundTrip(req *http.Request) (*http.Response, error) {
 			return nil, io.ErrUnexpectedEOF
 		}
 	case "editMessageText":
+		if _, ok := b.invitations[id]; ok && chat == chatA {
+			if strings.Contains(req.PostFormValue("reply_markup"), "callback_data") {
+				b.t.Fatal("closed invitation retained a button")
+			}
+			delete(b.invitations, id)
+			break
+		}
 		b.edits++
 		p := b.posts[address{chat, id}]
 		if p == nil {
@@ -655,6 +674,162 @@ func (f *fixture) archive(actor identity.Actor, mine bool) games.Game {
 		f.Fatalf("archive mine=%v: got %d games, want 1", mine, len(page))
 	}
 	return page[0].Game
+}
+
+func TestRecoveryHeldSeat(t *testing.T) {
+	ctx := t.Context()
+	const interrupted = 23
+	if os.Getenv("QUIZZY_TEST_CRASH_EDIT") == "1" {
+		// The parent supplies its disposable container over a private pipe.
+		// Known-message edits stay LEASED during I/O. Exit before the
+		// response can be recorded or the worker can release its lease.
+		dsn, err := io.ReadAll(os.Stdin)
+		check(t, err)
+		pool, err := storage.Open(ctx, string(dsn))
+		check(t, err)
+		worker := delivery.Worker{Pool: pool, Kind: "REFRESH_PIN", Prepare: func(_ context.Context, job delivery.Job) (delivery.Request, error) {
+			if job.PinMessageID == 0 {
+				t.Fatal("wanted an edit of an existing publication")
+			}
+			return delivery.Request{Edit: true, Send: func(context.Context) (int64, error) {
+				os.Exit(interrupted)
+				return 0, nil
+			}}, nil
+		}}
+		_, err = worker.RunOnce(ctx)
+		t.Fatalf("edit did not reach the crash point: %v", err)
+	}
+
+	f, db := source(t)
+	captain, bot := f.login(dima), f.bot
+	archiveID, past := f.publishBatch(north, captain, 4, "Кино")
+	f.join(captain, past[0], nil)
+	f.drain(f.pins)
+	_, err := f.Pool.Exec(ctx, "UPDATE game SET starts_at=now()-interval '4 hours' WHERE id=$1", past[0])
+	check(t, err)
+	check(t, f.ProcessLifecycle(ctx))
+	f.drain(f.pins)
+	closed := *f.delivered(north, chatA, archiveID)
+	result := func(version int, total string) games.Command {
+		return command(fmt.Sprintf(`{"expectedVersion":%d,"attendedRegistrationIds":[],"score":48.5,"place":3,"totalTeams":%s}`, version, total))
+	}
+	_, err = f.SaveResult(ctx, north, past[0], captain, result(0, "null"))
+	check(t, err)
+	final := result(1, "25")
+	_, err = f.SaveResult(ctx, north, past[0], captain, final)
+	check(t, err)
+	archived := f.archive(captain, true)
+	if archived.Result == nil || archived.Result.Version != 2 {
+		t.Fatal("missing corrected result")
+	}
+
+	batch, active := f.publishBatch(north, captain, 2, "Музыка")
+	id := active[0]
+	_, err = f.Pool.Exec(ctx, "UPDATE game SET starts_at=now()+interval '23 hours 59 minutes' WHERE id=$1", id)
+	check(t, err)
+	player := f.login(julia)
+	main := f.join(player, id, nil)
+	f.join(f.login(5000000010), id, nil)
+	head := f.join(captain, id, nil)
+	next := f.join(f.login(peter), id, nil)
+	f.drain(f.pins)
+	post := f.delivered(north, chatA, batch)
+	f.leave(player, id, main)
+	f.now = f.now.Add(time.Minute)
+	f.drain(f.notices)
+	var offer string
+	var message int
+	check(t, f.Pool.QueryRow(ctx, `SELECT r.seat_offer_id,m.message_id FROM registration r
+		JOIN seat_offer_message m ON m.dedupe_key='seat-offer:'||r.seat_offer_id
+		WHERE r.id=$1 AND m.chat_id=$2`, head, chatA).Scan(&offer, &message))
+	if len(bot.invitations) != 1 || !strings.Contains(bot.invitations[message], "a:"+strings.ReplaceAll(offer, "-", "")) {
+		t.Fatal("missing invitation to the first waiter")
+	}
+	history, edits, notices := f.history(), bot.edits, len(bot.notices)
+	f.Pool.Close()
+	dsn, err := db.ConnectionString(ctx, "sslmode=disable")
+	check(t, err)
+	exe, err := os.Executable()
+	check(t, err)
+	child := exec.CommandContext(ctx, exe, "-test.run=^TestRecoveryHeldSeat$")
+	child.Env = append(os.Environ(), "QUIZZY_TEST_CRASH_EDIT=1")
+	child.Stdin = strings.NewReader(dsn)
+	var exit *exec.ExitError
+	if err = child.Run(); !errors.As(err, &exit) || exit.ExitCode() != interrupted {
+		t.Fatalf("unexpected worker exit: %v", err)
+	}
+
+	f = boot(t, restore(t, db), bot, f.now)
+	f.require(`SELECT count(*)=1 FROM delivery_job WHERE kind='REFRESH_PIN' AND publication_id=$1
+		AND status='UNKNOWN' AND lease_until IS NULL AND attempts=1`, batch)
+	if _, err := f.GetGame(ctx, north, id, captain); !errors.Is(err, identity.ErrExpired) {
+		t.Fatalf("restored session: %v", err)
+	}
+	f.tick()
+	f.tick()
+	f.process(callback(10, chatA, post.id, id))
+	f.process(callback(11, chatA, closed.id, id))
+	if len(bot.answers) != 2 || !strings.Contains(bot.answers[0], "больше не действует") || bot.answers[1] != bot.answers[0] {
+		t.Fatal("unreviewed or cross-publication button accepted")
+	}
+	captain = f.login(dima)
+	if _, err := f.SaveResult(ctx, north, past[0], captain, result(1, "26")); !errors.Is(err, games.ErrVersion) {
+		t.Fatalf("stale result after restore: %v", err)
+	}
+	_, err = f.SaveResult(ctx, north, past[0], captain, final)
+	check(t, err)
+	if !reflect.DeepEqual(f.archive(captain, true), archived) || f.history() != history ||
+		bot.sends != 2 || bot.edits != edits || len(bot.notices) != notices {
+		t.Fatal("restore changed history, queue, roles or messages before review")
+	}
+	posts, err := f.ListPublications(ctx, north, captain)
+	check(t, err)
+	if len(posts) != 2 || posts[0].ID != batch || posts[0].Delivery.Review == nil || posts[1].ID != archiveID {
+		t.Fatal("expected review of only the interrupted publication")
+	}
+	review := posts[0].Delivery.Review
+	found := func(messageID int) games.Command {
+		return command(fmt.Sprintf(`{"decision":"FOUND","jobId":%q,"attempt":%d,"messageId":%d}`, review.JobID, review.Attempt, messageID))
+	}
+	if _, err = f.RepairPublication(ctx, north, batch, captain, found(closed.id)); !errors.Is(err, games.ErrPinUnknown) {
+		t.Fatalf("reused the archive address: %v", err)
+	}
+	repair := found(post.id)
+	for range 2 {
+		_, err = f.RepairPublication(ctx, north, batch, captain, repair)
+		check(t, err)
+		f.tick()
+	}
+	if f.delivered(north, chatA, batch) != post || bot.edits != edits+1 || len(bot.notices) != notices {
+		t.Fatal("expected a single in-place repair and no new invitation")
+	}
+	svc := roster.Service{DB: f.Pool, Access: f.Access}
+	held, err := svc.SeatOffers(ctx, registration(captain, id))
+	check(t, err)
+	if len(held) != 1 || held[0].OfferID != offer || held[0].RegistrationID != head || !held[0].CanAccept {
+		t.Fatal("offer identity or authority lost")
+	}
+	pass := roster.OfferCommand{Command: registration(captain, id), OfferID: offer}
+	for range 2 {
+		_, err = svc.PassOffer(ctx, pass)
+		check(t, err)
+		f.tick()
+	}
+	stale := strings.Replace(callback(12, chatA, message, offer), `"j:`, `"a:`, 1)
+	f.process(stale)
+	f.process(stale)
+	f.tick()
+	f.require(`SELECT (SELECT status='LEFT' AND seat_offer_id IS NULL FROM registration WHERE id=$1)
+		AND (SELECT status='WAITLIST' AND seat_offer_id IS NOT NULL AND seat_offer_id<>$3 FROM registration WHERE id=$2)
+		AND (SELECT count(*)=1 FROM registration WHERE game_id=$4 AND status='MAIN')
+		AND (SELECT count(*)=2 FROM delivery_job WHERE kind='SEAT_OFFER' AND status='SENT')
+		AND NOT EXISTS (SELECT FROM delivery_job WHERE kind='PROMOTED')`, head, next, offer, id)
+	if len(bot.answers) != 4 || bot.answers[2] != bot.answers[0] || bot.answers[3] != bot.answers[0] ||
+		bot.sends != 2 || len(bot.notices) != notices+1 || len(bot.invitations) != 1 || bot.invitations[message] != "" ||
+		*f.delivered(north, chatA, archiveID) != closed || f.delivered(north, chatA, batch) != post {
+		t.Fatal("old answer bypassed the queue or duplicated a message")
+	}
+	t.Log("interrupted edit: two posts, one repair, result v2, one hold transferred, obsolete buttons rejected")
 }
 
 func TestRecoveryArchive(t *testing.T) {

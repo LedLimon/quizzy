@@ -10,6 +10,38 @@ import (
 	"github.com/LedLimon/quizzy/backend/internal/testutil"
 )
 
+func TestRosterLeaveBoundary(t *testing.T) {
+	pool, svc := fixedClock(t)
+	for _, until := range []string{"61 minutes", "60 minutes", "59 minutes"} {
+		t.Run(until, func(t *testing.T) {
+			id := game(t, pool, 1)
+			exec(t, pool, `UPDATE game SET starts_at='2035-01-01 12:00Z'::timestamptz+$2::text::interval,
+				booking_status='CONFIRMED',confirmed_seats=1 WHERE id=$1`, id, until)
+			main := join(t, svc, roster.JoinCommand{Command: command(id, julia)}).Registration.ID
+			head := join(t, svc, roster.JoinCommand{Command: command(id, peter)}).Registration.ID
+			last := join(t, svc, roster.JoinCommand{Command: command(id, testutil.Dima)}).Registration.ID
+			leave(t, svc, roster.LeaveCommand{Command: command(id, testutil.Dima), RegistrationID: last, ExpectedStatus: "WAITLIST"})
+			self := roster.LeaveCommand{Command: command(id, julia), RegistrationID: main,
+				ExpectedStatus: "MAIN", ExpectedWarnBeforeLeave: true}
+			if until == "61 minutes" {
+				leave(t, svc, self)
+			} else {
+				if _, err := svc.Leave(t.Context(), self); !errors.Is(err, roster.ErrLeaveRequiresCaptain) {
+					t.Fatalf("late confirmation: %v", err)
+				}
+				if len(offers(t, pool, id)) != 0 {
+					t.Fatal("late confirmation released a seat")
+				}
+				leave(t, svc, roster.LeaveCommand{Command: command(id, testutil.Dima), RegistrationID: main, Reason: "BY_REQUEST"})
+			}
+			held := offers(t, pool, id)
+			if len(held) != 1 || held[head] == "" {
+				t.Fatal("expected exactly one offer to the first waiter")
+			}
+		})
+	}
+}
+
 func TestRosterLeaveCutoffAfterLock(t *testing.T) {
 	pool, svc := database(t)
 	id := game(t, pool, 1)

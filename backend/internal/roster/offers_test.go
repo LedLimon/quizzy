@@ -86,7 +86,8 @@ func TestLateVacancy(t *testing.T) {
 	}
 }
 
-func TestAllocationBoundary(t *testing.T) {
+func fixedClock(t *testing.T) (*pgxpool.Pool, roster.Service) {
+	t.Helper()
 	pool, svc := database(t)
 	// Freeze only the command connection's SQL clock, so the exact boundary
 	// cannot move between seeding the game and acquiring its lock.
@@ -94,7 +95,7 @@ func TestAllocationBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Release()
+	t.Cleanup(conn.Release)
 	if _, err := conn.Exec(t.Context(), `
 		CREATE FUNCTION public.clock_timestamp() RETURNS timestamptz LANGUAGE sql
 			AS $$ SELECT '2035-01-01 12:00Z'::timestamptz $$;
@@ -102,6 +103,11 @@ func TestAllocationBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc.DB = conn
+	return pool, svc
+}
+
+func TestAllocationBoundary(t *testing.T) {
+	pool, svc := fixedClock(t)
 	for _, tc := range []struct {
 		until string
 		auto  bool

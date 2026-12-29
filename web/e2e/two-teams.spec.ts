@@ -1,9 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import { expect } from '@playwright/test';
 import type { Page, Response } from '@playwright/test';
 import { callbackUpdate } from '../../tools/telegram-probe/scenario.mjs';
 import type { Schema } from '../src/api/client';
 import { test, north, bridges, yulia, petya, dima, bot as botUser } from './backend';
-import { login, membership, openApp, week } from './week';
+import { login, membership, openApp, publish, setup, week } from './week';
 
 test.use({ ignoreHTTPSErrors: true });
 test.setTimeout(90_000);
@@ -23,6 +24,107 @@ async function replay(page: Page, response: Response) {
   expect(await retry.json()).toEqual(await response.json());
 }
 
+test('A01, A17, A18, A26 · три игры и одна отдельно, замена только удалённой публикации', async ({ backend, page }) => {
+  const { bot, webhook, idle, url } = backend;
+  const { id, title, type } = north;
+  const chat = { id, title, type };
+  const owner = north.players.at(-1)!;
+  bot.setStatus(id, owner.id, 'creator');
+  await webhook({ update_id: 9, my_chat_member: {
+    chat, from: owner, date: Math.floor(Date.now() / 1000),
+    new_chat_member: { user: botUser, status: 'administrator', can_pin_messages: false },
+  } });
+  await idle();
+  const greetings = bot.messagesIn(id);
+  expect(greetings).toHaveLength(1);
+  const [welcome] = greetings;
+  expect(welcome.reply_markup?.inline_keyboard.flat()).toMatchObject([
+    { text: 'Подключить команду', callback_data: expect.any(String) },
+  ]);
+  const a = await setup(backend, north, 10, welcome.message_id);
+  expect(bot.message(id, welcome.message_id)?.reply_markup?.inline_keyboard).toEqual([]);
+  const b = await setup(backend, bridges, 20);
+  await webhook({ update_id: 22, message: { message_id: 22, chat, from: owner, text: '/setup' } });
+  await idle();
+  const { items } = await a.api<Schema['Members']>(a.path + '/members');
+  expect(items.filter(m => m.role === 'ADMIN').map(m => m.displayName)).toEqual([north.admin.first_name]);
+  expect(items.find(m => m.displayName === owner.first_name)?.role).toBe('PLAYER');
+  const day = new Date(backend.startedAt.getTime() + 3 * 86400_000).toISOString().slice(0, 10);
+  const game = (title: string, hour: number) => ({ title, startsAt: day + 'T' + hour + ':00:00+03:00', capacity: 6 });
+  const [b1] = await publish(b, [game('Кино', 18)]);
+  await idle();
+  const before = await b.api(b1);
+  const bridgesPost = bot.post(bridges.id);
+  const start = bot.calls.length;
+  const [a1, a2, a3] = await publish(a, [game('Музыка', 17), game('Кино', 18), game('Спорт', 19)]);
+  await idle();
+  const first = bot.post(id);
+  const [a4] = await publish(a, [game('История', 20)]);
+  await idle();
+  const second = bot.post(id);
+  const firstId = first.message.message_id;
+  const secondId = second.message.message_id;
+  expect(firstId).not.toBe(secondId);
+  const records = async () => (await a.api<{ items: Schema['PublicationRecord'][] }>(a.path + '/publications')).items;
+  const short = (path: string) => path.split('/').at(-1)!.replaceAll('-', '');
+  const buttons = (messageId: number) => bot.post(id, messageId).buttons.flatMap(b => b.callback_data ?? []);
+  const actions = (path: string) => ['j:' + short(path), 'l:' + short(path)];
+  expect(buttons(firstId)).toEqual([a1, a2, a3].flatMap(actions));
+  expect(buttons(secondId)).toEqual(actions(a4));
+  const published = await records();
+  expect(published).toHaveLength(2);
+  const batch = published.find(p => p.delivery.messageId === firstId)!;
+  expect(batch.gameIds.map(short)).toEqual([a1, a2, a3].map(short));
+  expect(published.find(p => p.delivery.messageId === secondId)?.gameIds.map(short)).toEqual([short(a4)]);
+
+  const detail = () => a.api<Schema['GameDetail']>(a2);
+  const join = actions(a2)[0];
+  await webhook(callbackUpdate(23, second.message, yulia, join));
+  await idle();
+  expect((await detail()).game.roster.mainCount).toBe(0);
+  await webhook(callbackUpdate(24, first.message, yulia, join));
+  await idle();
+  expect(bot.post(id, firstId).text).toContain(yulia.first_name);
+  await openApp(page, url, yulia, a.key);
+  await page.getByRole('button', { name: 'Выписаться' }).tap();
+  await expect(page.getByText('У вас пока нет записей')).toBeVisible();
+  await idle();
+  expect(bot.post(id, firstId).text).toEqual(first.text);
+  await webhook(callbackUpdate(25, first.message, petya, join));
+  await idle();
+  const saved = await detail();
+  expect(saved.lineup!.main.map(p => p.displayName)).toEqual([petya.first_name]);
+  const { game: sibling } = await a.api<Schema['GameDetail']>(a1);
+  await a.api(a1 + '/cancel', 'POST', { expectedVersion: sibling.version, reason: null });
+  await idle();
+  expect(buttons(firstId)).toEqual([a2, a3].flatMap(actions));
+  expect(await detail()).toEqual(saved);
+
+  const current = bot.post(id, firstId);
+  bot.deletePost(current.message);
+  const key = randomUUID();
+  const repair = () => a.api(a.path + '/publications/' + batch.publicationId + '/repair', 'POST', undefined, undefined, key);
+  const queued = await repair();
+  await idle();
+  expect(await repair()).toEqual(queued);
+  const replacement = bot.post(id);
+  expect(replacement.message.message_id).not.toBe(firstId);
+  expect(replacement.text).toBe(current.text);
+  expect(replacement.buttons).toEqual(current.buttons);
+  await webhook(callbackUpdate(26, current.message, yulia, join));
+  await idle();
+  expect(await detail()).toEqual(saved);
+  expect((await records()).find(p => p.publicationId === batch.publicationId)?.delivery)
+    .toMatchObject({ status: 'DELIVERED', messageId: replacement.message.message_id });
+  const writes = bot.calls.slice(start).filter(c => /^(edit|send)/.test(c.method));
+  expect(writes.filter(c => c.method === 'sendRichMessage')).toHaveLength(3);
+  expect(writes.every(c => c.body.chat_id === id && c.body.message_id !== secondId)).toBe(true);
+  expect(bot.post(id, secondId)).toEqual(second);
+  expect(bot.post(bridges.id)).toEqual(bridgesPost);
+  expect(await b.api(b1)).toEqual(before);
+  await Promise.all([a.close(), b.close()]);
+});
+
 for (const format of ['rich', 'text'] as const) {
   test.describe(format, () => {
     test.use({ format });
@@ -36,6 +138,7 @@ for (const format of ['rich', 'text'] as const) {
       const initial = await detail();
       const game = initial.game.gameId;
       expect(initial.game.roster).toEqual({ mainCount: 5, capacity: 6, waitingCount: 0 });
+      expect(initial.game.estimate).toEqual({ gamePerPersonKopecks: 42000, minimumPerPersonKopecks: 92000 });
       expect(before[0].game.gameId).not.toBe(game);
       expect(before[0]).toMatchObject({ game: {
         teamId: b.teamId, captain: { displayName: 'Таня' }, conditions: initial.game.conditions,
@@ -93,6 +196,7 @@ for (const format of ['rich', 'text'] as const) {
       await test.step('Один победитель и первый в резерве, повтор callback', async () => {
         expect(joined).toMatchObject(appWon ? { position: null } : { status: 'WAITLIST', position: 1 });
         expect(raceResult.game.roster).toEqual({ mainCount: 6, capacity: 6, waitingCount: 1 });
+        expect(raceResult.game.estimate).toEqual({ gamePerPersonKopecks: 35000, minimumPerPersonKopecks: 85000 });
         expect(raceResult.game.rosterVersion).toBe(initial.game.rosterVersion + 2);
         expect(raceResult.lineup!.main.map(p => p.displayName)).toEqual([
           ...initial.lineup!.main.map(p => p.displayName), leaving.first_name,
@@ -141,6 +245,7 @@ for (const format of ['rich', 'text'] as const) {
         const result = await detail();
         expect(result.game.rosterVersion).toBe(raceResult.game.rosterVersion + 1);
         expect(result.game.roster).toEqual({ mainCount: 6, capacity: 6, waitingCount: 0 });
+        expect(result.game.estimate).toEqual(raceResult.game.estimate);
         expect(result.lineup!.main.map(p => p.registrationId)).toEqual([
           ...initial.lineup!.main.map(p => p.registrationId), first.registrationId,
         ]);
@@ -251,6 +356,108 @@ test('A05 · после выхода первого из трёх ожидающ
   expect(messages).toHaveLength(1);
   expect(messages[0].body.text).toContain('tg://user?id=' + second.id);
   await Promise.all([a.close(), b.close()]);
+});
+
+test('A07 · выход за 61, 60 и 59 минут, просроченное подтверждение и снятие капитаном', async ({ backend, page }) => {
+  const { a, b, a2, b1 } = await week(backend);
+  const { bot, webhook, idle } = backend;
+  const before = await b.api(b1);
+  const other = bot.post(bridges.id);
+  const detail = () => a.api<Schema['GameDetail']>(a2);
+  const { game } = await detail();
+  await a.api(a2 + '/booking', 'PUT', { expectedVersion: game.version, status: 'CONFIRMED', confirmedSeats: 6 });
+  const press = async (id: number, user: typeof dima, action: 'j' | 'l') => {
+    const { message, buttons } = bot.post(north.id);
+    const data = action + ':' + game.gameId.replaceAll('-', '');
+    expect(buttons.some(b => b.callback_data === data)).toBe(true);
+    await webhook(callbackUpdate(id, message, user, data));
+    await idle();
+    return bot.calls.find(c => c.method === 'answerCallbackQuery' && c.body.callback_query_id === String(id))!.body.text;
+  };
+  await backend.kickoff(game.gameId, 61);
+  await idle();
+  await openApp(page, backend.url, dima, a.key);
+  const tap = (name: string) => card(page).getByRole('button', { name, exact: true }).tap();
+  await tap('Выписаться');
+  await tap('Подтвердить выход');
+  await expect(card(page)).toHaveCount(0);
+  await idle();
+  expect(await press(80, north.players[2], 'l')).toContain('выписался');
+  for (const [i, user] of [dima, north.players[2], petya, yulia, north.players[6]].entries()) {
+    await press(81 + i, user, 'j');
+  }
+  await page.reload();
+  await tap('Выписаться');
+  const initial = await detail();
+  expect(initial.game.roster).toEqual({ mainCount: 6, capacity: 6, waitingCount: 2 });
+  await backend.kickoff(game.gameId, 60);
+  const [rejected] = await Promise.all([
+    page.waitForResponse(r => r.request().method() === 'DELETE' && r.url().includes(a2 + '/registrations/me?')),
+    tap('Подтвердить выход'),
+  ]);
+  expect(rejected.status()).toBe(409);
+  expect(await press(86, dima, 'l')).toContain('напиши капитану');
+  expect((await detail()).lineup).toEqual(initial.lineup);
+  expect(await press(87, north.players[6], 'l')).toContain('выписался');
+  await backend.kickoff(game.gameId, 59);
+  await page.reload();
+  await expect(card(page).getByText(/выписаться.*капитан/i)).toBeVisible();
+  expect(await press(88, dima, 'l')).toContain('напиши капитану');
+  const me = initial.game.myRegistration!.registrationId;
+  await a.api(a2 + '/registrations/' + me + '?reason=BY_REQUEST', 'DELETE');
+  await idle();
+  const offers = await a.api<Schema['SeatOffers']>(a2 + '/seat-offers');
+  expect(offers.items).toEqual([expect.objectContaining({ registrationId: initial.lineup!.waitlist[0].registrationId })]);
+  const offer = offers.items[0].offerId;
+  const invitation = bot.invitation(north.id, offer);
+  await webhook(callbackUpdate(89, invitation, yulia, 'a:' + offer.replaceAll('-', '')));
+  await idle();
+  expect(await press(90, yulia, 'l')).toContain('напиши капитану');
+  expect((await detail()).lineup!.main.at(-1)).toEqual(initial.lineup!.waitlist[0]);
+  await page.reload();
+  await expect(card(page)).toHaveCount(0);
+  await tab(page, 'Все игры');
+  await expect(card(page).getByRole('button', { name: 'Встать в резерв' })).toBeVisible();
+  expect(bot.post(north.id).text).toContain('6/6');
+  expect(bot.post(north.id).text).toContain(yulia.first_name);
+  expect(bot.post(bridges.id)).toEqual(other);
+  expect(await b.api(b1)).toEqual(before);
+  await Promise.all([a.close(), b.close()]);
+});
+
+test('A25 · после выхода капитана игра и открытая задача переходят следующему в составе', async ({ backend }) => {
+  const { a, b, a1, a2, b1 } = await week(backend);
+  const before = await b.api(b1);
+  const other = backend.bot.post(bridges.id);
+  const { game, lineup } = await a.api<Schema['GameDetail']>(a2);
+  const { items } = await a.api<Schema['Members']>(a.path + '/members');
+  const adminId = items.find(m => m.role === 'ADMIN')!.memberId;
+  const [task] = (await a.api<Schema['Tasks']>(a.path + '/tasks')).items.filter(t => t.gameId === game.gameId);
+  expect(task).toMatchObject({ kind: 'BOOK_NOW', status: 'OPEN', assigneeId: game.captain!.memberId });
+  await membership(backend, north, 95, dima, 'left');
+  await a.api(a2, 'GET', undefined, 404);
+  const next = await login(backend.url, north.players[2], a.key);
+  const current = await next.api<Schema['GameDetail']>(a2);
+  expect(current.game.captain?.memberId).toBe(lineup!.main[1].memberId);
+  expect(current.game.actions.canManage).toBe(true);
+  expect(current.lineup!.main).toEqual(lineup!.main.slice(1));
+  const tasks = await next.api<Schema['Tasks']>(a.path + '/tasks');
+  expect(tasks.items).toEqual([expect.objectContaining({
+    taskId: task.taskId, kind: 'BOOK_NOW', status: 'OPEN', assigneeId: current.game.captain!.memberId,
+  })]);
+  expect((await next.api<Schema['GameDetail']>(a1)).game.actions.canManage).toBe(false);
+  await next.api(a.path + '/members', 'GET', undefined, 403);
+  const admin = await login(backend.url, north.admin, a.key);
+  const vacant = await admin.api<Schema['GameDetail']>(a1);
+  expect(vacant.game.captain).toBeNull();
+  const allTasks = await admin.api<Schema['Tasks']>(a.path + '/tasks');
+  expect(allTasks.items.filter(t => t.gameId === vacant.game.gameId)).toEqual([
+    expect.objectContaining({ kind: 'NO_CAPTAIN', assigneeId: adminId, status: 'OPEN' }),
+  ]);
+  expect(backend.bot.post(north.id).text).toContain('Капитан ' + current.game.captain!.displayName);
+  expect(backend.bot.post(bridges.id)).toEqual(other);
+  expect(await b.api(b1)).toEqual(before);
+  await Promise.all([a.close(), b.close(), next.close(), admin.close()]);
 });
 
 test('Права двух команд, передача задачи, уход администратора и восстановление публикации', async ({ backend, page, browser }) => {

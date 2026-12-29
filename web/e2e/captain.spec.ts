@@ -3,7 +3,7 @@ import type { Page } from '@playwright/test';
 import type { Schema } from '../src/api/client';
 import { csrfToken, me, mockTelegram } from './telegram';
 import { test as live, dima, north, bridges, petya, yulia } from './backend';
-import { login, membership, openApp, week } from './week';
+import { login, membership, openApp, publish, setup as setupTeam, week } from './week';
 import { callbackUpdate } from '../../tools/telegram-probe/scenario.mjs';
 import { localTime } from '../src/captain/time';
 import example from '../../contracts/examples/game.json' with { type: 'json' };
@@ -578,6 +578,75 @@ live.describe('Удержанные места · API и PostgreSQL', () => {
   live.use({ ignoreHTTPSErrors: true });
   live.setTimeout(90_000);
 
+  live('A05, A12, A21 · два легионера, ответ в чате одновременно с передачей места', async ({ backend }) => {
+    const { a, b, a2, b1 } = await week(backend);
+    const { bot, webhook, idle } = backend;
+    const before = await b.api(b1);
+    const other = bot.post(bridges.id);
+    const detail = () => a.api<Schema['GameDetail']>(a2);
+    const offers = async () => (await a.api<Schema['SeatOffers']>(a2 + '/seat-offers')).items;
+    const { items } = await a.api<Schema['Members']>(a.path + '/members');
+    const inviter = items.find(m => m.displayName === petya.first_name)!;
+    const add = (data: Schema['AddRegistration']) => a.api(a2 + '/registrations', 'POST', data);
+    await add({ memberId: inviter.memberId });
+    await add({ guestName: 'Варя', invitedBy: inviter.memberId });
+    await add({ guestName: 'Варя' });
+    await add({ memberId: items.find(m => m.displayName === yulia.first_name)!.memberId });
+    const { game, lineup } = await detail();
+    const [invited, guest, next] = lineup!.waitlist;
+    await backend.kickoff(game.gameId, 60);
+    const current = await detail();
+    await a.api(a2, 'PATCH', { expectedVersion: game.version, confirmedStartsAt: current.game.conditions.startsAt,
+      fields: { capacity: 8 } });
+    await idle();
+    const held = await offers();
+    expect(held).toMatchObject([
+      { registrationId: invited.registrationId, responsibleId: inviter.memberId, canRespond: false },
+      { registrationId: guest.registrationId, responsibleId: game.captain!.memberId, canAccept: true },
+    ]);
+    const [first, second] = held.map(o => bot.invitation(north.id, o.offerId));
+    const answer = (id: number, index: number, user: typeof dima) => callbackUpdate(id, [first, second][index],
+      user, 'a:' + held[index].offerId.replaceAll('-', ''));
+    const reply = (id: number) => bot.calls.find(c => c.method === 'answerCallbackQuery' &&
+      c.body.callback_query_id === String(id))?.body.text;
+    expect(first.text).toContain('tg://user?id=' + petya.id);
+    expect(second.text).toContain('tg://user?id=' + dima.id);
+    await webhook(answer(101, 0, dima));
+    await webhook(answer(102, 1, petya));
+    await idle();
+    for (const id of [101, 102]) expect(reply(id)).toContain('Кнопка больше не действует');
+    expect(await offers()).toEqual(held);
+    await webhook(answer(103, 1, dima));
+    await idle();
+    expect(await offers()).toEqual([held[0]]);
+    const afterSecond = await detail();
+    expect(afterSecond.lineup!.main.at(-1)).toEqual(guest);
+    expect(afterSecond.lineup!.waitlist).toEqual([invited, next]);
+
+    const click = answer(104, 0, petya);
+    const pass = a2 + '/seat-offers/' + held[0].offerId + '/pass';
+    await backend.race(game.gameId, () => Promise.all([webhook(click), a.api(pass, 'POST', undefined, [200, 409])]));
+    await idle();
+    const result = await detail();
+    expect(result.game.rosterVersion).toBe(afterSecond.game.rosterVersion + 1);
+    expect(result.lineup!.waitlist).toEqual([next]);
+    const accepted = result.lineup!.main.length === 8;
+    expect(reply(104)).toContain(accepted ? 'Место подтверждено' : 'Кнопка больше не действует');
+    expect(result.lineup!.main).toEqual([...afterSecond.lineup!.main, ...(accepted ? [invited] : [])]);
+    expect(await offers()).toMatchObject(accepted ? [] : [{ registrationId: next.registrationId }]);
+    const start = bot.calls.length;
+    await webhook(click);
+    await webhook(answer(105, 0, petya));
+    await a.api(pass, 'POST', undefined, 409);
+    await idle();
+    expect(reply(105)).toContain('Кнопка больше не действует');
+    expect(await detail()).toEqual(result);
+    expect(bot.calls.slice(start).filter(c => /^(edit|send)/.test(c.method))).toEqual([]);
+    expect(bot.post(bridges.id)).toEqual(other);
+    expect(await b.api(b1)).toEqual(before);
+    await Promise.all([a.close(), b.close()]);
+  });
+
   live('капитан передаёт одно место, подтверждение второго обновляет открытый состав', async ({ backend, page, browser }) => {
     const { a, b, a1 } = await week(backend);
     const { game } = await a.api<Schema['GameDetail']>(a1);
@@ -663,6 +732,88 @@ live.describe('Удержанные места · API и PostgreSQL', () => {
 live.describe('Игровая неделя · API и PostgreSQL', () => {
   live.use({ ignoreHTTPSErrors: true });
   live.setTimeout(90_000);
+
+  live('A09–A12, A22 · предварительная бронь, перенос и полдень по Москве', async ({ backend }) => {
+    const { bot, idle, timers } = backend;
+    const a = await setupTeam(backend, north, 10);
+    const b = await setupTeam(backend, bridges, 20);
+    const tuesday = new Date(backend.startedAt.getTime() + 3 * 3600_000);
+    tuesday.setUTCDate(tuesday.getUTCDate() + 2 + (7 - tuesday.getUTCDay()) % 7);
+    const date = (days: number, time: string) =>
+      new Date(tuesday.getTime() + days * 86400_000).toISOString().slice(0, 10) + 'T' + time + ':00+03:00';
+    const startsAt = date(0, '19:30');
+    const prebooked = { capacity: 8, minToBook: 4, startsAt, bookingStatus: 'CONFIRMED', confirmedSeats: 6 } as const;
+    const [b1] = await publish(b, [{ title: 'Музыка', capacity: 8, startsAt: date(4, '19:30') }]);
+    const [small, full] = await publish(a, [
+      { ...prebooked, title: 'Классика', reminders: { dayBefore: false, twoHoursBefore: false, localTime: null } },
+      { ...prebooked, title: 'Музыка', reminders: { dayBefore: false, twoHoursBefore: false, localTime: '12:00' } },
+    ]);
+    await idle();
+    const before = await b.api(b1);
+    const other = bot.post(bridges.id);
+    const original = bot.post(north.id);
+    const start = bot.calls.length;
+    const { items } = await a.api<Schema['Members']>(a.path + '/members');
+    const add = (path: string, user: typeof dima) => a.api(path + '/registrations', 'POST',
+      { memberId: items.find(m => m.displayName === user.first_name)!.memberId });
+    const detail = () => a.api<Schema['GameDetail']>(full);
+    const tasks = async () => (await a.api<Schema['Tasks']>(a.path + '/tasks')).items.filter(t => t.status === 'OPEN');
+    for (const user of [dima, yulia, petya]) {
+      await add(small, user);
+      await add(full, user);
+    }
+    await a.api(full + '/registrations', 'POST', { guestName: 'Варя' });
+    const { game: short } = await a.api<Schema['GameDetail']>(small);
+    expect(short.roster.mainCount).toBe(3);
+    expect((await detail()).game.roster).toEqual({ mainCount: 4, waitingCount: 0, capacity: 6 });
+    await idle();
+    await timers(new Date(Date.parse(startsAt) - 86400_000 - 1000));
+    expect(await tasks()).toEqual([]);
+    const check = () => timers(new Date(Date.parse(startsAt) - 86400_000));
+    await check();
+    await check();
+    expect(await tasks()).toEqual([expect.objectContaining({ gameId: short.gameId, kind: 'CHECK_BOOKING' })]);
+    const sends = () => bot.calls.slice(start).filter(c => c.method === 'sendMessage').map(c => c.body);
+    expect(sends()).toEqual([expect.objectContaining({ chat_id: north.id, text: expect.stringContaining('Классика') })]);
+
+    const [fifth, sixth, seventh, eighth] = north.players.slice(2, 6);
+    for (const user of [fifth, sixth, seventh, eighth]) await add(full, user);
+    await idle();
+    const { game, lineup, management } = await detail();
+    expect(management).toMatchObject({ prebooked: true, capacity: 8 });
+    expect(game.roster).toEqual({ mainCount: 6, waitingCount: 2, capacity: 6 });
+    expect(lineup!.waitlist.map(p => p.displayName)).toEqual([seventh.first_name, eighth.first_name]);
+    await a.api(full, 'PATCH', { expectedVersion: game.version, confirmedStartsAt: game.conditions.startsAt,
+      fields: { startsAt: date(2, '20:30'), venue: 'Новый зал' } });
+    await idle();
+    expect((await detail()).lineup).toEqual(lineup);
+    const edited = bot.post(north.id, original.message.message_id);
+    expect(edited.text).toContain('20:30');
+    expect(edited.text).toContain('Новый зал');
+    const mentions = (text: string) => text.match(/tg:\/\/user\?id=\d+/g);
+    const main = [dima, yulia, petya, fifth, sixth];
+    const mention = (u: typeof dima) => 'tg://user?id=' + u.id;
+    expect(sends()).toHaveLength(2);
+    const change = sends()[1].text;
+    expect(change).toMatch(/Изменения в игре.*19:30 → .*20:30.*Кафе → Новый зал.*Варя · легионер.*Резерв:/s);
+    expect(mentions(change)).toEqual([...main, seventh, eighth].map(mention));
+    await timers(new Date(date(0, '12:00')));
+    await timers(new Date(date(2, '11:59')));
+    expect(sends()).toHaveLength(2);
+    await timers(new Date(date(2, '12:00')));
+    await timers(new Date(date(2, '12:00')));
+    await idle();
+    expect(sends()).toHaveLength(3);
+    const reminder = sends()[2];
+    expect(reminder.chat_id).toBe(north.id);
+    expect(reminder.text).toContain('Варя · легионер');
+    expect(reminder.text).not.toContain('Резерв:');
+    expect(mentions(reminder.text)).toEqual(main.map(mention));
+    expect(bot.calls.slice(start).filter(c => /^(send|edit)/.test(c.method)).every(c => c.body.chat_id === north.id)).toBe(true);
+    expect(bot.post(bridges.id)).toEqual(other);
+    expect(await b.api(b1)).toEqual(before);
+    await Promise.all([a.close(), b.close()]);
+  });
 
   live('Порог, частичная бронь, отказ, повтор и недобор', async ({ backend, page, context, browser }) => {
     const { a, b, a1, a2 } = await week(backend);

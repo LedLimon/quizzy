@@ -65,7 +65,8 @@ SELECT t.id,'REMINDER',s,s,now()-interval '1 day',
   CASE WHEN s='SENDING' THEN now()+interval '1 min' END,CASE WHEN s='UNKNOWN' THEN 'private-error' END
 FROM team t CROSS JOIN unnest(ARRAY['PENDING','SENDING','UNKNOWN']) s WHERE public_key='south';
 INSERT INTO delivery_job(team_id,kind,dedupe_key,run_at,attempts)
-SELECT id,'REMINDER',k,now()+interval '1 day',n FROM team CROSS JOIN (VALUES('future',0),('retry',1)) v(k,n)
+SELECT id,kind,k,now()+interval '1 day',n FROM team CROSS JOIN (VALUES
+    ('REMINDER','future',0),('REMINDER','retry',1),('SEAT_OFFER','delayed-offer',0)) v(kind,k,n)
 WHERE public_key='south';
 INSERT INTO telegram_inbox(update_id,kind,status,processed_at) VALUES(1,'setup','DONE',now());
 INSERT INTO telegram_setup_hint(update_id,chat_id,reason) VALUES(1,-45002,'BOT_RIGHTS');
@@ -116,6 +117,7 @@ if sql <infra/quarantine.sql >/dev/null 2>&1; then exit 1; fi
 for pass in 1 2; do
   restored <infra/quarantine.sql >/dev/null
   [[ $(restored <<<"SELECT dedupe_key FROM delivery_job WHERE status='PENDING'") == future ]]
+  [[ $(restored <<<"SELECT status FROM delivery_job WHERE dedupe_key='delayed-offer'") == SUPERSEDED ]]
   [[ $(restored <<<"SELECT count(*) FROM delivery_job WHERE status='UNKNOWN' AND kind='REMINDER'") == 2 ]]
   [[ $(restored <<<"SELECT count(*) FROM delivery_job WHERE status='UNKNOWN' AND kind='REFRESH_PIN'") == 1 ]]
   [[ $(restored <<<"SELECT count(*) FROM telegram_setup_hint WHERE status='FAILED' AND retry_blocked") == 1 ]]
