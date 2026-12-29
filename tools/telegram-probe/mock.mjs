@@ -26,6 +26,17 @@ function validContent(body, rich) {
     && body.text.length <= 4096 && (rows === undefined || (Array.isArray(rows) && validButtons(rows)));
 }
 
+// The shared E2E mock still supports the old delivery worker until #116.
+export function startProbeMock(port = 0) {
+  return startMock(port, {
+    handle(method) {
+      if (["pinChatMessage", "unpinChatMessage", "unpinAllChatMessages"].includes(method)) {
+        return { ok: false, error_code: 403, description: "pinning is disabled" };
+      }
+    },
+  });
+}
+
 export async function startMock(port = 0, options = {}) {
   const calls = [];
   const messages = new Map();

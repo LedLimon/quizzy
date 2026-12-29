@@ -34,6 +34,13 @@ export function makeGames(count) {
   });
 }
 
+export function makeOversizedGames() {
+  const games = makeGames(14);
+  const title = "А".repeat(richTextLimit);
+  games[0] = { ...games[0], title, shortTitle: title };
+  return games;
+}
+
 export function appLink(bot, app, key = teamKey) {
   if (!/^[a-z\d_]{5,32}$/i.test(bot) || !/^[a-z\d_]{3,30}$/i.test(app)
       || !/^[a-z\d_-]{1,64}$/i.test(key)) {
@@ -70,7 +77,7 @@ export function schedule(mode, games, url) {
   const lines = compact ? games.map(game => gameLine(game, true)) : fullLines;
   const length = measure(lines);
   if (length > limit || (mode === "rich" && 2 * games.length + 2 > richBlockLimit)) {
-    throw new Error("Расписание не помещается. Уменьшите период и повторите предпросмотр.");
+    throw new Error("Подборка не помещается в одно сообщение. Выберите меньше игр и повторите предпросмотр.");
   }
 
   const appButton = [{ text: "Открыть расписание", url }];
@@ -103,18 +110,33 @@ export function reminder(chatId, game) {
 
 export async function publish(api, chatId, mode, view) {
   const method = mode === "rich" ? "sendRichMessage" : "sendMessage";
-  const message = await api(method, { chat_id: chatId, ...view.payload });
-  await api("pinChatMessage", { chat_id: chatId, message_id: message.message_id, disable_notification: true });
-  return message;
+  return api(method, { chat_id: chatId, ...view.payload });
+}
+
+export function createSession(api, chatId, mode, url) {
+  const publications = new Map();
+  return {
+    async send(games) {
+      const view = schedule(mode, games, url);
+      const message = await publish(api, chatId, mode, view);
+      publications.set(message.message_id, games);
+      return { message, view };
+    },
+    click(query) {
+      const messageId = query.message?.message_id;
+      const games = publications.get(messageId) ?? [];
+      return handleCallback(api, query, chatId, messageId, mode, games, url);
+    },
+  };
 }
 
 export async function handleCallback(api, query, chatId, messageId, mode, games, url) {
   const [action, gameId, extra] = (query.data ?? "").split(":");
   const game = games.find(candidate => candidate.id === gameId);
   const answer = text => api("answerCallbackQuery", { callback_query_id: query.id, text });
-  if (query.message?.chat.id !== chatId || query.message.message_id !== messageId
+  if (query.message?.chat?.id !== chatId || query.message.message_id !== messageId
       || !game || extra !== undefined || !["j", "l"].includes(action)) {
-    await answer("Кнопка устарела. Откройте текущий закреп.");
+    await answer("Кнопка устарела. Откройте расписание в Mini App.");
     return;
   }
 
