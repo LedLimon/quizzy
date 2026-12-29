@@ -41,6 +41,14 @@ func seedLineup(t *testing.T, s gameFixture, id string) {
 		SELECT team_id,id,k,k||id FROM game CROSS JOIN unnest(ARRAY['BOOK_NOW','LOW_ROSTER']) k WHERE id=$1`, id)
 }
 
+const pendingOffer = "00000000-0000-4000-8000-000000000120"
+
+func seedOffer(t *testing.T, s gameFixture, id string) {
+	t.Helper()
+	execGameSQL(t, s, "UPDATE game SET capacity=3 WHERE id=$1", id)
+	execGameSQL(t, s, "UPDATE registration SET seat_offer_id=$2,seat_offered_at=now() WHERE game_id=$1 AND queue_seq=4", id, pendingOffer)
+}
+
 func assertClosed(t *testing.T, s gameFixture, id string) {
 	t.Helper()
 	checkLifecycle(t, s, "SELECT count(seat_offer_id)=0 FROM registration WHERE game_id=$1", id)
@@ -64,7 +72,13 @@ func assertClosed(t *testing.T, s gameFixture, id string) {
 	_, leave := svc.Leave(ctx, roster.LeaveCommand{Command: cmd(peter), RegistrationID: registration})
 	_, remove := svc.Leave(ctx, roster.LeaveCommand{Command: cmd(testutil.Dima), RegistrationID: registration, Reason: "OTHER"})
 	_, limit := svc.ChangeLimits(ctx, roster.LimitsCommand{Command: cmd(testutil.Dima), ExpectedVersion: 2, Capacity: 6, WaitlistEnabled: true})
-	for _, err := range []error{join, leave, remove, limit} {
+	_, answer := svc.AnswerOffer(ctx, roster.AnswerCommand{
+		OfferCommand: roster.OfferCommand{Command: cmd(peter), OfferID: pendingOffer}, Answer: "ACCEPT"})
+	_, pass := svc.PassOffer(ctx, roster.OfferCommand{Command: cmd(testutil.Dima), OfferID: pendingOffer})
+	if items, err := svc.SeatOffers(ctx, cmd(testutil.Dima)); err != nil || len(items) != 0 {
+		t.Fatalf("offers after freeze: %+v %v", items, err)
+	}
+	for _, err := range []error{join, leave, remove, limit, answer, pass} {
 		if !errors.Is(err, roster.ErrClosed) {
 			t.Fatalf("registration mutation after freeze: %v", err)
 		}
@@ -130,8 +144,7 @@ func TestGameLifecycleStartRestartFinish(t *testing.T) {
 	id, start := g.ID, g.Conditions.StartsAt
 	pub := publish(t, s, confirm(preview(t, s, id), id))
 	seedLineup(t, s, id)
-	execGameSQL(t, s, "UPDATE game SET capacity=3 WHERE id=$1", id)
-	execGameSQL(t, s, "UPDATE registration SET seat_offer_id=gen_random_uuid(),seat_offered_at=now() WHERE game_id=$1 AND queue_seq=4", id)
+	seedOffer(t, s, id)
 	execGameSQL(t, s, "UPDATE app_session SET expires_at=$1", now.AddDate(0, 2, 0))
 
 	advance := func(at time.Time) {
@@ -297,6 +310,7 @@ func TestGameLifecycleRescheduleAndCancelOne(t *testing.T) {
 		AND (SELECT count(*) FROM delivery_job WHERE game_id=$1 AND kind='GAME_CHANGED')=3
 		FROM game WHERE id=$1`, id)
 
+	seedOffer(t, s, id)
 	cancel := command(`{"expectedVersion":6,"reason":"Площадка закрыта"}`)
 	if _, err := s.CancelGame(ctx, testutil.North, id, s.julia, cancel); !errors.Is(err, teams.ErrRoleRequired) {
 		t.Fatalf("unauthorized cancellation: %v", err)
@@ -309,6 +323,7 @@ func TestGameLifecycleRescheduleAndCancelOne(t *testing.T) {
 	}
 	execGameSQL(t, s, "ALTER TABLE delivery_job DROP CONSTRAINT block_pin")
 	checkLifecycle(t, s, `SELECT status='PUBLISHED' AND roster_snapshot IS NULL AND version=6
+		AND EXISTS (SELECT FROM registration WHERE game_id=$1 AND seat_offer_id IS NOT NULL)
 		AND (SELECT count(*) FROM captain_task WHERE game_id=$1 AND status='OPEN')=2
 		AND (SELECT count(*) FROM delivery_job WHERE game_id=$1 AND kind='REMINDER' AND status='PENDING')=3
 		FROM game WHERE id=$1`, id)

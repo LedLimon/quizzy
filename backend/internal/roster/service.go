@@ -86,6 +86,7 @@ const (
 	ErrLeaveRequiresCaptain Conflict = "LEAVE_REQUIRES_CAPTAIN"
 	ErrFull                 Conflict = "GAME_FULL"
 	ErrStale                Conflict = "STALE_REGISTRATION"
+	ErrStaleOffer           Conflict = "STALE_OFFER"
 	ErrVersion              Conflict = "VERSION_CONFLICT"
 	ErrCapacity             Conflict = "CAPACITY_BELOW_ROSTER"
 	ErrWaitlistNotEmpty     Conflict = "WAITLIST_NOT_EMPTY"
@@ -276,6 +277,11 @@ func (g *game) describe(ctx context.Context, tx pgx.Tx, manual bool) error {
 		if manual {
 			g.Message = "Запись снята"
 		}
+		if g.Reason == "OFFER_DECLINED" {
+			g.Message = "Приглашение отклонено"
+		} else if g.Reason == "OFFER_PASSED" {
+			g.Message = "Приглашение закрыто"
+		}
 		if g.PromotionCount() > 0 {
 			g.Message += ". Место перешло первому из резерва"
 		} else if g.Allocated() {
@@ -300,6 +306,8 @@ func (g *game) describe(ctx context.Context, tx pgx.Tx, manual bool) error {
 		default:
 			g.Message = fmt.Sprintf("Места закончились. Ты в резерве №%d", position)
 		}
+	case g.Action == "OFFER_ACCEPTED":
+		g.Message = "Место подтверждено"
 	case manual:
 		g.Message = "В составе"
 	case g.Action == "":

@@ -83,6 +83,24 @@ assert.equal(files.get("zero-score").score, 0);
 assert.equal(files.get("waitlist").registration.position, 1);
 assert.equal(files.get("last-seat").roster.mainCount, files.get("waitlist").roster.capacity);
 assert.equal(files.get("left").roster.waitingCount, 0);
+const offers = files.get("seat-offers").items;
+assert.equal(new Set(offers.map(o => o.offerId)).size, offers.length);
+assert.equal(offers[1].guestName, offers[2].guestName);
+assert.notEqual(offers[1].responsibleId, offers[2].responsibleId);
+assert.equal(offers[1].canRespond, false);
+assert.equal(offers[2].canAccept, true);
+for (const [name, offer, status] of [
+  ["offer-accepted", offers[2], "MAIN"],
+  ["offer-declined", offers[2], "LEFT"],
+  ["offer-passed", offers[0], "LEFT"],
+]) {
+  const { registration } = files.get(name);
+  assert.equal(registration.registrationId, offer.registrationId);
+  assert.equal(registration.status, status);
+}
+const validateAnswer = ajv.compile(api.components.schemas.SeatOfferAnswer);
+assert(!validateAnswer({ answer: "PASS" }));
+assert(!validateAnswer({ answer: "ACCEPT", memberId: offers[0].responsibleId }));
 assert.equal(files.get("publish").expectedPreviewVersion, files.get("preview").previewVersion);
 const preview = files.get("preview");
 const selection = files.get("preview-request").drafts;
