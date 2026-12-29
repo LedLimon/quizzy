@@ -3,6 +3,7 @@ import { canEditGameResult } from '../api/archive';
 import type { Schema } from '../api/client';
 import { booking, organizerLink, priceText, venueAddress } from './GameCard';
 import { Icon } from './Icon';
+import { GameArt } from './GameArt';
 import { ParticipantName } from './ParticipantName';
 
 type Game = Schema['Game'];
@@ -70,12 +71,17 @@ export function ArchiveCard({ game, personal, onOpen, onResults, detail, focusRe
           <time dateTime={conditions.startsAt}>{time.format(new Date(conditions.startsAt))}</time>
           <span className="archive-status" data-cancelled={cancelled}>{cancelled ? 'Игра отменена' : 'Завершена'}</span>
         </div>
-        <Heading id={`${archiveGameButtonId(game)}-title`}>
-          {onOpen ? <button className="game-title" id={archiveGameButtonId(game)} type="button" onClick={onOpen}>
-            {conditions.title}
-          </button> : conditions.title}
-        </Heading>
-        <p className="team"><Icon name="star" size={14} />{game.teamName}</p>
+        <div className="game-heading">
+          <GameArt conditions={conditions} city={game.city} />
+          <div>
+            <Heading id={`${archiveGameButtonId(game)}-title`}>
+              {onOpen ? <button className="game-title" id={archiveGameButtonId(game)} type="button" onClick={onOpen}>
+                {conditions.title}
+              </button> : conditions.title}
+            </Heading>
+            <p className="team"><Icon name="star" size={14} />{game.teamName}</p>
+          </div>
+        </div>
         {location && <p className="ticket-detail"><Icon name="map" />{location}</p>}
         <p className="ticket-detail"><Icon name="ticket" />{priceText(conditions.price)}</p>
         {cancelled && game.cancellationReason && <p className="archive-cancellation">{game.cancellationReason}</p>}

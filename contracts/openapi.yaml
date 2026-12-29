@@ -1449,6 +1449,10 @@ components:
       properties:
         gamePerPersonKopecks: {anyOf: [{type: integer, minimum: 0}, {type: 'null'}]}
         minimumPerPersonKopecks: {anyOf: [{type: integer, minimum: 0}, {type: 'null'}]}
+    GameIcon:
+      description: Иллюстрация ручной игры. Без неё приложение выбирает логотип организатора или лампочку.
+      type: string
+      enum: [bulb, timer, music, film, books, microphone]
     Conditions:
       description: >-
         Общие сведения об игре. До публикации проверить будущий старт, конец позже старта, площадку
@@ -1459,6 +1463,7 @@ components:
       required: [title, organizer, series, league, number, season, startsAt, endsAt, format, venue, address, instructions, price, organizerLimit, organizerUrl]
       properties:
         title: {type: string, minLength: 1}
+        icon: {anyOf: [{$ref: '#/components/schemas/GameIcon'}, {type: 'null'}]}
         organizer: {anyOf: [{type: string}, {type: 'null'}]}
         series: {anyOf: [{type: string}, {type: 'null'}]}
         league: {anyOf: [{type: string}, {type: 'null'}]}
@@ -1851,6 +1856,7 @@ components:
       required: [title, organizer, series, league, season, startTime, durationMinutes, venue, price, organizerLimit, captainId, defaults]
       properties:
         title: {type: string}
+        icon: {$ref: '#/components/schemas/GameIcon'}
         organizer: {type: string}
         series: {type: string}
         league: {type: string}
@@ -1891,6 +1897,9 @@ components:
           confirmedSeats: {type: 'null'}
       properties:
         title: {type: string, minLength: 1}
+        icon:
+          description: Только для ручной игры. null сбрасывает выбор, отсутствие поля при правке сохраняет его.
+          anyOf: [{$ref: '#/components/schemas/GameIcon'}, {type: 'null'}]
         organizer: {anyOf: [{type: string}, {type: 'null'}]}
         series: {anyOf: [{type: string}, {type: 'null'}]}
         league: {anyOf: [{type: string}, {type: 'null'}]}

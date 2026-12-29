@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import type { Schema } from '../api/client';
+import { GameArt, iconKeys, illustrations } from '../shared/GameArt';
+import { organizerLogo } from '../shared/organizers/logo';
 import { DraftBookingFields } from './DraftBookingFields';
 import { changedFields, domain, initialForm, priceText, readDraftBooking, readForm } from './form';
 import type { EditorData, Errors, Form } from './form';
@@ -17,6 +19,10 @@ export function GameEditor({ data, save, serverErrors, clearError }: Props) {
   const { team, templates, members, detail } = data;
   const [initial] = useState(() => initialForm(data));
   const [form, setForm] = useState(initial);
+  const [suggestion] = useState(() => detail ? 'bulb' as const : iconKeys[Math.floor(Math.random() * iconKeys.length)]);
+  const city = detail ? detail.game.city : data.city;
+  const logo = organizerLogo(form.organizer, city);
+  const selectedIcon = form.icon ?? (logo ? null : suggestion);
   const [picked, setPicked] = useState('');
   const [{ choices, places }] = useState(() => seriesChoices(data.city ?? '', {
     showPrice: true, showAddress: true, ...data.defaults,
@@ -64,7 +70,7 @@ export function GameEditor({ data, save, serverErrors, clearError }: Props) {
     setForm(next);
   }
 
-  function change(key: keyof Form, value: string | boolean) {
+  function change(key: keyof Form, value: string | boolean | null) {
     const next = { ...form, [key]: value };
     const defaults = prior?.defaults ?? template?.defaults ?? data.defaults;
     if (key === 'number' && prior && form.title === editionTitle(prior.title, form.number)) {
@@ -131,6 +137,7 @@ export function GameEditor({ data, save, serverErrors, clearError }: Props) {
       return;
     }
     const fields = detail ? changedFields(result.fields, readForm(initial, data).fields) : result.fields;
+    if (!detail) fields.icon = selectedIcon;
     if (!Object.keys(fields).length) return setErrors({ form: 'Измените хотя бы одно поле' });
     if (published) {
       setReview(fields);
@@ -153,6 +160,10 @@ export function GameEditor({ data, save, serverErrors, clearError }: Props) {
       {[previous, current].map((item, i) => <div key={i}>
         <b>{i ? 'Теперь' : 'Было'}</b>
         {'title' in review && <p>{item.title}</p>}
+        {'icon' in review && <div className="game-heading">
+          <GameArt conditions={{ organizer: item.organizer ?? null, icon: item.icon }} city={city} />
+          <span>Иконка · {item.icon ? illustrations[item.icon].label : 'По умолчанию'}</span>
+        </div>}
         {notify && <>
           <p>{when(item.startsAt!, zone)}{item.endsAt && ' — ' + when(item.endsAt, zone)}</p>
           <p>{item.format === 'ONLINE' ? 'Онлайн · ' + item.instructions : [item.venue, item.address].join(' · ')}</p>
@@ -200,6 +211,21 @@ export function GameEditor({ data, save, serverErrors, clearError }: Props) {
         <small>ТОП-ЛИГА проводит закрытые игры. Проверьте допуск команды у организатора.</small>}
       {field('title', 'Название')}
       {choice && form.organizer === quizPlease && <small>Тему выпуска можно дописать в названии, сохранив серию для избранного.</small>}
+      {!detail?.management?.catalogEventId && <fieldset className="cap-icons">
+        <legend>Иконка игры</legend>
+        {logo && <button type="button" className="cap-logo" aria-pressed={!form.icon}
+          onClick={() => change('icon', null)}>
+          <img src={logo} alt="" /> Логотип {form.organizer.trim()}
+        </button>}
+        <div className="cap-illustrations">
+          {iconKeys.map(key => <button key={key} type="button" aria-pressed={selectedIcon === key}
+            onClick={() => change('icon', key)}>
+            <img src={illustrations[key].src} alt="" />
+            {illustrations[key].label}
+          </button>)}
+        </div>
+        {issue('icon') && <p className="cap-error">{issue('icon')}</p>}
+      </fieldset>}
       {choice ? <>
         {field('number', 'Номер')}
         <div className="cap-pair">{field('day', 'Дата игры', 'date')}{field('clock', 'Время начала', 'time')}</div>

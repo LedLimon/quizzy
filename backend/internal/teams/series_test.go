@@ -17,7 +17,7 @@ func TestSeriesHistory(t *testing.T) {
 			status, note, created_at, archived_at, roster_frozen_at, roster_snapshot)
 		VALUES($1,'Игра №21','2027-01-03T16:30Z','2027-01-03T19:00Z','Europe/Moscow',
 			jsonb_build_object('format','OFFLINE','organizer','Jack Quiz','series',$3::text,
-				'venue',$4::text,'address','Адрес','number','21','organizerUrl','https://example.org/secret',
+				'venue',$4::text,'address','Адрес','number','21','organizerUrl','https://example.org/secret','icon','timer',
 				'price','{"unit":"PER_PERSON","amountKopecks":72000,"extra":null,"sourceText":null}'::jsonb),
 			3,6,9,false,'2027-01-03T14:30Z','{"localTime":"11:30","twoHoursBefore":true,"dayBefore":false}',
 			$2,'секрет',now()-$5::int*interval '1 day',
@@ -44,7 +44,7 @@ func TestSeriesHistory(t *testing.T) {
 		t.Fatal(body)
 	}
 	g := list.History[0]
-	if g.Title != "Игра" || g.Venue.Name != "Второй" || g.StartTime != "19:30" || *g.DurationMinutes != 150 ||
+	if g.Title != "Игра" || g.Icon == nil || *g.Icon != "timer" || g.Venue.Name != "Второй" || g.StartTime != "19:30" || *g.DurationMinutes != 150 ||
 		g.Defaults.MinToBook != 3 || g.Defaults.Capacity != 6 || *g.OrganizerLimit != 9 ||
 		*g.Defaults.DeadlineMinutesBeforeStart != 120 || g.Defaults.WaitlistEnabled ||
 		!g.Defaults.Reminders.TwoHoursBefore || !strings.Contains(string(g.Price), "72000") {

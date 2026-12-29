@@ -59,6 +59,7 @@ export function initialForm({ team, defaults, detail, members }: EditorData, tem
   return {
     ...emptyDraftBooking, bookingConfirmed, confirmedSeats: bookingConfirmed ? String(game.confirmedSeats ?? '') : '',
     templateKey: template?.key ?? '', title: c?.title ?? previous?.title ?? '',
+    icon: c?.icon ?? previous?.icon ?? null,
     organizer: c?.organizer ?? previous?.organizer ?? template?.organizer ?? '', series: c?.series ?? previous?.series ?? template?.series ?? '',
     league: c?.league ?? previous?.league ?? template?.league ?? '', number: c?.number ?? '', season: c?.season ?? previous?.season ?? '',
     day: '', clock: previous?.startTime ?? '',
@@ -149,7 +150,7 @@ export function readForm(f: Form, data: EditorData) {
   };
   if (price.extra && !price.extra.description) errors.description = 'Поясните доплату';
   const fields: Schema['GameFields'] = {
-    title: f.title.trim(), organizer: text(f.organizer), series: text(f.series), league: text(f.league),
+    title: f.title.trim(), icon: f.icon, organizer: text(f.organizer), series: text(f.series), league: text(f.league),
     number: text(f.number), season: text(f.season), startsAt: startsAt ?? undefined, endsAt,
     format: f.format === 'UNKNOWN' ? undefined : f.format,
     venue: f.format === 'ONLINE' ? null : text(f.venue), address: f.format === 'ONLINE' ? null : text(f.address),

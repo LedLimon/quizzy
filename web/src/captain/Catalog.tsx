@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Client, Schema } from '../api/client';
+import { GameArt } from '../shared/GameArt';
 import { DraftBookingFields } from './DraftBookingFields';
 import { domain, emptyDraftBooking, priceText, readDraftBooking } from './form';
 import type { DraftBookingForm } from './form';
@@ -170,8 +171,13 @@ export function Catalog({ api, team, settings, games, weeks, accessError, add, m
         });
         return <article className="cap-panel cap-game" key={id}>
           <small>{when(c.startsAt, event.timeZone)} · {event.timeZone}{event.favorite && ' · Избранное'}</small>
-          <h3>{editionTitle(c.title, c.number)}</h3>
-          <p>{[c.organizer, c.series, c.league].filter(Boolean).join(' · ')}</p>
+          <div className="game-heading">
+            <GameArt conditions={c} city={filters.city} />
+            <div>
+              <h3>{editionTitle(c.title, c.number)}</h3>
+              <p>{[c.organizer, c.series, c.league].filter(Boolean).join(' · ')}</p>
+            </div>
+          </div>
           <p>{c.format === 'ONLINE' ? ['Онлайн', c.instructions].filter(Boolean).join(' · ') :
             [c.format === 'OFFLINE' && 'Очно', c.venue, c.address].filter(Boolean).join(' · ')}</p>
           <p>{priceText(c.price)}{c.organizerLimit && ' · До ' + c.organizerLimit + ' игроков'}</p>

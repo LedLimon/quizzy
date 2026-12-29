@@ -34,6 +34,7 @@ func invalidField(field, message string) error {
 // keeps the season label separate from the local calendar date of StartsAt.
 type Description struct {
 	Organizer    *string `json:"organizer"`
+	Icon         *string `json:"icon,omitempty"`
 	Series       *string `json:"series"`
 	League       *string `json:"league"`
 	Number       *string `json:"number"`
@@ -149,6 +150,21 @@ func (d *draft) apply(data json.RawMessage, creating bool) (map[string]json.RawM
 	}
 	for key, value := range updates {
 		switch key {
+		case "icon":
+			if present(value) {
+				if d.CatalogEventID != nil {
+					return nil, invalidField("fields.icon", "Для игры из афиши используется логотип организатора")
+				}
+				var icon string
+				if json.Unmarshal(value, &icon) != nil {
+					return nil, invalidField("fields.icon", "Выбери иконку из списка")
+				}
+				switch icon {
+				case "bulb", "timer", "music", "film", "books", "microphone":
+				default:
+					return nil, invalidField("fields.icon", "Выбери иконку из списка")
+				}
+			}
 		case "bookingStatus", "confirmedSeats", "acceptBelowMinimum":
 			if d.Status == "PUBLISHED" {
 				return nil, invalidField("fields."+key, "После публикации меняй бронь отдельной командой")
