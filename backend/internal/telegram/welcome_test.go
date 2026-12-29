@@ -351,4 +351,19 @@ func TestWelcome(t *testing.T) {
 	if len(buttons["-6"]) != 1 || len(edits["-6"]) != 1 || edits["-6"][0] != "71 "+connected("-6") {
 		t.Fatal("did not reuse the welcome after a permission change")
 	}
+
+	// With two workers the new join can finish before the preceding
+	// removal. The explicit left -> administrator transition is sufficient
+	// to retire the previous invitation, even when its send was uncertain.
+	rejoin := strings.Replace(change(40, -4, 103, "group", admin), `"new_chat_member"`,
+		`"old_chat_member":{"user":{"id":42,"is_bot":true},"status":"left"},"new_chat_member"`, 1)
+	process(rejoin)
+	process(change(39, -4, 102, "group", removed))
+	save(rejoin)
+	step(false)
+	if len(buttons["-4"]) != 2 || buttons["-4"][0] == buttons["-4"][1] {
+		t.Fatal("late removal hid the new membership")
+	}
+	process(press(41, -4, 72, 1, buttons["-4"][1]))
+	expect(41, setupHints["CONNECTED"])
 }

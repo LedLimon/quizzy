@@ -53,9 +53,10 @@ func (s Updates) prepareBotChange(ctx context.Context, id int64, e event) (opera
 		if err != nil || !current {
 			return err
 		}
-		if e.Removed {
-			if _, err := tx.Exec(ctx, `UPDATE telegram_setup_hint SET welcome_key=NULL
-				WHERE chat_id=$1 AND welcome_key IS NOT NULL`, e.ChatID); err != nil {
+		if e.ResetWelcome {
+			if _, err := tx.Exec(ctx, `UPDATE telegram_setup_hint SET welcome_key=NULL, retry_blocked=true,
+				status=CASE WHEN status='PENDING' THEN 'FAILED' ELSE status END
+				WHERE chat_id=$1 AND welcome_key IS NOT NULL AND status<>'FAILED'`, e.ChatID); err != nil {
 				return err
 			}
 		}
@@ -87,7 +88,7 @@ func currentWelcome(ctx context.Context, db interface {
 		AND NOT EXISTS (SELECT FROM team WHERE chat_id=$1)
 		AND NOT EXISTS (SELECT FROM telegram_inbox i JOIN telegram_unbound_bot b ON b.chat_id=$1
 			WHERE i.kind='bot' AND i.status<>'DONE' AND (i.payload->>'ChatID')::bigint=$1
-				AND i.payload->>'Removed'='true'
+				AND i.payload->>'ResetWelcome'='true'
 				AND ((i.payload->>'Date')::bigint,i.update_id)>(b.event_time,b.update_id))`,
 		e.ChatID, e.MessageID, key).Scan(&valid)
 	return valid, err

@@ -12,11 +12,11 @@ CREATE UNIQUE INDEX telegram_current_welcome ON telegram_setup_hint(chat_id)
     WHERE welcome_key IS NOT NULL AND status <> 'FAILED';
 CREATE INDEX telegram_setup_edit_retry ON telegram_setup_hint(updated_at)
     WHERE status = 'UNKNOWN' AND edit_message_id IS NOT NULL;
-CREATE INDEX telegram_inbox_bot_removals ON telegram_inbox(update_id)
-    WHERE kind = 'bot' AND status <> 'DONE' AND payload->>'Removed' = 'true';
+CREATE INDEX telegram_inbox_bot_transitions ON telegram_inbox(update_id)
+    WHERE kind = 'bot' AND status <> 'DONE' AND payload->>'ResetWelcome' = 'true';
 
 -- +goose Down
-DROP INDEX telegram_inbox_bot_removals;
+DROP INDEX telegram_inbox_bot_transitions;
 DROP INDEX telegram_setup_edit_retry;
 DROP INDEX telegram_current_welcome;
 DELETE FROM telegram_setup_hint WHERE reason = 'WELCOME';
