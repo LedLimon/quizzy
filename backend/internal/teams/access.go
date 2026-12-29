@@ -51,6 +51,7 @@ type Membership struct {
 	CanChangeRoles bool   `json:"canChangeRoles"`
 	CanDisconnect  bool   `json:"canDisconnect"`
 	chatID         int64
+	version        int64
 }
 
 // VerifiedForChat prevents reusing a membership check across a group migration.

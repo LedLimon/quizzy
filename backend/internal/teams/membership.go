@@ -14,6 +14,7 @@ import (
 type setupCandidate struct {
 	memberID *string
 	version  int64
+	hasEvent bool
 }
 
 func readCandidate(ctx context.Context, db interface {
@@ -21,13 +22,13 @@ func readCandidate(ctx context.Context, db interface {
 }, chatID, actorID int64) (setupCandidate, error) {
 	var c setupCandidate
 	err := db.QueryRow(ctx, `
-		SELECT m.id, coalesce(m.version, r.revision, 0)
+		SELECT m.id, coalesce(m.version, r.revision, 0), m.member_event_at IS NOT NULL
 		FROM (SELECT $1::bigint AS chat_id) c
 		LEFT JOIN telegram_unbound_membership r USING (chat_id)
 		LEFT JOIN team t USING (chat_id)
 		LEFT JOIN app_user u ON u.telegram_user_id = $2
 		LEFT JOIN team_member m ON m.team_id = t.id AND m.user_id = u.id`,
-		chatID, actorID).Scan(&c.memberID, &c.version)
+		chatID, actorID).Scan(&c.memberID, &c.version, &c.hasEvent)
 	return c, err
 }
 
@@ -68,6 +69,24 @@ func deactivateMember(ctx context.Context, tx pgx.Tx, chatID int64, memberID str
 	return queue.Depart(ctx, tx, memberID, checked.Add(time.Microsecond))
 }
 
+// A negative Bot API reply races the very first page in either order.
+// Under the chat lock, deactivate a concurrently discovered row or leave
+// a cursor to exclude it from later pages. A real join in the same second
+// has a nonnegative update ID and can supersede this observation.
+func absentOnFirstContact(ctx context.Context, tx pgx.Tx, chatID, userID int64, checked time.Time) error {
+	if _, err := advanceUnbound(ctx, tx, chatID); err != nil {
+		return err
+	}
+	current, err := readCandidate(ctx, tx, chatID, userID)
+	if err != nil {
+		return err
+	}
+	if current.memberID != nil {
+		return deactivateMember(ctx, tx, chatID, *current.memberID, 0, checked, true)
+	}
+	return recordDeparture(ctx, tx, chatID, userID, checked.Unix(), -1)
+}
+
 // A return also proves a departure, even if "left" arrives later.
 func MembershipChange(ctx context.Context, tx pgx.Tx, chatID, userID, date, updateID int64, joined bool) error {
 	return membershipTransaction(ctx, tx, func(sub pgx.Tx) error {
@@ -83,25 +102,55 @@ func MemberJoined(ctx context.Context, tx pgx.Tx, chatID, date, updateID int64, 
 	})
 }
 
-func membershipChange(ctx context.Context, tx pgx.Tx, chatID, userID, date, updateID int64, joined bool, name string) error {
-	// Serialize with first setup, which may not have inserted a member yet.
+// LockMembership orders webhook acceptance and dispatch with imports and
+// grants on the current chat, including late updates on the retired alias.
+func LockMembership(ctx context.Context, tx pgx.Tx, chatID int64) (int64, error) {
 	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", chatID); err != nil {
+		return 0, err
+	}
+	var current int64
+	var locked bool
+	err := tx.QueryRow(ctx, `SELECT new_chat_id,pg_try_advisory_xact_lock(new_chat_id)
+		FROM telegram_chat_migration WHERE old_chat_id=$1`, chatID).Scan(&current, &locked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return chatID, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if !locked {
+		// Waiting here can invert LockMigration's two-chat lock order.
+		// Let Telegram or the inbox retry the retired alias instead.
+		return 0, ErrUnavailable
+	}
+	return current, nil
+}
+
+func membershipChange(ctx context.Context, tx pgx.Tx, chatID, userID, date, updateID int64, joined bool, name string) error {
+	current, err := LockMembership(ctx, tx, chatID)
+	if err != nil {
 		return err
 	}
 	var memberID string
 	var previous, revokedBefore *time.Time
 	var previousID *int64
 	var previousJoin *bool
-	err := tx.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		SELECT m.id, m.member_event_at, m.member_update_id, m.member_event_joined, m.revoked_before
 		FROM team_member m JOIN team t ON t.id = m.team_id JOIN app_user u ON u.id = m.user_id
 		WHERE (t.chat_id = $1 OR t.migrated_from_chat_id = $1) AND u.telegram_user_id = $2
 		FOR UPDATE OF m`, chatID, userID).Scan(&memberID, &previous, &previousID, &previousJoin, &revokedBefore)
 	if errors.Is(err, pgx.ErrNoRows) {
-		if _, err = advanceUnbound(ctx, tx, chatID); err != nil {
+		if _, err = advanceUnbound(ctx, tx, current); err != nil {
 			return err
 		}
-		if err := unrecognizedMember(ctx, tx, chatID, userID, date, updateID, joined, name); err != nil {
+		if !joined {
+			return recordDeparture(ctx, tx, current, userID, date, updateID)
+		}
+		if current != chatID {
+			return nil // Never discover members on a retired alias.
+		}
+		if err := discoverJoin(ctx, tx, chatID, userID, date, updateID, name); err != nil {
 			return err
 		}
 		// In the interval before the migration message, a supergroup can

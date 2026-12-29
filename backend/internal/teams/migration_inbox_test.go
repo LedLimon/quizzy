@@ -1,6 +1,7 @@
 package teams_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http/httptest"
@@ -58,6 +59,13 @@ func TestMigrationInbox(t *testing.T) {
 		post(t, 12, command(-101))
 		step(t, true)
 		temp := f.scalar(t, "SELECT id FROM team WHERE chat_id=-101")
+		temporary := f.snapshot(t, -101)
+		if err := temporary.Save(ctx, f.pool, []teams.Participant{{ID: 91, Name: "Из временного списка"}}); err != nil {
+			t.Fatal(err)
+		}
+		f.apply(t, func(ctx context.Context, tx pgx.Tx) error {
+			return teams.MembershipChange(ctx, tx, -101, 92, f.sessions.Now().Unix(), 9, false)
+		})
 		post(t, 11, move(northChat, -101))
 		step(t, true)
 		post(t, 10, fmt.Sprintf(`{"chat":{"id":%d,"type":"group"},"migrate_to_chat_id":-101}`, northChat))
@@ -71,6 +79,15 @@ func TestMigrationInbox(t *testing.T) {
 			AND NOT EXISTS(SELECT FROM delivery_job WHERE team_id=$1)
 			AND NOT EXISTS(SELECT FROM team_member WHERE team_id=$1)`, temp, northChat)
 		check(t, "SELECT count(*)=3 AND bool_and(status='DONE') FROM telegram_inbox WHERE update_id BETWEEN 10 AND 12")
+		if err := temporary.Save(ctx, f.pool, []teams.Participant{{ID: 93, Name: "Поздняя страница"}}); !errors.Is(err, teams.ErrNotFound) {
+			t.Fatalf("stale destination page: %v", err)
+		}
+		if err := f.snapshot(t, -101).Save(ctx, f.pool, []teams.Participant{{ID: 92, Name: "Вышел"}}); err != nil {
+			t.Fatal(err)
+		}
+		for _, user := range []int64{91, 92, 93} {
+			f.checkActive(t, user, "0")
+		}
 	})
 
 	t.Run("processing lease reserves both chats and invalidates a prepared grant", func(t *testing.T) {

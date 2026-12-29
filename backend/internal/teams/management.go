@@ -56,6 +56,11 @@ func (m Manager) teamAttempt(ctx context.Context, teamID string, action Action, 
 				return err
 			}
 			if action == ChangeRoles {
+				// Take the chat lock before any team/member row, in the same
+				// order as migration reservations and membership events.
+				if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", member.chatID); err != nil {
+					return err
+				}
 				// Keep the chat binding stable against migration and /setup.
 				// A Join holding the target member must still be able to
 				// update team.schedule_revision before releasing that member.
@@ -73,9 +78,9 @@ func (m Manager) teamAttempt(ctx context.Context, teamID string, action Action, 
 			return ErrNotFound
 		}
 		err = tx.QueryRow(ctx, `
-			SELECT role FROM team_member
+			SELECT role, version FROM team_member
 			WHERE team_id = $1 AND id = $2 AND user_id = $3 AND active FOR SHARE`,
-			member.TeamID, member.MemberID, m.UserID).Scan(&member.Role)
+			member.TeamID, member.MemberID, m.UserID).Scan(&member.Role, &member.version)
 		if err != nil {
 			return lookupError(err)
 		}

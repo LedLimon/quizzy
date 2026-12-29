@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/LedLimon/quizzy/backend/internal/teams"
 	"github.com/LedLimon/quizzy/backend/internal/testutil"
@@ -33,10 +34,51 @@ func TestRoleGrantDuringLookup(t *testing.T) {
 		f.exec(t, "UPDATE team_member SET version=version+1 WHERE id=$1", f.juliaID)
 	}
 	checkError(t, gameCall(f.admin, "PATCH", path, uuid.NewString(), body), 409, "VERSION_CONFLICT")
+	grant := func() {
+		t.Helper()
+		checkError(t, gameCall(f.admin, "PATCH", path+"/"+f.peterID, uuid.NewString(), `{"role":"ADMIN","expectedVersion":1}`), 409, "VERSION_CONFLICT")
+	}
+	during = func() {
+		// The supergroup won the setup race. Attaching its old chat
+		// changes the binding without changing the team or destination ID.
+		ctx := t.Context()
+		if err := pgx.BeginFunc(ctx, f.pool, func(tx pgx.Tx) error {
+			return teams.MigrateChat(ctx, tx, -77, -1000000000001)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	grant()
+	during = func() {
+		// Revocation followed by a new grant is a different authorization.
+		f.exec(t, "UPDATE team_member SET role='PLAYER', version=version+1 WHERE id=$1", f.adminID)
+		f.exec(t, "UPDATE team_member SET role='ADMIN', version=version+1 WHERE id=$1", f.adminID)
+	}
+	grant()
+	for _, user := range []int64{5000000005, 5000000008} {
+		during = func() {
+			// A webhook accepted on the old alias may still await dispatch.
+			f.exec(t, `INSERT INTO telegram_inbox(update_id,kind,payload) VALUES ($1,'depart',
+				jsonb_build_object('UserID',$1::bigint,'ChatID',-77,'Date',$2::bigint))`, user, f.now.Unix())
+		}
+		grant()
+		f.exec(t, "DELETE FROM telegram_inbox WHERE update_id=$1", user)
+	}
+	during = func() {
+		ctx := t.Context()
+		if err := pgx.BeginFunc(ctx, f.pool, func(tx pgx.Tx) error {
+			return teams.MembershipChange(ctx, tx, -77, 5000000008, f.now.Unix(), 55, false)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	grant()
+	f.check(t, "SELECT NOT active FROM team_member WHERE id=$1", f.peterID)
 	during = func() {
 		f.exec(t, "UPDATE team_member SET role='PLAYER', version=version+1 WHERE id=$1", f.adminID)
 	}
-	checkError(t, gameCall(f.admin, "PATCH", path+"/"+f.peterID, uuid.NewString(), `{"role":"ADMIN","expectedVersion":1}`), 403, "ROLE_REQUIRED")
+	f.exec(t, "UPDATE team_member SET active=true,version=version+1 WHERE id=$1", f.peterID)
+	checkError(t, gameCall(f.admin, "PATCH", path+"/"+f.peterID, uuid.NewString(), `{"role":"ADMIN","expectedVersion":3}`), 403, "ROLE_REQUIRED")
 	f.check(t, `SELECT bool_and(role='PLAYER') AND NOT EXISTS(SELECT FROM audit_log WHERE action='ROLE_CHANGED')
 		FROM team_member WHERE id IN ($1,$2)`, f.juliaID, f.peterID)
 }

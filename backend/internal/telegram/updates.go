@@ -198,13 +198,17 @@ func (s Updates) save(ctx context.Context, u update) error {
 				AND i.callback_answer IS NOT NULL`, *u.ID, payload, hash[:])
 		return err
 	}
-	if kind == "migrate" {
+	if kind == "migrate" || kind == "depart" || kind == "join" {
 		return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 			tag, err := tx.Exec(ctx, insert, *u.ID, kind, payload)
 			if err != nil || tag.RowsAffected() == 0 {
 				return err
 			}
-			return teams.LockMigration(ctx, tx, e.ChatID, e.NewChatID)
+			if kind == "migrate" {
+				return teams.LockMigration(ctx, tx, e.ChatID, e.NewChatID)
+			}
+			_, err = teams.LockMembership(ctx, tx, e.ChatID)
+			return err
 		})
 	}
 	_, err = s.Pool.Exec(ctx, insert, *u.ID, kind, payload)

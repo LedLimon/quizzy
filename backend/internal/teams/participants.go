@@ -17,12 +17,16 @@ type Participant struct {
 
 // The chat lock orders these events with page commits. A late join cannot
 // overtake a departure, even when both occurred in the same second.
-func unrecognizedMember(ctx context.Context, tx pgx.Tx, chatID, userID, date, updateID int64, joined bool, name string) error {
-	if !joined {
-		_, err := tx.Exec(ctx, `INSERT INTO telegram_member_departure AS d
-			SELECT id,$2,$3,$4 FROM team WHERE chat_id=$1 AND status='ACTIVE'
-			ON CONFLICT (team_id,telegram_user_id) DO UPDATE SET event_time=$3,update_id=$4
-			WHERE (d.event_time,d.update_id)<($3,$4)`, chatID, userID, date, updateID)
+func recordDeparture(ctx context.Context, tx pgx.Tx, chatID, userID, date, updateID int64) error {
+	_, err := tx.Exec(ctx, `INSERT INTO telegram_member_departure AS d VALUES ($1,$2,$3,$4)
+		ON CONFLICT (chat_id,telegram_user_id) DO UPDATE SET event_time=$3,update_id=$4
+		WHERE (d.event_time,d.update_id)<($3,$4)`, chatID, userID, date, updateID)
+	return err
+}
+
+func discoverJoin(ctx context.Context, tx pgx.Tx, chatID, userID, date, updateID int64, name string) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM telegram_member_departure WHERE chat_id=$1 AND telegram_user_id=$2
+		AND (event_time,update_id)<($3,$4)`, chatID, userID, date, updateID); err != nil {
 		return err
 	}
 	if name == "" {
@@ -36,15 +40,11 @@ func unrecognizedMember(ctx context.Context, tx pgx.Tx, chatID, userID, date, up
 	if err != nil {
 		return err
 	}
-	if _, err = tx.Exec(ctx, `DELETE FROM telegram_member_departure WHERE team_id=$1 AND telegram_user_id=$2
-		AND (event_time,update_id)<($3,$4)`, teamID, userID, date, updateID); err != nil {
-		return err
-	}
 	at := time.Unix(date, 0)
 	if err := discover(ctx, tx, teamID, at, []Participant{{ID: userID, Name: name}}); err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `UPDATE team_member m SET member_event_at=$3,member_update_id=$4,member_event_joined=true
+	_, err = tx.Exec(ctx, `UPDATE team_member m SET member_event_at=$3,member_update_id=$4,member_event_joined=true,verified_at=$3
 		FROM app_user u WHERE m.user_id=u.id AND m.team_id=$1 AND u.telegram_user_id=$2
 		AND m.discovered AND m.member_event_at IS NULL`, teamID, userID, at, updateID)
 	return err
@@ -107,15 +107,17 @@ func discover(ctx context.Context, tx pgx.Tx, teamID string, at time.Time, page 
 	}
 	const candidates = ` FROM unnest($2::bigint[], $3::text[]) AS p(id,name)
 		WHERE NOT EXISTS (SELECT FROM telegram_member_departure d
-			WHERE d.team_id=$1 AND d.telegram_user_id=p.id)`
+			JOIN team t ON t.chat_id=d.chat_id WHERE t.id=$1 AND d.telegram_user_id=p.id)`
 	// Separate statements also see a concurrent first login after waiting
 	// on app_user's unique key. Acquire those keys in deterministic order.
 	if _, err := tx.Exec(ctx, `INSERT INTO app_user(telegram_user_id,name)
 		SELECT p.id,p.name`+candidates+` ORDER BY p.id ON CONFLICT DO NOTHING`, teamID, ids, names); err != nil {
 		return err
 	}
+	// A listing may predate a delayed leave. Only a live check or a named
+	// join can establish verified presence after that break.
 	_, err := tx.Exec(ctx, `INSERT INTO team_member(team_id,user_id,display_name,verified_at,joined_at,discovered)
-		SELECT $1,u.id,p.name,$4,$4,true FROM (SELECT *`+candidates+`) p
+		SELECT $1,u.id,p.name,'epoch',$4,true FROM (SELECT *`+candidates+`) p
 		JOIN app_user u ON u.telegram_user_id=p.id
 		ON CONFLICT (team_id,user_id) DO NOTHING`, teamID, ids, names, at)
 	return err

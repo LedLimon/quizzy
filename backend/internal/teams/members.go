@@ -106,7 +106,8 @@ func (m Manager) SetCaptains(ctx context.Context, teamID string, cmd Command) ([
 func roleCommand[T any](ctx context.Context, m Manager, teamID, operation string, cmd Command,
 	parse func(fields) ([]roleChange, error), result func([]Member) T) (T, error) {
 	var zero T
-	var chatID int64
+	var admin Membership
+	var origin int64
 	var targets []memberRef
 	verified := make(map[string]time.Time)
 	check := errors.New("check role recipients")
@@ -117,20 +118,24 @@ func roleCommand[T any](ctx context.Context, m Manager, teamID, operation string
 			if err != nil {
 				return zero, err
 			}
-			if _, err := chatOrigin(ctx, tx, actor.chatID); err != nil {
+			currentOrigin, err := chatOrigin(ctx, tx, actor.chatID)
+			if err != nil {
 				return zero, ErrUnavailable
 			}
-			if chatID == 0 {
+			if admin.MemberID == "" {
 				targets, err = roleRecipients(ctx, tx, actor.TeamID, edits, batch)
 				if err != nil {
 					return zero, err
 				}
 				if len(targets) > 0 {
-					chatID = actor.chatID
+					admin, origin = actor, currentOrigin
 					return zero, check
 				}
-			} else if !actor.VerifiedForChat(chatID) {
+			} else if !actor.VerifiedForChat(admin.chatID) || origin != currentOrigin ||
+				admin.MemberID != actor.MemberID || admin.version != actor.version {
 				return zero, ErrVersion
+			} else if err := checkPendingMembership(ctx, tx, actor, origin, targets); err != nil {
+				return zero, err
 			}
 			items := make([]Member, 0, len(edits))
 			for _, e := range edits {
@@ -149,14 +154,14 @@ func roleCommand[T any](ctx context.Context, m Manager, teamID, operation string
 	}
 	for _, target := range targets {
 		checked := m.Access.Now()
-		present, err := m.Access.Members.IsMember(ctx, chatID, target.TelegramID)
+		present, err := m.Access.Members.IsMember(ctx, admin.chatID, target.TelegramID)
 		if err != nil {
 			return zero, ErrUnavailable
 		}
 		if !present {
 			// A definitive departure is independent of the rejected role command.
 			err := membershipTransaction(ctx, m.Access.Pool, func(tx pgx.Tx) error {
-				return deactivateMember(ctx, tx, chatID, target.ID, target.Version, checked, true)
+				return deactivateMember(ctx, tx, admin.chatID, target.ID, target.Version, checked, true)
 			})
 			if err != nil {
 				return zero, err
@@ -166,6 +171,31 @@ func roleCommand[T any](ctx context.Context, m Manager, teamID, operation string
 		verified[target.ID] = checked
 	}
 	return run()
+}
+
+// A webhook accepted during getChatMember may not have advanced the member
+// version yet. Only events for the approver or a recipient block a grant.
+func checkPendingMembership(ctx context.Context, tx pgx.Tx, admin Membership, origin int64, targets []memberRef) error {
+	ids := []string{admin.MemberID}
+	for _, target := range targets {
+		ids = append(ids, target.ID)
+	}
+	var pending bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (
+		SELECT FROM telegram_inbox i
+		JOIN app_user u ON u.telegram_user_id=(i.payload->>'UserID')::bigint
+		JOIN team_member m ON m.user_id=u.id
+		WHERE i.kind IN ('join','depart') AND i.status<>'DONE'
+			AND (i.payload->>'ChatID') IN ($1::bigint::text,$2::bigint::text)
+			AND m.team_id=$3 AND m.id=ANY($4::uuid[]))`,
+		admin.chatID, origin, admin.TeamID, ids).Scan(&pending)
+	if err != nil {
+		return err
+	}
+	if pending {
+		return ErrVersion
+	}
+	return nil
 }
 
 func roleRecipients(ctx context.Context, tx pgx.Tx, teamID string, edits []roleChange, batch bool) ([]memberRef, error) {
@@ -203,7 +233,7 @@ func (m Manager) setRole(ctx context.Context, tx pgx.Tx, teamID string, edit rol
 			SELECT id, display_name, role, version FROM team_member
 			WHERE team_id = $1 AND id = $2 AND active FOR UPDATE`, teamID, memberID).
 		Scan(&target.MemberID, &target.DisplayName, &target.Role, &target.Version)
-	if captainsOnly && errors.Is(err, pgx.ErrNoRows) {
+	if (captainsOnly || !verified.IsZero()) && errors.Is(err, pgx.ErrNoRows) {
 		return Member{}, ErrVersion
 	}
 	if err != nil {
