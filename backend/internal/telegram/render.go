@@ -196,7 +196,8 @@ func pinCallbackID(id string) (string, error) {
 func pinActions(game PinGame, id string, entry pinEntry, format PinFormat) []PinButton {
 	var buttons []PinButton
 	join, leave := "Записаться", "Выписаться"
-	if game.ReserveEnabled && len(game.Main) >= game.Capacity {
+	// Match roster.Join: a pending offer still appears in the reserve.
+	if game.ReserveEnabled && len(game.Main)+len(game.Reserve) >= game.Capacity {
 		join = "В резерв"
 	}
 	if format == PinText {

@@ -89,6 +89,9 @@ async function telegram() {
     },
     failEdits() { outage = true; },
     get failures() { return failures; },
+    message(chat: number, id: number): Message | undefined {
+      return mock.messages.get(`${chat}:${id}`);
+    },
     pin(chat: number) {
       const id = mock.pins.get(chat);
       const message: Message = mock.messages.get(`${chat}:${id}`);

@@ -591,10 +591,11 @@ paths:
       - {$ref: '#/components/parameters/teamId'}
     post:
       operationId: previewSchedule
-      summary: Собрать предпросмотр закрепа для CAPTAIN и ADMIN
+      summary: Собрать сообщение по выбранным черновикам для CAPTAIN и ADMIN
       description: >-
-        Сохранить ранее опубликованные игры. Проверить даты, условия, пересечения и длину, включая
-        компактный вариант. Предпросмотр ничего не публикует.
+        Проверить даты, условия, пересечения и размер только выбранных игр.
+        Если даже компактное сообщение не помещается, вернуть 409 PIN_TOO_LARGE.
+        Предпросмотр не создаёт публикацию и не отправляет сообщение.
       parameters:
         - {$ref: '#/components/parameters/IdempotencyKey'}
         - {$ref: '#/components/parameters/CsrfToken'}
@@ -603,6 +604,8 @@ paths:
         content:
           application/json:
             schema: {$ref: '#/components/schemas/DraftBatch'}
+            examples:
+              preview-request: {externalValue: './examples/preview-request.json'}
       responses:
         '200':
           description: Успешный ответ
@@ -611,6 +614,7 @@ paths:
               schema: {$ref: '#/components/schemas/Preview'}
               examples:
                 preview: {externalValue: './examples/preview.json'}
+                legacy-preview: {externalValue: './examples/legacy-preview.json'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
@@ -627,8 +631,10 @@ paths:
       description: >-
         CAPTAIN или ADMIN. Под блокировкой сверить команду, выбранные ID, версии и условия
         предпросмотра. При смене условий 409 VERSION_CONFLICT. При смене только состава пересобрать и
-        проверить размер заново. В одной транзакции открыть запись и поставить одно обновление закрепа.
-        Доставка после фиксации.
+        проверить размер заново. При переполнении вернуть 409 PIN_TOO_LARGE до фиксации.
+        Открыть запись, связать игры с новой публикацией и создать одно задание в одной транзакции.
+        Повтор по тому же ключу возвращает исходный ответ. Для новой подборки нужен новый ключ.
+        После фиксации отслеживать доставку по publicationId через listPublications.
       parameters:
         - {$ref: '#/components/parameters/IdempotencyKey'}
         - {$ref: '#/components/parameters/CsrfToken'}
@@ -647,6 +653,7 @@ paths:
               schema: {$ref: '#/components/schemas/Publication'}
               examples:
                 published: {externalValue: './examples/published.json'}
+                legacy-published: {externalValue: './examples/legacy-published.json'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
@@ -833,14 +840,86 @@ paths:
         '422': {$ref: '#/components/responses/Invalid'}
         '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/Unavailable'}
+  /teams/{teamId}/publications:
+    parameters:
+      - {$ref: '#/components/parameters/teamId'}
+    get:
+      operationId: listPublications
+      summary: Показать публикации команды и текущие результаты доставки
+      description: >-
+        CAPTAIN или ADMIN. От новых к старым, включая прежнее общее сообщение.
+        В gameIds остаются все игры подборки, в том числе завершённые и отменённые.
+      responses:
+        '200':
+          description: Состояние каждой публикации независимо от остальных
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/PublicationRecord'}}
+              examples:
+                publications: {externalValue: './examples/publications.json'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /teams/{teamId}/publications/{publicationId}/repair:
+    parameters:
+      - {$ref: '#/components/parameters/teamId'}
+      - name: publicationId
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/Id'}
+    post:
+      operationId: repairPublication
+      summary: Восстановить одно сообщение или сверить неизвестный результат
+      description: >-
+        CAPTAIN или ADMIN. Для повторной доставки отправить запрос без тела.
+        При UNKNOWN сначала проверить текущий чат и передать jobId и attempt из delivery.review
+        именно этой публикации. FOUND указывает номер найденного сообщения для проверки и обновления.
+        ABSENT разрешает повтор после подтверждения отсутствия. Дождаться DELIVERED.
+        При неверной публикации, смене попытки или чата и при занятом номере сообщения
+        вернуть 409 INVALID_STATE. Перечитать listPublications и проверить чат заново.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CsrfToken'}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PinDecision'}
+            examples:
+              found: {externalValue: './examples/found.json'}
+              absent: {externalValue: './examples/absent.json'}
+      responses:
+        '202':
+          description: Сверка принята или доставка уже поставлена в очередь
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PublicationRecord'}
+              examples:
+                repairing: {externalValue: './examples/repairing.json'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /teams/{teamId}/pin/repair:
     parameters:
       - {$ref: '#/components/parameters/teamId'}
     post:
       operationId: repairPin
+      deprecated: true
       summary: Повторить доставку закрепа без публикации
       description: >-
-        CAPTAIN или ADMIN. После FAILED отправить запрос без тела. При UNKNOWN проверить
+        Только для перехода. Если у команды несколько публикаций, вернётся 409 INVALID_STATE.
+        Использовать repairPublication. CAPTAIN или ADMIN. После FAILED отправить запрос без тела. При UNKNOWN проверить
         сообщение в текущем чате команды и передать jobId и attempt из pin.review. FOUND
         сохраняет номер найденного сообщения и ставит задачу проверки и обновления закрепа,
         даже если ревизия уже актуальна. Только после успешной доставки появляется DELIVERED.
@@ -1687,19 +1766,35 @@ components:
         drafts: {type: array, minItems: 1, uniqueItems: true, items: {$ref: '#/components/schemas/DraftVersion'}}
     Preview:
       description: >-
-        Непрозрачная версия команды, выбранных черновиков, списка опубликованных игр
-        и условий всех этих игр. Не зависит от счётчиков, rosterVersion и ревизии доставки.
+        Версия учитывает команду, формат и условия выбранных черновиков.
+        Изменение состава, ревизии доставки или другой подборки не отменяет подтверждение.
+        Поля pinText и pinSize сохранены для совместимости. Ранее сохранённый ответ
+        может содержать опубликованные игры. В этом случае запросить новый предпросмотр.
       type: object
       additionalProperties: false
       required: [teamId, teamName, previewVersion, games, pinText, compact, warnings]
+      if: {required: [scope]}
+      then:
+        required: [pinSize, asOf]
+        properties:
+          games:
+            type: array
+            items:
+              type: object
+              properties:
+                status: {const: DRAFT}
       properties:
+        scope:
+          description: В новых ответах только выбранные черновики. При повторе запроса до миграции поле отсутствует.
+          type: string
+          enum: [SELECTED_DRAFTS]
         teamId: {$ref: '#/components/schemas/Id'}
         teamName: {type: string, minLength: 1}
         previewVersion: {type: string, minLength: 1}
-        games: {type: array, items: {$ref: '#/components/schemas/Game'}}
+        games: {type: array, minItems: 1, items: {$ref: '#/components/schemas/Game'}}
         pinText: {type: string, minLength: 1}
         asOf:
-          description: Время сервера, на которое отобраны незавершённые игры. Может отсутствовать в ранее сохранённом ответе.
+          description: Время проверки выбранных черновиков. Может отсутствовать в ранее сохранённом ответе.
           $ref: '#/components/schemas/Instant'
         pinSize:
           description: Размер после сокращения. Для text учитываются единицы UTF-16, для rich кодовые точки. Допустимость публикации проверяет сервер.
@@ -1761,14 +1856,52 @@ components:
           properties:
             jobId: {$ref: '#/components/schemas/Id'}
             attempt: {type: integer, minimum: 0, maximum: 2147483647}
+    PublicationDelivery:
+      type: object
+      additionalProperties: false
+      required: [status, canSend, format, messageId, revision, renderedRevision, lastSuccessAt]
+      properties:
+        status: {type: string, enum: [PENDING, DELIVERED, FAILED, UNKNOWN]}
+        canSend: {type: boolean}
+        format:
+          description: Для прежнего общего сообщения формат может быть неизвестен.
+          enum: [text, rich, null]
+        messageId:
+          description: Номер в текущем чате команды, если известен. После FOUND дождаться DELIVERED.
+          anyOf: [{type: integer, minimum: 1}, {type: 'null'}]
+        revision: {type: integer, minimum: 0}
+        renderedRevision: {anyOf: [{type: integer, minimum: 0}, {type: 'null'}]}
+        lastSuccessAt: {anyOf: [{$ref: '#/components/schemas/Instant'}, {type: 'null'}]}
+        review: {$ref: '#/components/schemas/Pin/properties/review'}
+      if:
+        properties:
+          status: {const: UNKNOWN}
+      then: {required: [review]}
+      else: {not: {required: [review]}}
     Publication:
+      description: >-
+        Новые ответы содержат publicationId и delivery. При повторе запроса,
+        сохранённого до миграции, оба поля могут отсутствовать. Перечитать listPublications.
       type: object
       additionalProperties: false
       required: [teamId, gameIds, pin]
+      dependentRequired:
+        publicationId: [delivery]
+        delivery: [publicationId]
       properties:
+        publicationId: {$ref: '#/components/schemas/Id'}
         teamId: {$ref: '#/components/schemas/Id'}
-        gameIds: {type: array, items: {$ref: '#/components/schemas/Id'}}
-        pin: {$ref: '#/components/schemas/Pin'}
+        gameIds: {type: array, minItems: 1, uniqueItems: true, items: {$ref: '#/components/schemas/Id'}}
+        delivery: {$ref: '#/components/schemas/PublicationDelivery'}
+        pin: {deprecated: true, $ref: '#/components/schemas/Pin'}
+    PublicationRecord:
+      allOf:
+        - {$ref: '#/components/schemas/Publication'}
+        - type: object
+          required: [publicationId, delivery]
+          properties:
+            publicationId: {$ref: '#/components/schemas/Id'}
+            delivery: {$ref: '#/components/schemas/PublicationDelivery'}
     Queued:
       type: object
       additionalProperties: false

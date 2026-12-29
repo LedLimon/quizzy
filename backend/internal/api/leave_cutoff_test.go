@@ -63,4 +63,5 @@ func TestRegistrationAPILeaveCutoff(t *testing.T) {
 		removed.RosterVersion != rejoined.RosterVersion+1 {
 		t.Fatalf("captain removal: %+v", removed)
 	}
+	f.check(t, "SELECT status='WAITLIST' AND seat_offer_id IS NOT NULL FROM registration WHERE id=$1", rejoined.Registration.ID)
 }
