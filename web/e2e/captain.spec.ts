@@ -391,12 +391,12 @@ test('после старта назначенный капитан может �
   await expect(dialog(page)).toContainText('Отменить «' + game.conditions.title);
   await expect(button(page, 'Состав')).toHaveCount(0);
   await expect(button(page, 'Условия, лимиты и капитан')).toHaveCount(0);
-  await expect(button(page, 'Подтвердить отмену')).toBeDisabled();
-  await dialog(page).getByLabel('Причина отмены').fill('Площадка закрылась');
+  await expect(button(page, 'Подтвердить отмену')).toBeEnabled();
+  expect(writes).toHaveLength(0);
   await button(page, 'Подтвердить отмену').tap();
   await expect(dialog(page)).toHaveCount(0);
   expect(writes).toMatchObject([{ method: 'POST', path: path + '/cancel',
-    body: { expectedVersion: game.version, reason: 'Площадка закрылась' } }]);
+    body: { expectedVersion: game.version, reason: null } }]);
 });
 
 test('назначение на одну игру и передача без прав на команду', async ({ page }) => {
@@ -718,7 +718,7 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
     const join = old.buttons.find(b => b.callback_data === 'j:' + id.replaceAll('-', ''));
     expect(join).toBeDefined();
     await button(page, 'Отменить игру').tap();
-    await field('Причина отмены').fill('Закрыта площадка');
+    await field('Причина отмены (необязательно)').fill('Закрыта площадка');
     await button(page, 'Подтвердить отмену').tap();
     await expect(dialog(page)).toContainText('Игра отменена');
     await idle();
@@ -751,5 +751,39 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
     expect(bot.post(bridges.id)).toEqual(secondTeam);
     expect(bot.calls.slice(start).filter(c => /^(send|edit|pin|unpin)/.test(c.method)).every(c => c.body.chat_id === north.id)).toBe(true);
     await Promise.all([a.close(), b.close(), julia.close(), peter.close(), reserve.close()]);
+  });
+
+  live('Отмена без причины в архиве и уведомлении команды', async ({ backend, page }) => {
+    const { a, b, a2 } = await week(backend);
+    const { game } = await a.api<Schema['GameDetail']>(a2);
+    const { title } = game.conditions;
+    const start = backend.bot.calls.length;
+
+    await openApp(page, backend.url, dima, a.key);
+    await tap(page, 'Все игры');
+    await tap(page, 'Управление');
+    await button(page, 'Следующая').tap();
+    await gameRow(page, title).getByRole('button', { name: 'Отменить игру' }).tap();
+    await expect(dialog(page)).toContainText('Отменить «' + title + '»');
+    await button(page, 'Подтвердить отмену').tap();
+    await expect(dialog(page)).toContainText('Игра отменена');
+    await backend.idle();
+
+    const { game: cancelled } = await a.api<Schema['GameDetail']>(a2);
+    expect(cancelled).toMatchObject({ status: 'CANCELLED', version: game.version + 1, cancellationReason: null });
+    const notices = backend.bot.calls.slice(start).filter(c =>
+      c.method === 'sendMessage' && c.body.chat_id === north.id && c.body.text.includes('Игра отменена'));
+    expect(notices).toHaveLength(1);
+    expect(notices[0].body.text).toContain(title);
+    expect(notices[0].body.text).toContain('Состав:');
+    expect(notices[0].body.text).not.toContain('Причина:');
+
+    await button(page, '‹ Все игры').tap();
+    await tap(page, 'Архив');
+    await tap(page, title);
+    const archive = page.getByRole('article', { name: title, exact: true });
+    await expect(archive.getByRole('region', { name: 'Запись на момент отмены' })).toBeVisible();
+    await expect(archive.locator('.archive-cancellation')).toHaveCount(0);
+    await Promise.all([a.close(), b.close()]);
   });
 });

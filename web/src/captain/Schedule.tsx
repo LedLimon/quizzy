@@ -488,7 +488,7 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
 
   function cancel(game: Game) {
     const send = api.command('post', '/teams/{teamId}/games/{gameId}/cancel', {
-      path: { teamId, gameId: game.gameId }, body: { expectedVersion: game.version, reason: reason.trim() },
+      path: { teamId, gameId: game.gameId }, body: { expectedVersion: game.version, reason: reason.trim() ? reason : null },
     });
     void run(async signal => {
       if (gameId && !(await readManagedGame(gameId, signal, true)).game.actions.canCancel) throw new ApiError(403);
@@ -593,8 +593,8 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
         {screen.kind === 'cancel' && <section className="cap-panel">
           <h2>Отменить «{screen.game.conditions.title}» в «{teamName}»?</h2>
           <p>{when(screen.game.conditions.startsAt, screen.game.timeZone)} · {screen.game.timeZone} · Состав и резерв получат уведомление.</p>
-          <label>Причина отмены<input value={reason} onChange={e => setReason(e.target.value)} /></label>
-          <button className="cap-danger" disabled={!reason.trim()} onClick={() => cancel(screen.game)}>Подтвердить отмену</button>
+          <label>Причина отмены (необязательно)<input value={reason} onChange={e => setReason(e.target.value)} /></label>
+          <button className="cap-danger" onClick={() => cancel(screen.game)}>Подтвердить отмену</button>
         </section>}
       </fieldset>
     </div>
