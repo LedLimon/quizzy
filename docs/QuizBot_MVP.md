@@ -613,6 +613,8 @@ CREATE INDEX ix_delivery_due ON delivery_job (run_at) WHERE status = 'PENDING';
 | `GET G` | Карточка, состав, личная запись и разрешённые действия. В архиве отдельно вернуть снимок, `result` или `null` и `canEditResult` |
 | `PUT G/result` | Сохранить `score`, `place`, `totalTeams`, `attendedRegistrationIds` и проверить `expectedVersion` итогов (0 при первом сохранении). При конфликте вернуть `409` и предложить загрузить актуальные итоги |
 | `PUT G/registrations/me`, `DELETE G/registrations/me` | Записаться или самостоятельно выписаться с учётом времени и статуса участия по §5.1 |
+| `GET G/seat-offers` | Посмотреть действующие приглашения по §5.4. Капитан видит все, игрок — свои и те, где он отвечает за легионера |
+| `POST G/seat-offers/{offerId}/answer`, `POST G/seat-offers/{offerId}/pass` | Ответить на конкретное приглашение или по решению капитана передать место дальше |
 | `GET T/members`, `PATCH T/members/{id}` | Список для управления, назначение роли администратором |
 | `GET T/settings`, `PATCH T/settings` | Настройки команды с проверкой версии |
 | `GET T/templates`, `PUT T/templates/{key}` | Просмотр и сохранение шаблона серии |

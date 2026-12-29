@@ -144,9 +144,14 @@ test('uses the server reserve position and refreshes it and promotion after retu
   await card(page, 'Север').getByRole('button', { name: 'Записаться' }).tap();
   await expect(card(page, 'Север').getByText('№2')).toBeVisible();
   await nav(page, 'Мои игры').tap();
-  await expect(page.getByText('Возможное пересечение по времени')).toHaveCount(2);
+  await expect(page.getByRole('article')).toHaveCount(2);
+  await expect(card(page, 'Север').getByText('№2')).toBeVisible();
+  await expect(card(page, other.teamName).getByText('В составе', { exact: true })).toBeVisible();
+  await expect(page.getByText(/пересечение по времени/i)).toHaveCount(0);
   await card(page, 'Север').getByRole('button', { name: '60 секунд' }).tap();
   await expect(page.getByRole('button', { name: 'Выйти из резерва' })).toBeVisible();
+  await expect(page.getByText(/пересечение по времени/i)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Показать обе игры' })).toHaveCount(0);
 
   const visibility = (hidden: boolean) => page.evaluate(hidden => {
     Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
@@ -164,9 +169,13 @@ test('uses the server reserve position and refreshes it and promotion after retu
   } as Schema['RegistrationChange']);
   await page.clock.runFor(15000);
   await expect(card(page, 'Север').getByText('В составе', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Показать обе игры' }).tap();
+  await expect(page.getByText(/пересечение по времени/i)).toHaveCount(0);
+  await page.getByRole('button', { name: 'К расписанию' }).tap();
   await expect(page.getByRole('article')).toHaveCount(2);
+  await expect(card(page, 'Север').getByText('В составе', { exact: true })).toBeVisible();
   await expect(card(page, other.teamName).getByText('В составе', { exact: true })).toBeVisible();
+  await expect(page.getByText(/пересечение по времени/i)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Показать все мои игры' })).toHaveCount(0);
 });
 
 for (const committed of [false, true]) {
@@ -303,7 +312,7 @@ test('a stale personal schedule cannot put a game back after leaving', async ({ 
   await page.getByRole('button', { name: 'Подтвердить выход' }).tap();
   await expect(page.getByText('Обновлённое расписание')).toBeVisible();
   await expect(card(page, 'Север')).toHaveCount(0);
-  await expect(page.getByText('Пересечение по времени', { exact: true })).toHaveCount(0);
+  await expect(card(page, other.teamName).getByText('В составе', { exact: true })).toBeVisible();
 });
 
 test('does not automatically remove a replacement registration after a stale leave', async ({ page }) => {

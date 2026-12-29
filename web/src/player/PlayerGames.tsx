@@ -33,15 +33,10 @@ function updateFeed(feed: Feed, tab: Tab, game: Game): Feed {
   const item = feed.items.find(item => gameKey(item.game) === key);
   if (item && older(game, item.game)) return feed;
   if (game.status !== 'PUBLISHED' || (tab === 'mine' && !activeRegistration(game))) {
-    return {
-      ...feed,
-      items: feed.items.filter(item => gameKey(item.game) !== key).map(item => ({
-        ...item, overlaps: item.overlaps?.filter(other => gameKey(other) !== key),
-      })),
-    };
+    return { ...feed, items: feed.items.filter(item => gameKey(item.game) !== key) };
   }
   if (!item && tab === 'mine') return { ...feed, items: [...feed.items, { game }] };
-  return { ...feed, items: feed.items.map(item => gameKey(item.game) === key ? { ...item, game } : item) };
+  return { ...feed, items: feed.items.map(item => gameKey(item.game) === key ? { game } : item) };
 }
 
 function syncFeeds(feeds: Feeds, game: Game): Feeds {
@@ -57,12 +52,6 @@ function syncDetail(current: Detail | undefined, game: Game) {
   const lineup = previous.game.rosterVersion === game.rosterVersion ? previous.lineup : null;
   const management = previous.game.version === game.version && game.actions.canManage ? previous.management : null;
   return { ...current, value: { ...previous, game, lineup, management } };
-}
-
-function overlapWarning(item?: ScheduleItem) {
-  if (!item?.overlaps?.length) return undefined;
-  const possible = item.game.myRegistration?.status === 'WAITLIST' || item.overlaps.some(other => other.status === 'WAITLIST');
-  return possible ? 'Возможное пересечение по времени' : 'Пересечение по времени';
 }
 
 type PlayerGamesProps = {
@@ -113,7 +102,6 @@ function PlayerSchedule({ session, profile, tab, filter, opened, open, close, ac
   const [failed, setFailed] = useState('');
   const [detail, setDetail] = useState<Detail>();
   const [revision, setRevision] = useState(0);
-  const [overlapKeys, setOverlapKeys] = useState<Set<string>>();
   const [managing, setManaging] = useState<string>();
   const latest = useRef(0);
   const viewKey = JSON.stringify([tab, filter]);
@@ -206,11 +194,6 @@ function PlayerSchedule({ session, profile, tab, filter, opened, open, close, ac
     open(game);
   }
 
-  function showOverlap(item: ScheduleItem) {
-    setOverlapKeys(new Set([gameKey(item.game), ...(item.overlaps ?? []).map(gameKey)]));
-    close();
-  }
-
   function renderAction(game: Game) {
     const state = registration.actions[gameKey(game)];
     if (canJoin(game) || game.actions.canLeave || state?.notice || state?.pending) {
@@ -219,11 +202,10 @@ function PlayerSchedule({ session, profile, tab, filter, opened, open, close, ac
   }
 
   function renderCard(item: ScheduleItem, featured: boolean) {
-    return <GameCard game={item.game} featured={featured} overlap={overlapWarning(item)}
+    return <GameCard game={item.game} featured={featured}
       onOpen={() => openCard(item.game)} action={renderAction(item.game)} />;
   }
 
-  const selectedItem = items?.find(item => gameKey(item.game) === requestKey);
   const gameDetail = shownDetail?.value;
   const game = gameDetail?.game;
   const team = profile.me.teams.find(t => t.teamId === game?.teamId);
@@ -265,8 +247,7 @@ function PlayerSchedule({ session, profile, tab, filter, opened, open, close, ac
           {game && (isArchivedGame(game) ? (
             <ArchiveCard game={game} personal={tab === 'mine'} detail={gameDetail} />
           ) : (
-            <GameCard game={game} details={gameDetail} overlap={overlapWarning(selectedItem)}
-              onShowOverlap={selectedItem ? () => showOverlap(selectedItem) : undefined}
+            <GameCard game={game} details={gameDetail}
               action={renderAction(game)} manage={canEdit && (
                 <button className="game-text-action" type="button" onClick={() => setManaging(requestKey)}>
                   Управлять игрой
@@ -280,7 +261,7 @@ function PlayerSchedule({ session, profile, tab, filter, opened, open, close, ac
             action={{ label: 'Повторить', onClick: refresh }} />}
           {!items && !listError && <StateMessage kind="loading" title="Загружаем игры…" />}
           {tab === 'mine' && items && <MyGames items={items} renderCard={renderCard} now={now}
-            showAll={showAll} overlapKeys={overlapKeys} clearOverlap={() => setOverlapKeys(undefined)} />}
+            showAll={showAll} />}
         </>
       )}
     </div>

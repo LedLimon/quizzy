@@ -1,0 +1,37 @@
+{
+  "items": [
+    {
+      "offerId": "00000000-0000-4000-8000-000000000137",
+      "registrationId": "00000000-0000-4000-8000-000000000037",
+      "offeredAt": "2026-12-22T18:45:00+03:00",
+      "guestName": null,
+      "responsibleId": "00000000-0000-4000-8000-000000000028",
+      "responsibleName": "Петя",
+      "canRespond": false,
+      "canAccept": false,
+      "canPass": true
+    },
+    {
+      "offerId": "00000000-0000-4000-8000-000000000138",
+      "registrationId": "00000000-0000-4000-8000-000000000038",
+      "offeredAt": "2026-12-22T18:45:00+03:00",
+      "guestName": "Саша",
+      "responsibleId": "00000000-0000-4000-8000-000000000027",
+      "responsibleName": "Юля",
+      "canRespond": false,
+      "canAccept": false,
+      "canPass": true
+    },
+    {
+      "offerId": "00000000-0000-4000-8000-000000000139",
+      "registrationId": "00000000-0000-4000-8000-000000000039",
+      "offeredAt": "2026-12-22T18:45:00+03:00",
+      "guestName": "Саша",
+      "responsibleId": "00000000-0000-4000-8000-000000000021",
+      "responsibleName": "Дима",
+      "canRespond": true,
+      "canAccept": true,
+      "canPass": true
+    }
+  ]
+}

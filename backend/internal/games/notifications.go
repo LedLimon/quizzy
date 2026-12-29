@@ -123,7 +123,10 @@ func (d draft) queueChanges(ctx context.Context, tx pgx.Tx, notice gameChanges, 
 func (d draft) revokeNotifications(ctx context.Context, tx pgx.Tx, closed bool) error {
 	_, err := tx.Exec(ctx, `UPDATE delivery_job SET status='SUPERSEDED', lease_until=NULL, updated_at=clock_timestamp()
 		WHERE team_id=$1 AND game_id=$2 AND status IN ('PENDING','LEASED')
-		  AND (kind IN ('REMINDER','BOOKING_CHECK') OR ($3 AND (
+		  AND (kind IN ('REMINDER','BOOKING_CHECK') OR
+			(kind IN ('CHECK_BOOKING','BOOKING_DEADLINE','LOW_ROSTER') AND NOT EXISTS (
+				SELECT FROM captain_task c WHERE c.team_id=$1 AND c.game_id=$2 AND c.status='OPEN'
+					AND c.reason_key=delivery_job.dedupe_key)) OR ($3 AND (
 			kind IN ('GAME_CHANGED','PROMOTED','SEAT_REMOVED','BOOK_NOW','LOW_ROSTER','SEAT_CONFLICT','BOOKING_DECLINED')
 			OR payload ? 'taskId')))`, d.TeamID, d.ID, closed)
 	return err
@@ -163,7 +166,10 @@ func (d draft) planNotifications(ctx context.Context, tx pgx.Tx, now time.Time) 
 	}
 	planned := make(map[time.Time]bool)
 	for _, slot := range slots {
-		if !slot.at.After(now) || !slot.at.Before(d.StartsAt) {
+		// A late publication or a move inside the last day still needs
+		// its first check. Never replay a missed player reminder.
+		catchUp := d.awaitingPrebookingCheck && slot.kind == "BOOKING_CHECK" && slot.rule == "dayBefore"
+		if !slot.at.Before(d.StartsAt) || !slot.at.After(now) && !catchUp {
 			continue
 		}
 		if slot.kind == "REMINDER" {

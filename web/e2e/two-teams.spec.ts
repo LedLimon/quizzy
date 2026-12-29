@@ -63,8 +63,10 @@ for (const format of ['rich', 'text'] as const) {
       const callback = await browser.newPage();
       const captain = await browser.newPage();
       await openApp(captain, url, dima, pin.key);
-      await expect(captain.getByText('Пересечение по времени', { exact: true })).toHaveCount(2);
-      await expect(card(captain, bridges)).toBeVisible();
+      await expect(captain.getByRole('article')).toHaveCount(2);
+      await expect(card(captain).getByText('В составе', { exact: true })).toBeVisible();
+      await expect(card(captain, bridges).getByText('В составе', { exact: true })).toBeVisible();
+      await expect(captain.getByText(/пересечение по времени/i)).toHaveCount(0);
       await openApp(page, url, petya, pin.key);
       await tab(page, 'Все игры');
       const join = card(page).getByRole('button', { name: 'Записаться' });
@@ -156,7 +158,7 @@ for (const format of ['rich', 'text'] as const) {
         expect(final.text).not.toContain('Резерв · 1');
       });
 
-      await test.step('Обе вкладки, выход Димы из A2 и неизменная команда «Мосты»', async () => {
+      await test.step('Обе вкладки и выход Димы из A2', async () => {
         await tab(winner, 'Все игры');
         await expect(card(winner).getByRole('button', { name: 'Встать в резерв' })).toBeVisible();
         await tab(winner, 'Мои игры');
@@ -168,9 +170,36 @@ for (const format of ['rich', 'text'] as const) {
         await card(captain).getByRole('button', { name: 'Выписаться' }).tap();
         await expect(card(captain)).toHaveCount(0);
         await expect(card(captain, bridges).getByText('В составе')).toBeVisible();
-        await expect(captain.getByText('Пересечение по времени', { exact: true })).toHaveCount(0);
         await tab(captain, 'Все игры');
         await expect(card(captain).getByRole('button', { name: 'Записаться' })).toBeVisible();
+      });
+
+      await test.step('A06 · Дима переходит из резерва в A2 и выходит, запись и сообщение B1 сохраняются', async () => {
+        await tab(winner, 'Все игры');
+        await card(winner).getByRole('button', { name: 'Записаться' }).tap();
+        await expect(card(winner).getByText('В составе', { exact: true })).toBeVisible();
+
+        await captain.reload();
+        await tab(captain, 'Все игры');
+        await card(captain).getByRole('button', { name: 'Встать в резерв' }).tap();
+        await tab(captain, 'Мои игры');
+        await expect(captain.getByRole('article')).toHaveCount(2);
+        await expect(card(captain).getByText('№1')).toBeVisible();
+        await expect(card(captain, bridges).getByText('В составе', { exact: true })).toBeVisible();
+        await expect(captain.getByText(/пересечение по времени/i)).toHaveCount(0);
+
+        await card(winner).getByRole('button', { name: 'Выписаться' }).tap();
+        await expect(card(winner).getByRole('button', { name: 'Встать в резерв' })).toBeVisible();
+        await captain.reload();
+        await card(captain).getByRole('button', { name: initial.game.conditions.title, exact: true }).tap();
+        await expect(card(captain).getByText('В составе', { exact: true })).toBeVisible();
+        await expect(captain.getByText(/пересечение по времени/i)).toHaveCount(0);
+        await expect(captain.getByRole('button', { name: 'Показать обе игры' })).toHaveCount(0);
+        await card(captain).getByRole('button', { name: 'Выписаться' }).tap();
+        await captain.getByRole('button', { name: 'К расписанию' }).tap();
+        await expect(card(captain)).toHaveCount(0);
+        await expect(card(captain, bridges).getByText('В составе', { exact: true })).toBeVisible();
+
         await idle();
         expect(bot.pin(north.id).text).toContain('5/6');
         expect(await otherTeam()).toEqual(before);

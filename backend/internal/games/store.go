@@ -87,9 +87,9 @@ func readDraft(ctx context.Context, tx pgx.Tx, teamID, gameID string) (draft, er
 	}
 	d := draft{TeamID: teamID}
 	err := tx.QueryRow(ctx, `SELECT `+draftColumns+`, g.confirmed_seats,
-		g.show_price, g.show_address, g.captain_id FROM game g `+lockedCaptain+`
+		g.show_price, g.show_address, g.captain_id, g.prebooked AND NOT g.prebooking_checked FROM game g `+lockedCaptain+`
 		WHERE g.team_id = $1 AND g.id = $2`, teamID, gameID).
-		Scan(append(d.scanFields(), &d.ConfirmedSeats, &d.ShowPrice, &d.ShowAddress, &d.storedCaptainID)...)
+		Scan(append(d.scanFields(), &d.ConfirmedSeats, &d.ShowPrice, &d.ShowAddress, &d.storedCaptainID, &d.awaitingPrebookingCheck)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return draft{}, teams.ErrNotFound
 	}
@@ -188,15 +188,16 @@ func (d *draft) update(ctx context.Context, tx pgx.Tx, timingChanged bool, assig
 			captain_member_version = CASE WHEN $19 IS NULL THEN captain_member_version ELSE $20 END,
 			captain_assigned_at = coalesce($19, captain_assigned_at),
 			title = $4, starts_at = $5, ends_at = $6, details = $7,
+			prebooking_checked = prebooking_checked AND starts_at=$5,
 			organizer_limit = $8, limit_correction_reason = $9, note = $10,
 			min_to_book = $11, capacity = $12, waitlist_enabled = $13, reminders = $14,
 			booking_deadline_at = $15, show_price = $17, show_address = $18, version = version + 1,
 			timing_version = timing_version + CASE WHEN $16::boolean THEN 1 ELSE 0 END,
 			updated_at = now()
 		WHERE team_id = $1 AND id = $2
-		RETURNING version, timing_version`,
+		RETURNING version, timing_version, prebooked AND NOT prebooking_checked`,
 		d.TeamID, d.ID, d.CaptainID, d.Title, d.StartsAt, d.EndsAt, d.Description, d.OrganizerLimit,
 		d.LimitCorrectionReason, d.Note, d.MinToBook, d.Capacity, d.WaitlistEnabled, d.Reminders,
 		d.BookingDeadlineAt, timingChanged, d.ShowPrice, d.ShowAddress, assignedAt, d.captainMemberVersion).
-		Scan(&d.Version, &d.TimingVersion)
+		Scan(&d.Version, &d.TimingVersion, &d.awaitingPrebookingCheck)
 }

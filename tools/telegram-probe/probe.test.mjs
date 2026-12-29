@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
-import { startMock } from "./mock.mjs";
+import { startProbeMock } from "./mock.mjs";
 import { serveMiniApp } from "./serve.mjs";
 import {
-  appLink, callbackUpdate, fixtureChats, fixtureUsers, gameCounts, handleCallback,
-  makeGames, modes, publish, reminder, schedule, teamKey,
+  appLink, callbackUpdate, createSession, fixtureChats, fixtureUsers, gameCounts,
+  makeGames, makeOversizedGames, modes, reminder, teamKey,
 } from "./scenario.mjs";
 
 async function post(mock, method, body) {
@@ -18,26 +18,34 @@ async function post(mock, method, body) {
   return response.json();
 }
 
+const chatId = fixtureChats.north;
+const url = appLink("quizzy_fixture_bot", "probe");
+
+async function setup(t, mode) {
+  const mock = await startProbeMock();
+  t.after(() => mock.server.close());
+  const api = async (method, body) => {
+    const result = await post(mock, method, body);
+    assert.equal(result.ok, true, JSON.stringify(result));
+    return result.result;
+  };
+  return { mock, session: createSession(api, chatId, mode, url) };
+}
+
+function buttonRows(message) {
+  return message.rich_message?.blocks.filter(block => block.type === "buttons").map(block => block.buttons)
+    ?? message.reply_markup.inline_keyboard;
+}
+
 for (const count of gameCounts) {
   for (const mode of modes) {
-    test(`${count} игр · ${mode} · кнопки, startapp, правки, личный ответ и упоминание`, async t => {
-      const mock = await startMock();
-      t.after(() => mock.server.close());
-      const chatId = fixtureChats.north;
+    test(`${count} игр · ${mode} · один пост, кнопки, startapp, ответ без Start и упоминание`, async t => {
+      const { mock, session } = await setup(t, mode);
       const { player, reserve } = fixtureUsers;
       const games = makeGames(count);
-      const url = appLink("quizzy_fixture_bot", "probe");
-      const view = schedule(mode, games, url);
-      const api = async (method, body) => {
-        const result = await post(mock, method, body);
-        assert.equal(result.ok, true, JSON.stringify(result));
-        return result.result;
-      };
-      const message = await publish(api, chatId, mode, view);
+      const { message, view } = await session.send(games);
       const blocks = message.rich_message?.blocks;
-      const rows = blocks
-        ? blocks.filter(block => block.type === "buttons").map(block => block.buttons)
-        : message.reply_markup.inline_keyboard;
+      const rows = buttonRows(message);
       assert.equal(rows.length, count + 1);
       assert.equal(view.compact, mode === "text" && count === 14);
       assert.ok(view.length <= (mode === "text" ? 4096 : 32768));
@@ -64,10 +72,8 @@ for (const count of gameCounts) {
       assert.equal(launch.searchParams.get("startapp"), teamKey);
 
       const [join, leave] = rows[0].map(button => button.callback_data);
-      const click = async (id, user, data, source = message) => {
-        const update = callbackUpdate(id, source, user, data);
-        await handleCallback(api, update.callback_query, chatId, message.message_id, mode, games, url);
-      };
+      const click = (id, user, data, source = message) =>
+        session.click(callbackUpdate(id, source, user, data).callback_query);
       const key = `${chatId}:${message.message_id}`;
       const firstLine = () => {
         const current = mock.messages.get(key);
@@ -77,9 +83,14 @@ for (const count of gameCounts) {
       assert.ok(firstLine().includes("6/6"));
       assert.equal(mock.messages.size, 1);
       await click(2, player, join);
+      const repeated = callbackUpdate(20, message, player, join);
+      await session.click(repeated.callback_query);
+      await session.click(repeated.callback_query);
       await click(3, reserve, join);
       assert.ok(firstLine().includes("6/6 · резерв: 1"));
       await click(4, player, leave, { ...message, message_id: message.message_id + 1 });
+      await click(40, player, leave, { ...message, chat: { id: fixtureChats.bridges } });
+      assert.deepEqual(games[0].players, [player, reserve]);
 
       assert.equal(player.username, undefined);
       const notification = reminder(chatId, games[0]);
@@ -87,44 +98,77 @@ for (const count of gameCounts) {
       assert.match(notification.text, /Гость &amp; команда/);
       assert.doesNotMatch(notification.text, /2002|Игрок Б/);
       assert.equal(notification.parse_mode, "HTML");
-      await api("sendMessage", notification);
+      assert.equal(notification.chat_id, chatId);
 
       await click(5, player, leave);
       assert.ok(firstLine().includes("6/6"));
       assert.ok(!firstLine().includes("резерв: 1"));
       await click(6, reserve, leave);
+      await click(7, reserve, leave);
       assert.ok(firstLine().includes("5/6"));
       assert.equal(mock.messages.get(key).message_id, message.message_id);
-      assert.equal(mock.pins.get(chatId), message.message_id);
+      assert.equal(mock.pins.size, 0);
+      assert.equal(mock.messages.size, 1);
       const edits = mock.calls.filter(call => call.method === "editMessageText").map(call => call.body);
       assert.equal(edits.length, 4);
       assert.ok(edits.every(edit => edit.chat_id === chatId && edit.message_id === message.message_id));
-      assert.equal(mock.calls.filter(call => call.method === "pinChatMessage").length, 1);
-      assert.equal(mock.calls.filter(call => call.method.startsWith("send")).length, 2);
+      for (const edit of edits) assert.deepEqual(buttonRows(edit), rows);
+      const methods = mock.calls.map(call => call.method);
+      assert.equal(methods[0], mode === "rich" ? "sendRichMessage" : "sendMessage");
+      assert.ok(methods.slice(1).every(method => ["editMessageText", "answerCallbackQuery"].includes(method)));
       const answers = mock.calls.filter(call => call.method === "answerCallbackQuery").map(call => call.body);
       assert.deepEqual(answers, [
         { callback_query_id: "1", text: "Вы в составе." },
         { callback_query_id: "2", text: "Вы уже записаны." },
+        { callback_query_id: "20", text: "Вы уже записаны." },
+        { callback_query_id: "20", text: "Вы уже записаны." },
         { callback_query_id: "3", text: "Вы в резерве." },
-        { callback_query_id: "4", text: "Кнопка устарела. Откройте текущий закреп." },
+        { callback_query_id: "4", text: "Кнопка устарела. Откройте расписание в Mini App." },
+        { callback_query_id: "40", text: "Кнопка устарела. Откройте расписание в Mini App." },
         { callback_query_id: "5", text: "Вы вышли из игры." },
         { callback_query_id: "6", text: "Вы вышли из игры." },
+        { callback_query_id: "7", text: "У вас нет записи." },
       ]);
-      assert.equal((await post(mock, "sendMessage", { chat_id: player.id, text: "ЛС" })).error_code, 403);
     });
   }
 }
 
-test("предпросмотр отклоняет список, который не помещается после сокращения", () => {
-  const games = makeGames(14);
-  games[0].shortTitle = "А".repeat(4096);
-  assert.throws(() => schedule("text", games, appLink("quizzy_fixture_bot", "probe")), /Уменьшите период/);
+for (const mode of modes) {
+  test(`${mode} · переполнение после сокращения останавливает отправку`, async t => {
+    const { mock, session } = await setup(t, mode);
+    await assert.rejects(session.send(makeOversizedGames()), /Выберите меньше игр/);
+    assert.deepEqual(mock.calls, []);
+  });
+
+  test(`${mode} · кнопки двух подборок меняют только своё сообщение`, async t => {
+    const { mock, session } = await setup(t, mode);
+    const first = (await session.send(makeGames(2))).message;
+    const second = (await session.send(makeGames(7))).message;
+    assert.notEqual(first.message_id, second.message_id);
+    for (const [index, source] of [second, first].entries()) {
+      const data = buttonRows(source)[0][0].callback_data;
+      const edited = await session.click(callbackUpdate(index, source, fixtureUsers.player, data).callback_query);
+      assert.equal(edited.message_id, source.message_id);
+      assert.match(edited.rich_message?.blocks[1].text ?? edited.text, /6\/6/);
+      if (index === 0) assert.deepEqual(mock.messages.get(`${chatId}:${first.message_id}`), first);
+    }
+    assert.equal(mock.messages.size, 2);
+  });
+}
+
+test("имитация для проверки клиентов запрещает закрепление, открепление и ЛС без Start", async t => {
+  const { mock } = await setup(t, "text");
+  const message = (await post(mock, "sendMessage", { chat_id: chatId, text: "Проверка" })).result;
+  for (const method of ["pinChatMessage", "unpinChatMessage", "unpinAllChatMessages"]) {
+    assert.equal((await post(mock, method, { chat_id: chatId, message_id: message.message_id })).error_code, 403);
+  }
+  assert.equal(mock.pins.size, 0);
+  assert.equal((await post(mock, "sendMessage", { chat_id: fixtureUsers.player.id, text: "ЛС" })).error_code, 403);
 });
 
 test("mock изолирует сообщения по чатам и отклоняет callback длиннее 64 байт", async t => {
-  const mock = await startMock();
+  const mock = await startProbeMock();
   t.after(() => mock.server.close());
-  const chatId = fixtureChats.north;
   const message = (await post(mock, "sendMessage", { chat_id: chatId, text: "Север" })).result;
   const unchanged = await post(mock, "editMessageText", {
     chat_id: chatId, message_id: message.message_id, text: "Север",

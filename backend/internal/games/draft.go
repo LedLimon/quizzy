@@ -93,6 +93,7 @@ type draft struct {
 	CatalogEventID                        *string
 	JoinCreatorID                         *string
 	Frozen                                bool
+	awaitingPrebookingCheck               bool
 	snapshot                              *gameSnapshot
 	Version, RosterVersion, TimingVersion int64
 	Captain                               *Person

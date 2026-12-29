@@ -56,13 +56,35 @@ func (g *Game) Allocate(ctx context.Context, tx pgx.Tx) error {
 		g.offered, err = pgx.CollectRows(rows, pgx.RowToStructByPos[offer])
 		return err
 	}
+	return g.promote(ctx, tx, waiting, free, now)
+}
+
+// AcceptOffer uses the same promotion number and delivery as automatic
+// allocation, but only for the invitation checked under the game lock.
+func (g *Game) AcceptOffer(ctx context.Context, tx pgx.Tx, offerID string, now time.Time) error {
+	const selected = `WITH waiting AS (
+		SELECT id FROM registration WHERE team_id=$1 AND game_id=$2
+			AND status='WAITLIST' AND seat_offer_id=$3
+	)`
+	if err := g.promote(ctx, tx, selected, offerID, now); err != nil {
+		return err
+	}
+	if len(g.promoted) != 1 {
+		return pgx.ErrNoRows
+	}
+	g.Registration = &Registration{ID: g.promoted[0].ID, Status: "MAIN"}
+	g.Action = "OFFER_ACCEPTED"
+	return nil
+}
+
+func (g *Game) promote(ctx context.Context, tx pgx.Tx, waiting string, selection any, now time.Time) error {
 	rows, err := tx.Query(ctx, waiting+`, promoted AS (
-			UPDATE registration r SET status='MAIN', promoted_at=$4,
+			UPDATE registration r SET status='MAIN', promoted_at=$4, seat_offer_id=NULL, seat_offered_at=NULL,
 				promotion_number=r.promotion_number+1
 			FROM waiting w WHERE r.id=w.id
 			RETURNING r.id, coalesce(r.member_id, r.invited_by) AS recipient, r.promotion_number, r.queue_seq
 		)
-		SELECT id, recipient, promotion_number FROM promoted ORDER BY queue_seq`, g.TeamID, g.GameID, free, now)
+		SELECT id, recipient, promotion_number FROM promoted ORDER BY queue_seq`, g.TeamID, g.GameID, selection, now)
 	if err != nil {
 		return err
 	}
@@ -98,6 +120,9 @@ func (g *Game) SaveRoster(ctx context.Context, tx pgx.Tx, userID string, before 
 	}
 	if g.Reason != "" {
 		changes["reason"] = g.Reason
+	}
+	if g.OfferID != "" {
+		changes["offerId"] = g.OfferID
 	}
 	if len(g.promoted) > 0 {
 		changes["promoted"] = g.promoted
@@ -159,16 +184,19 @@ func (g *Game) Threshold(ctx context.Context, tx pgx.Tx, before, previousMinimum
 	if before == after && previousMinimum == g.Minimum {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, `UPDATE captain_task SET
+	updated, err := tx.Exec(ctx, `UPDATE captain_task SET
 		data=data || jsonb_build_object('mainCount',$3::int,'minimum',$4::int),
 		status=CASE WHEN $5 AND $3 >= $4 THEN 'DONE' ELSE status END,
 		version=version+1,updated_at=clock_timestamp()
 		WHERE team_id=$1 AND game_id=$2 AND kind IN ('CHECK_BOOKING','BOOKING_DEADLINE') AND status='OPEN'`,
-		g.TeamID, g.GameID, after, min(g.Minimum, g.Roster.Capacity), g.BookingStatus == "CONFIRMED"); err != nil {
+		g.TeamID, g.GameID, after, min(g.Minimum, g.Roster.Capacity), g.BookingStatus == "CONFIRMED")
+	if err != nil {
 		return err
 	}
 	if g.BookingStatus != "NOT_REQUESTED" {
-		return g.BookingTasks(ctx, tx, g.Minimum-after > previousMinimum-before)
+		// An open prebooking check already shows the new count.
+		warn := g.Minimum-after > previousMinimum-before && (!g.Prebooked || updated.RowsAffected() == 0)
+		return g.BookingTasks(ctx, tx, warn)
 	}
 	switch {
 	case before < previousMinimum && after >= g.Minimum:

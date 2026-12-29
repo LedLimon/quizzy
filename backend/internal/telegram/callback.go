@@ -17,7 +17,7 @@ import (
 	"github.com/LedLimon/quizzy/backend/internal/teams"
 )
 
-const stalePin = "Открой актуальный закреп и попробуй ещё раз"
+const staleButton = "Кнопка больше не действует. Открой «Мои игры»"
 
 // Keep the answer in place of the command until Telegram acknowledges it.
 // Recovery after a crash or network failure can now only resend the answer.
@@ -39,14 +39,14 @@ func (s Updates) processCallback(ctx context.Context, id int64, attempt int, e e
 			for {
 				err = pgx.BeginFunc(ctx, tx, func(sub pgx.Tx) error {
 					var applyErr error
-					answer, applyErr = plan.apply(ctx, sub, e, received)
+					answer, applyErr = s.applyCallback(ctx, sub, plan, e, received)
 					return applyErr
 				})
 				var busy *pgconn.PgError
 				if !errors.As(err, &busy) || busy.Code != "55P03" {
 					break
 				}
-				// Release the game and membership before retrying a busy team.
+				// Release the game and membership before retrying a busy team or post.
 				select {
 				case <-ctx.Done():
 					return ctx.Err()
@@ -59,7 +59,7 @@ func (s Updates) processCallback(ctx context.Context, id int64, attempt int, e e
 					return err
 				}
 				diagnostics.Failure("", "callback", err)
-				answer = "Не удалось изменить запись. Попробуй ещё раз"
+				answer = s.refusal("Не удалось изменить запись. Попробуй ещё раз")
 			}
 			e = event{CallbackID: e.CallbackID, Answer: answer}
 			_, err = tx.Exec(ctx, "UPDATE telegram_inbox SET payload=$2,callback_answer=$3 WHERE update_id=$1", id, e, answer)
@@ -69,7 +69,7 @@ func (s Updates) processCallback(ctx context.Context, id int64, attempt int, e e
 			return err
 		}
 	}
-	err := s.Client.answerCallback(ctx, e.CallbackID, e.Answer)
+	err := s.answerCallback(ctx, e.CallbackID, e.Answer)
 	var rejected *rejection
 	if errors.As(err, &rejected) && rejected.code == 400 {
 		return nil // Telegram no longer accepts this query ID.
@@ -77,15 +77,39 @@ func (s Updates) processCallback(ctx context.Context, id int64, attempt int, e e
 	return err
 }
 
-func (c Client) answerCallback(ctx context.Context, id, text string) error {
-	var ok bool
-	err := c.call(ctx, "answerCallbackQuery", url.Values{
-		"callback_query_id": {id}, "text": {text},
-	}, &ok, 4*time.Second)
-	if err == nil && !ok {
-		return unavailable
+// The inbox keeps the complete plain-text fallback for replays. Never put
+// a team key or any data from an untrusted button in the link.
+func (s Updates) refusal(reason string) string {
+	if s.MiniAppURL == "" {
+		return reason
 	}
-	return err
+	return reason + "\n" + s.MiniAppURL
+}
+
+func (s Updates) answerCallback(ctx context.Context, id, answer string) error {
+	form := url.Values{"callback_query_id": {id}, "text": {answer}}
+	send := func() error {
+		var ok bool
+		err := s.Client.call(ctx, "answerCallbackQuery", form, &ok, 4*time.Second)
+		if err == nil && !ok {
+			return unavailable
+		}
+		return err
+	}
+	if reason, linked := strings.CutSuffix(answer, "\n"+s.MiniAppURL); linked && s.MiniAppURL != "" {
+		form.Set("text", reason)
+		form.Set("url", s.MiniAppURL)
+		err := send()
+		var rejected *rejection
+		if !errors.As(err, &rejected) || rejected.code != 400 {
+			return err
+		}
+		// Telegram can reject a redirect on a non-game button.
+		form.Del("url")
+		form.Set("text", answer)
+		form.Set("show_alert", "true")
+	}
+	return send()
 }
 
 type callbackPlan struct {
@@ -99,11 +123,11 @@ type callbackPlan struct {
 func (s Updates) prepareCallback(ctx context.Context, e event) (callbackPlan, error) {
 	if e.Date <= 0 || e.ChatID >= 0 || e.UserID <= 0 || e.MessageID <= 0 || len(e.Data) != 34 ||
 		(e.Data[:2] != "j:" && e.Data[:2] != "l:") {
-		return callbackPlan{rejection: stalePin}, nil
+		return callbackPlan{rejection: staleButton}, nil
 	}
 	game, err := uuid.Parse(e.Data[2:])
 	if err != nil {
-		return callbackPlan{rejection: stalePin}, nil
+		return callbackPlan{rejection: staleButton}, nil
 	}
 	check, err := teams.PrepareCallback(ctx, s.Pool, e.ChatID, e.UserID)
 	if err != nil {
@@ -118,26 +142,28 @@ func (s Updates) prepareCallback(ctx context.Context, e event) (callbackPlan, er
 		name: strings.TrimSpace(member.User.FirstName + " " + member.User.LastName)}, nil
 }
 
-func (p callbackPlan) apply(ctx context.Context, tx pgx.Tx, e event, received time.Time) (string, error) {
+func (s Updates) applyCallback(ctx context.Context, tx pgx.Tx, p callbackPlan, e event, received time.Time) (string, error) {
 	if p.rejection != "" {
-		return p.rejection, nil
+		return s.refusal(p.rejection), nil
 	}
 	if err := teams.LockChat(ctx, tx, e.ChatID); err != nil {
 		if errors.Is(err, teams.ErrChatConflict) || errors.Is(err, teams.ErrNotFound) || errors.Is(err, teams.ErrUnavailable) {
-			return stalePin, nil
+			return s.refusal(staleButton), nil
 		}
 		return "", err
 	}
 	var team, status, booking, date string
+	var publication *string
 	err := tx.QueryRow(ctx, `
-		SELECT t.id,g.status,g.booking_status,to_char(g.starts_at AT TIME ZONE g.time_zone,'DD.MM')
+		SELECT t.id,g.publication_id,g.status,g.booking_status,to_char(g.starts_at AT TIME ZONE g.time_zone,'DD.MM')
 		FROM game g JOIN team t ON t.id=g.team_id
 		WHERE g.id=$1 AND t.chat_id=$2 AND t.status='ACTIVE' AND t.bot_can_deliver
 			AND g.status<>'DRAFT'
-			AND (g.starts_at AT TIME ZONE t.time_zone)::date < (clock_timestamp() AT TIME ZONE t.time_zone)::date + 14
-		FOR UPDATE OF g`, p.gameID, e.ChatID).Scan(&team, &status, &booking, &date)
+			AND (g.publication_id IS NOT NULL OR
+				(g.starts_at AT TIME ZONE t.time_zone)::date < (clock_timestamp() AT TIME ZONE t.time_zone)::date + 14)
+		FOR UPDATE OF g`, p.gameID, e.ChatID).Scan(&team, &publication, &status, &booking, &date)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return stalePin, nil
+		return s.refusal(staleButton), nil
 	}
 	if err != nil {
 		return "", err
@@ -153,18 +179,18 @@ func (p callbackPlan) apply(ctx context.Context, tx pgx.Tx, e event, received ti
 	err = tx.QueryRow(ctx, `SELECT id FROM team WHERE id=$1 AND chat_id=$2 AND status='ACTIVE'
 		AND bot_can_deliver FOR NO KEY UPDATE NOWAIT`, team, e.ChatID).Scan(&team)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return stalePin, nil
+		return s.refusal(staleButton), nil
 	}
 	if err != nil {
 		return "", err
 	}
-	valid, err := currentPin(ctx, tx, team, e.ChatID, e.MessageID)
+	valid, err := currentMessage(ctx, tx, team, publication, e.ChatID, e.MessageID)
 	if err != nil || !valid {
-		return stalePin, err
+		return s.refusal(staleButton), err
 	}
 	m, actor, err := p.member.Apply(ctx, tx, team, p.present, p.name)
 	if errors.Is(err, teams.ErrNotFound) {
-		return "Нет активного участия в команде. Открой «Мои игры» из закрепа", nil
+		return s.refusal("Нет активного участия в команде. Открой «Мои игры»"), nil
 	}
 	if err != nil {
 		return "", err
@@ -172,23 +198,23 @@ func (p callbackPlan) apply(ctx context.Context, tx pgx.Tx, e event, received ti
 	result, err := (roster.Service{}).ApplyCallback(ctx, tx, m, actor, p.gameID, e.Data[0] == 'l', received)
 	switch err {
 	case roster.ErrNotRegistered:
-		return "Тебя нет в списке этой игры", nil
+		return s.refusal("Тебя нет в списке этой игры"), nil
 	case roster.ErrStale:
-		return "Запись изменилась. Проверь «Мои игры»", nil
+		return s.refusal("Запись изменилась. Проверь «Мои игры»"), nil
 	case roster.ErrLeaveRequiresCaptain:
-		return roster.LeaveRequiresCaptainMessage, nil
+		return s.refusal(roster.LeaveRequiresCaptainMessage), nil
 	case roster.ErrFull:
-		return "Мест нет", nil
+		return s.refusal("Мест нет"), nil
 	case roster.ErrClosed:
 		switch {
 		case status == "CANCELLED":
-			return "Игра отменена", nil
+			return s.refusal("Игра отменена"), nil
 		case status == "FINISHED":
-			return "Игра завершена", nil
+			return s.refusal("Игра завершена"), nil
 		case booking == "DECLINED":
-			return "В брони отказано, запись приостановлена", nil
+			return s.refusal("В брони отказано, запись приостановлена"), nil
 		default:
-			return "Запись закрыта", nil
+			return s.refusal("Запись закрыта"), nil
 		}
 	case nil:
 		if result.JoinedMain {
@@ -200,22 +226,42 @@ func (p callbackPlan) apply(ctx context.Context, tx pgx.Tx, e event, received ti
 	}
 }
 
-// A pending edit keeps the displayed buttons valid. A recovery decision,
-// confirmed deletion or newly observed replacement invalidates the old pin
-// until a successful delivery confirms the current message.
-func currentPin(ctx context.Context, tx pgx.Tx, team string, chat, message int64) (bool, error) {
+// The game lock fixes the publication ID. Keep its address locked through
+// the roster write, yielding to delivery if it is replacing the message.
+// Pending edits keep the previous rendered revision valid. Deletion and
+// recovery clear it until the replacement has been delivered.
+func currentMessage(ctx context.Context, tx pgx.Tx, team string, publication *string, chat, message int64) (bool, error) {
+	if publication != nil {
+		var rendered bool
+		err := tx.QueryRow(ctx, `
+			SELECT p.rendered_revision IS NOT NULL
+			FROM publication p
+			WHERE p.team_id=$1 AND p.id=$2 AND p.chat_id=$3 AND p.message_id=$4
+				AND (p.rendered_revision IS NOT NULL OR (p.format IS NULL AND p.last_success_at IS NOT NULL))
+				AND NOT EXISTS (SELECT FROM delivery_job j WHERE j.team_id=p.team_id
+					AND j.publication_id=p.id AND j.kind='REFRESH_PIN' AND j.status IN ('UNKNOWN','SENDING'))
+			FOR NO KEY UPDATE OF p NOWAIT`, team, publication, chat, message).Scan(&rendered)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil || rendered {
+			return rendered, err
+		}
+	}
+
+	// Legacy sends can lack a revision or a publication ID. Only a
+	// confirmed delivery in the same scope can authorize such a button.
 	var valid bool
 	err := tx.QueryRow(ctx, `
-		WITH pins AS (
-			SELECT id,status,attempts,message_id,updated_at FROM delivery_job WHERE team_id=$1 AND kind='REFRESH_PIN'
-		), latest AS (
-			SELECT j.message_id,a.chat_id,j.updated_at FROM pins j
-			LEFT JOIN delivery_attempt a ON a.job_id=j.id AND a.attempt=j.attempts
-			WHERE j.status='SENT' ORDER BY j.updated_at DESC LIMIT 1
+		WITH latest AS (
+			SELECT chat_id,message_id,confirmed FROM publication_message_history
+			WHERE team_id=$1 AND publication_id IS NOT DISTINCT FROM $2::uuid
+			ORDER BY observed_at DESC, confirmed, id LIMIT 1
 		)
-		SELECT EXISTS (SELECT FROM latest l WHERE l.chat_id=$2 AND l.message_id=$3
-			AND NOT EXISTS (SELECT FROM pins WHERE status IN ('UNKNOWN','SENDING'))
-			AND NOT EXISTS (SELECT FROM pins j JOIN delivery_attempt a ON a.job_id=j.id
-				WHERE a.checked_at >= l.updated_at OR a.pin_observed_at >= l.updated_at))`, team, chat, message).Scan(&valid)
+		SELECT EXISTS (SELECT FROM latest WHERE confirmed AND chat_id=$3 AND message_id=$4)
+			AND NOT EXISTS (SELECT FROM delivery_job WHERE team_id=$1 AND kind='REFRESH_PIN'
+				AND publication_id IS NOT DISTINCT FROM $2::uuid AND status IN ('UNKNOWN','SENDING'))
+			AND NOT EXISTS (SELECT FROM publication WHERE chat_id=$3 AND message_id=$4 AND id IS DISTINCT FROM $2)`,
+		team, publication, chat, message).Scan(&valid)
 	return valid, err
 }

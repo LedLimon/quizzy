@@ -62,12 +62,10 @@ export function organizerLink(value: string | null) {
   if (url.protocol === 'https:' && !url.username && !url.password) return url;
 }
 
-export function GameCard({ game, featured, overlap, onOpen, onShowOverlap, details, manage, action }: {
+export function GameCard({ game, featured, onOpen, details, manage, action }: {
   game: Schema['Game'];
   featured?: boolean;
-  overlap?: string;
   onOpen?: () => void;
-  onShowOverlap?: () => void;
   details?: Schema['GameDetail'];
   manage?: ReactNode;
   action?: ReactNode;
@@ -105,11 +103,9 @@ export function GameCard({ game, featured, overlap, onOpen, onShowOverlap, detai
         </p>
         <p className="booking-status">{booking[game.bookingStatus]}</p>
       </div>
-      {(managementNotice || overlap) && (
+      {managementNotice && (
         <div className="game-card-notices">
-          {managementNotice && <p className="team">Доступно управление игрой</p>}
-          {overlap && <p className="warning"><Icon name="alert" size={16} />{overlap}</p>}
-          {overlap && onShowOverlap && <button className="game-text-action" type="button" onClick={onShowOverlap}>Показать обе игры</button>}
+          <p className="team">Доступно управление игрой</p>
         </div>
       )}
       {details && <GameDetails details={details} route={route} />}

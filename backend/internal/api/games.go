@@ -130,7 +130,9 @@ func RegisterGames(mux *http.ServeMux, sessions identity.Sessions, service games
 		}
 		writeJSON(w, http.StatusOK, detail)
 	}))
-	registerRegistrations(mux, item+"/registrations/me", sessions, roster.Service{DB: service.Pool, Access: service.Access})
+	registrations := roster.Service{DB: service.Pool, Access: service.Access}
+	registerRegistrations(mux, item+"/registrations/me", sessions, registrations)
+	registerSeatOffers(mux, item+"/seat-offers", sessions, registrations)
 }
 
 func scheduleHandler[T any](sessions identity.Sessions, run func(context.Context, string, identity.Actor, games.Command) (T, error)) http.HandlerFunc {

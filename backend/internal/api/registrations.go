@@ -61,6 +61,8 @@ func writeRegistrationError(w http.ResponseWriter, err error) {
 		message = roster.LeaveRequiresCaptainMessage
 	case roster.ErrStale:
 		message = "Запись изменилась. Обнови карточку игры и проверь её ещё раз"
+	case roster.ErrStaleOffer:
+		message = "Приглашение больше не действует. Обнови карточку игры"
 	default:
 		WriteError(w, err)
 		return

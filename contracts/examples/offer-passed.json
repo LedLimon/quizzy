@@ -1,0 +1,17 @@
+{
+  "teamId": "00000000-0000-4000-8000-000000000001",
+  "gameId": "00000000-0000-4000-8000-000000000011",
+  "registration": {
+    "registrationId": "00000000-0000-4000-8000-000000000037",
+    "status": "LEFT",
+    "position": null
+  },
+  "roster": {
+    "mainCount": 3,
+    "capacity": 6,
+    "waitingCount": 3
+  },
+  "bookingStatus": "CONFIRMED",
+  "rosterVersion": 24,
+  "message": "Приглашение закрыто. Место предложено следующему в резерве"
+}

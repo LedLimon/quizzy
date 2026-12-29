@@ -14,7 +14,9 @@ test('uses raw Telegram data, scopes only All games and follows server permissio
   expect((await login).headers()['x-csrf-token']).toBeUndefined();
   expect(await (await profile).headerValue('cookie')).toContain('quizzy_session=example');
   await expect(page.getByRole('article')).toHaveCount(2);
-  await expect(page.getByText('Пересечение по времени')).toHaveCount(2);
+  for (const { teamName } of games.items) {
+    await expect(page.getByRole('article').filter({ hasText: teamName })).toHaveCount(1);
+  }
 
   const team = page.getByRole('combobox', { name: 'Команда' });
   await page.getByRole('button', { name: 'Все игры' }).tap();
@@ -22,7 +24,6 @@ test('uses raw Telegram data, scopes only All games and follows server permissio
   await expect(page.getByText('Капитан · Управление командой')).toBeVisible();
   await expect(page.getByText('Доступно управление игрой')).toBeVisible();
   await expect(page.getByRole('article')).toHaveCount(1);
-  await expect(page.getByText('Пересечение по времени')).toHaveCount(0);
 
   await team.selectOption(me.teams[1].teamId);
   await expect(page.getByText('Игрок', { exact: true })).toBeVisible();
