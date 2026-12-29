@@ -59,18 +59,34 @@ func checkBooking(ctx context.Context, tx pgx.Tx, team, game, key, rule string, 
 	var starts time.Time
 	var deadline *time.Time
 	var booking string
+	var prebooked, checked bool
 	var count, minimum int
 	var captain *string
-	err := tx.QueryRow(ctx, `SELECT g.starts_at,g.booking_deadline_at,g.booking_status,
+	err := tx.QueryRow(ctx, `SELECT g.starts_at,g.booking_deadline_at,g.booking_status,g.prebooked,g.prebooking_checked,
 		(SELECT count(*) FROM registration WHERE team_id=g.team_id AND game_id=g.id AND status='MAIN'),
 		least(g.min_to_book,g.confirmed_seats),
 		coalesce(m.id,(SELECT id FROM team_member WHERE team_id=g.team_id AND active AND role='ADMIN' ORDER BY id LIMIT 1))
 		FROM game g LEFT JOIN team_member m ON m.team_id=g.team_id AND m.id=g.captain_id AND current_captain(g,m)
-		WHERE g.team_id=$1 AND g.id=$2`, team, game).Scan(&starts, &deadline, &booking, &count, &minimum, &captain)
+		WHERE g.team_id=$1 AND g.id=$2`, team, game).Scan(&starts, &deadline, &booking, &prebooked, &checked, &count, &minimum, &captain)
 	if err != nil {
 		return err
 	}
-	if !starts.After(now) || !delivery.BookingWarningDue(rule, booking, count, minimum, deadline, now) {
+	if !starts.After(now) {
+		return nil
+	}
+	if rule == "dayBefore" {
+		if now.Before(starts.Add(-24*time.Hour)) || prebooked && checked {
+			return nil
+		}
+		if prebooked {
+			// A later departure can now trigger LOW_ROSTER even if today's
+			// check found a full team. Commit this with the check job.
+			if _, err := tx.Exec(ctx, "UPDATE game SET prebooking_checked=true WHERE team_id=$1 AND id=$2", team, game); err != nil {
+				return err
+			}
+		}
+	}
+	if !delivery.BookingWarningDue(rule, booking, count, minimum, deadline, now) {
 		return nil
 	}
 	kind := "CHECK_BOOKING"
@@ -78,8 +94,6 @@ func checkBooking(ctx context.Context, tx pgx.Tx, team, game, key, rule string, 
 	if rule != "dayBefore" {
 		kind = "BOOKING_DEADLINE"
 		due = *deadline
-	} else if now.Before(starts.Add(-24 * time.Hour)) {
-		return nil
 	}
 	// Escalate a pending warning instead of leaving multiple open tasks.
 	// Changing the reason key invalidates any queued, less urgent notification.

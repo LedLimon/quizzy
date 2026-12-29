@@ -19,6 +19,8 @@ func (g *Game) BookingTasks(ctx context.Context, tx pgx.Tx, warnOnShortfall bool
 	case g.Roster.MainCount > g.Roster.Capacity:
 		kind = "SEAT_CONFLICT"
 		data["confirmedSeats"] = g.Roster.Capacity
+	case g.Prebooked && !g.PrebookingChecked:
+		// The day-before worker owns the first shortfall check.
 	case g.Roster.MainCount < min(g.Minimum, g.Roster.Capacity):
 		// A smaller confirmed team requires explicit acceptance at booking.
 		kind = "LOW_ROSTER"
