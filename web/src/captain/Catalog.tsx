@@ -129,8 +129,6 @@ export function Catalog({ api, team, settings, games, weeks, accessError, add, m
       </select></label>
       <button className="action" type="submit">Найти</button>
     </form>
-    {(filters.city || settings.city).trim().toLocaleLowerCase('ru') === 'санкт-петербург' &&
-      <a href="https://spb.findquiz.ru/quiz/search" target="_blank" rel="noreferrer">Афиша Петербурга на FindQuiz ↗</a>}
     <button className="action" onClick={manual}>Создать вручную</button>
     {error && <p role="alert">{error}</p>}
     {error && !catalog && <button className="action" onClick={() => {
@@ -139,18 +137,6 @@ export function Catalog({ api, team, settings, games, weeks, accessError, add, m
     }}>Повторить поиск</button>}
     {!catalog && !error && <p role="status">Загружаем каталог…</p>}
     {catalog && <>
-      {catalog.sources.length > 0 && <section className="cap-panel cap-game" aria-label="Состояние источников">
-        <h2>Источники</h2>
-        {catalog.sources.map(source => <div key={source.provider} className="cap-source">
-          <strong>{providerNames[source.provider] ?? source.provider}</strong>
-          <small>{source.lastSuccessAt
-            ? <>Последнее обновление · <time dateTime={source.lastSuccessAt}>{when(source.lastSuccessAt, timeZone)}</time></>
-            : 'Успешных обновлений пока нет'}</small>
-          {source.status === 'FAILED' && <p className="cap-warning">Сайт не обновился. Проверьте данные у организатора.</p>}
-          {source.status === 'PARTIAL' && <p className="warning">Источник обновился частично.</p>}
-          {source.warnings.map((message, index) => <p key={index}>{message}</p>)}
-        </div>)}
-      </section>}
       <section className="cap-panel cap-game" aria-label="Фильтры результатов">
         <label>Организатор<input value={organizer} onChange={event => setOrganizer(event.target.value)} /></label>
         <label className="cap-check">
