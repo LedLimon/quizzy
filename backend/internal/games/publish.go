@@ -21,6 +21,7 @@ import (
 )
 
 type Preview struct {
+	Scope          string            `json:"scope,omitempty"`
 	TeamID         string            `json:"teamId"`
 	TeamName       string            `json:"teamName"`
 	PreviewVersion string            `json:"previewVersion"`
@@ -32,10 +33,13 @@ type Preview struct {
 	Warnings       []string          `json:"warnings"`
 }
 
+// The ID and delivery are absent only on pre-migration command replays.
 type Publication struct {
-	TeamID  string   `json:"teamId"`
-	GameIDs []string `json:"gameIds"`
-	Pin     Pin      `json:"pin"`
+	ID       string               `json:"publicationId,omitempty"`
+	Delivery *PublicationDelivery `json:"delivery,omitempty"`
+	TeamID   string               `json:"teamId"`
+	GameIDs  []string             `json:"gameIds"`
+	Pin      Pin                  `json:"pin"`
 }
 
 func scheduleCommand[T any](ctx context.Context, s Service, teamID string, caller identity.Actor, operation string, cmd Command,
@@ -66,20 +70,34 @@ func (s Service) Publish(ctx context.Context, teamID string, caller identity.Act
 		if parseErr != nil {
 			return Publication{}, parseErr
 		}
-		if _, err := s.prepareSchedule(ctx, tx, a, batch); err != nil {
+		preview, err := s.prepareSchedule(ctx, tx, a, batch)
+		if err != nil {
+			return Publication{}, err
+		}
+		var publicationID string
+		var revision int64
+		err = tx.QueryRow(ctx, `
+			WITH target AS (
+				UPDATE team SET schedule_revision=schedule_revision+1, updated_at=now()
+				WHERE id=$1 RETURNING id, chat_id, schedule_revision
+			)
+			INSERT INTO publication(team_id, chat_id, revision, format)
+			SELECT id, chat_id, schedule_revision, $2 FROM target RETURNING id, revision`,
+			a.teamID, preview.PinSize.Format).Scan(&publicationID, &revision)
+		if err != nil {
 			return Publication{}, err
 		}
 		// Recheck kickoff after any wait for creator membership locks. The
 		// row-count check rolls back the entire batch if a game has started.
 		tag, err := tx.Exec(ctx, `
 			WITH published AS (
-				UPDATE game SET status = 'PUBLISHED', version = version + 1, updated_at = now()
+				UPDATE game SET status = 'PUBLISHED', publication_id = $5, version = version + 1, updated_at = now()
 				WHERE team_id = $1 AND id = ANY($2::uuid[]) AND status = 'DRAFT' AND starts_at > $4
 				RETURNING team_id, id, version
 			)
 			INSERT INTO audit_log(team_id, actor_id, action, entity_type, entity_id, changes)
-			SELECT team_id, $3, 'GAME_PUBLISHED', 'GAME', id, jsonb_build_object('version', version)
-			FROM published`, a.teamID, batch.ids, a.userID, s.Access.Now())
+			SELECT team_id, $3, 'GAME_PUBLISHED', 'GAME', id, jsonb_build_object('version', version, 'publicationId', $5::uuid)
+			FROM published`, a.teamID, batch.ids, a.userID, s.Access.Now(), publicationID)
 		if err != nil {
 			return Publication{}, err
 		}
@@ -95,11 +113,7 @@ func (s Service) Publish(ctx context.Context, teamID string, caller identity.Act
 				return Publication{}, err
 			}
 		}
-		pin, err := enqueuePin(ctx, tx, a, "publish", cmd.Key)
-		if err != nil {
-			return Publication{}, err
-		}
-		return Publication{TeamID: a.teamID, GameIDs: batch.ids, Pin: pin}, nil
+		return queuePublication(ctx, tx, a, publicationID, revision, "publish", cmd.Key)
 	}, batch.ids...)
 }
 
@@ -150,18 +164,24 @@ type scheduledGame struct {
 	creatorSeat    *roster.CreatorSeat
 }
 
-func readSchedule(ctx context.Context, tx pgx.Tx, teamID string, batch draftBatch, now, end time.Time) ([]scheduledGame, error) {
-	rows, err := tx.Query(ctx, `SELECT `+draftColumns+`, g.confirmed_seats, g.show_price,
+func readSchedule(ctx context.Context, tx pgx.Tx, teamID string, ids []string, publicationID *string, now, end time.Time) ([]scheduledGame, error) {
+	query := `SELECT ` + draftColumns + `, g.confirmed_seats, g.show_price,
 			g.show_address, g.join_creator_id, captain.display_name
-		FROM game g `+lockedCaptain+`
-		WHERE g.team_id = $1 AND (
-			g.id = ANY($2::uuid[]) OR (g.status = 'PUBLISHED' AND g.starts_at < $3
-			AND coalesce(g.ends_at, g.starts_at + interval '3 hours') > $4))
-		ORDER BY g.id`, teamID, batch.ids, end, now)
+		FROM game g ` + lockedCaptain + `
+		WHERE g.team_id = $1 AND `
+	args := []any{teamID, ids}
+	if ids != nil {
+		query += "g.id = ANY($2::uuid[])"
+	} else {
+		query += `g.publication_id IS NOT DISTINCT FROM $2::uuid AND g.status = 'PUBLISHED'
+			AND g.starts_at < $3 AND coalesce(g.ends_at, g.starts_at + interval '3 hours') > $4`
+		args = []any{teamID, publicationID, end, now}
+	}
+	rows, err := tx.Query(ctx, query+" ORDER BY g.id", args...)
 	if err != nil {
 		return nil, err
 	}
-	games, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (scheduledGame, error) {
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (scheduledGame, error) {
 		var g scheduledGame
 		var name *string
 		g.TeamID = teamID
@@ -172,22 +192,6 @@ func readSchedule(ctx context.Context, tx pgx.Tx, teamID string, batch draftBatc
 		g.normalizeInstants()
 		return g, err
 	})
-	if err != nil {
-		return nil, err
-	}
-	found := 0
-	for _, g := range games {
-		if version, ok := batch.versions[g.ID]; ok {
-			found++
-			if g.Status != "DRAFT" || g.Version != version {
-				return nil, ErrVersion
-			}
-		}
-	}
-	if found != len(batch.ids) {
-		return nil, teams.ErrNotFound
-	}
-	return games, nil
 }
 
 func (s Service) prepareSchedule(ctx context.Context, tx pgx.Tx, a actor, batch draftBatch) (Preview, error) {
@@ -198,15 +202,21 @@ func (s Service) prepareSchedule(ctx context.Context, tx pgx.Tx, a actor, batch 
 	now := s.Access.Now().In(loc)
 	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
 	end := start.AddDate(0, 0, 14)
-	games, err := readSchedule(ctx, tx, a.teamID, batch, now, end)
+	games, err := readSchedule(ctx, tx, a.teamID, batch.ids, nil, now, end)
 	if err != nil {
 		return Preview{}, err
+	}
+	if len(games) != len(batch.ids) {
+		return Preview{}, teams.ErrNotFound
 	}
 	format := cmp.Or(s.PinFormat, telegram.PinRich)
 	var warnings []string
 	for i := range games {
 		g := &games[i]
-		if g.Status != "DRAFT" || g.CatalogEventID == nil {
+		if g.Status != "DRAFT" || g.Version != batch.versions[g.ID] {
+			return Preview{}, ErrVersion
+		}
+		if g.CatalogEventID == nil {
 			continue
 		}
 		// Freeze the revision through publication. An edit between preview
@@ -251,12 +261,6 @@ func (s Service) prepareSchedule(ctx context.Context, tx pgx.Tx, a actor, batch 
 		return Preview{}, ErrVersion
 	}
 	for _, g := range games {
-		if g.Status != "DRAFT" {
-			if !g.end().After(now) {
-				return Preview{}, ErrVersion
-			}
-			continue
-		}
 		if g.BookingStatus != "NOT_REQUESTED" && g.BookingStatus != "CONFIRMED" {
 			return Preview{}, invalidField("drafts", "Проверь статус брони перед публикацией")
 		}
@@ -278,7 +282,7 @@ func (s Service) prepareSchedule(ctx context.Context, tx pgx.Tx, a actor, batch 
 	})
 	for i := range games {
 		g := &games[i]
-		if g.Status != "DRAFT" || g.JoinCreatorID == nil {
+		if g.JoinCreatorID == nil {
 			continue
 		}
 		g.creatorSeat, err = roster.JoinCreator(ctx, tx, a.teamID, g.ID, batch.expected == "")
@@ -295,11 +299,8 @@ func (s Service) prepareSchedule(ctx context.Context, tx pgx.Tx, a actor, batch 
 	if err != nil {
 		return Preview{}, err
 	}
-	// The local preview also works with Telegram disabled. Only visible text
-	// is returned, and the URL is never put into the delivery job.
-	link := cmp.Or(s.MiniAppURL, "https://t.me/quizzy_bot/quiz") + "?startapp=" + a.publicKey
-	schedule := telegram.PinSchedule{PeriodStart: start, MyGamesURL: link}
-	preview, err := renderSchedule(a, games, lineups, schedule, now, format, version)
+	preview, err := renderSchedule(a, games, lineups, s.newSchedule(a, start), now, format, version)
+	preview.Scope = "SELECTED_DRAFTS"
 	preview.Warnings = append(preview.Warnings, warnings...)
 	return preview, err
 }

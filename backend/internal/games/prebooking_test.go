@@ -29,9 +29,9 @@ func TestPrebooking(t *testing.T) {
 	if !strings.Contains(p.PinText, "Бронь подтверждена") || !strings.Contains(p.PinText, "0/6") {
 		t.Fatal(p.PinText)
 	}
-	publish(t, s, confirm(p, id))
+	pub := publish(t, s, confirm(p, id))
 	s.MiniAppURL = "https://t.me/quizzy_bot/quiz"
-	pin, err := s.RenderPin(ctx, testutil.North)
+	pin, err := s.RenderPin(ctx, testutil.North, &pub.ID)
 	if err != nil || pin.PreviewText != p.PinText {
 		t.Fatalf("first message: %s, %v", pin.PreviewText, err)
 	}

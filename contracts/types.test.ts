@@ -1,5 +1,19 @@
 import type { operations } from "./api";
 
+type Post = operations["listPublications"]["responses"][200]["content"]["application/json"]["items"][number];
+type Repair = operations["repairPublication"];
+type Decision = NonNullable<Repair["requestBody"]>["content"]["application/json"];
+declare const post: Post;
+const repairPath: Repair["parameters"]["path"] = {teamId: post.teamId, publicationId: post.publicationId};
+// @ts-expect-error A team alone does not identify a publication.
+const missingPublication: Repair["parameters"]["path"] = {teamId: post.teamId};
+if (post.delivery.review) {
+  const found: Decision = {...post.delivery.review, decision: "FOUND", messageId: 54};
+  const absent: Decision = {...post.delivery.review, decision: "ABSENT"};
+  // @ts-expect-error A found message needs its number.
+  const incomplete: Decision = {...post.delivery.review, decision: "FOUND"};
+}
+
 type Card = operations["getGame"]["responses"][200]["content"]["application/json"];
 type Save = operations["saveResult"]["requestBody"]["content"]["application/json"];
 type Leave = operations["leaveGame"]["parameters"]["query"];

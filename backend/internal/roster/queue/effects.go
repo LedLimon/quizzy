@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -16,23 +17,52 @@ type promotion struct {
 	Number    int64   `json:"promotionNumber"`
 }
 
-// The game is already locked. Never skip a locked waiter or use a client's time.
-func (g *Game) Promote(ctx context.Context, tx pgx.Tx) error {
-	free := g.Roster.Capacity - g.Roster.MainCount
-	if free <= 0 || g.Roster.WaitingCount == 0 || g.BookingStatus == "DECLINED" {
+type offer struct {
+	RegistrationID string `json:"registrationId"`
+	ID             string `json:"offerId"`
+}
+
+// Allocate runs under the game lock with current counts. Existing offers
+// survive a pause or reschedule and cannot turn into automatic promotions.
+func (g *Game) Allocate(ctx context.Context, tx pgx.Tx) error {
+	free := g.Roster.Capacity - g.OccupiedSeats()
+	if free <= 0 || g.Roster.WaitingCount == g.held || g.BookingStatus == "DECLINED" || g.Status != "PUBLISHED" || g.Frozen {
 		return nil
 	}
-	rows, err := tx.Query(ctx, `
+	// Take one decision time for the whole batch, after waiting for locks.
+	var now time.Time
+	if err := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
+		return err
+	}
+	if !g.StartsAt.After(now) {
+		return nil
+	}
+	const waiting = `
 		WITH waiting AS (
-			SELECT id FROM registration WHERE team_id=$1 AND game_id=$2 AND status='WAITLIST'
+			SELECT id FROM registration
+			WHERE team_id=$1 AND game_id=$2 AND status='WAITLIST' AND seat_offer_id IS NULL
 			ORDER BY queue_seq LIMIT $3
-		), promoted AS (
-			UPDATE registration r SET status='MAIN', promoted_at=clock_timestamp(),
+		)`
+	if g.StartsAt.Sub(now) < 24*time.Hour {
+		rows, err := tx.Query(ctx, waiting+`, offered AS (
+			UPDATE registration r SET seat_offer_id=gen_random_uuid(), seat_offered_at=$4
+			FROM waiting w WHERE r.id=w.id
+			RETURNING r.id, r.seat_offer_id, r.queue_seq
+		)
+		SELECT id, seat_offer_id FROM offered ORDER BY queue_seq`, g.TeamID, g.GameID, free, now)
+		if err != nil {
+			return err
+		}
+		g.offered, err = pgx.CollectRows(rows, pgx.RowToStructByPos[offer])
+		return err
+	}
+	rows, err := tx.Query(ctx, waiting+`, promoted AS (
+			UPDATE registration r SET status='MAIN', promoted_at=$4,
 				promotion_number=r.promotion_number+1
 			FROM waiting w WHERE r.id=w.id
 			RETURNING r.id, coalesce(r.member_id, r.invited_by) AS recipient, r.promotion_number, r.queue_seq
 		)
-		SELECT id, recipient, promotion_number FROM promoted ORDER BY queue_seq`, g.TeamID, g.GameID, free)
+		SELECT id, recipient, promotion_number FROM promoted ORDER BY queue_seq`, g.TeamID, g.GameID, free, now)
 	if err != nil {
 		return err
 	}
@@ -44,7 +74,7 @@ func (g *Game) SaveRoster(ctx context.Context, tx pgx.Tx, userID string, before 
 	if err := g.Counts(ctx, tx); err != nil {
 		return err
 	}
-	if g.Registration != nil || len(g.promoted) > 0 {
+	if g.Registration != nil || g.Allocated() {
 		g.RosterVersion++
 	}
 	_, err := tx.Exec(ctx, `
@@ -71,6 +101,9 @@ func (g *Game) SaveRoster(ctx context.Context, tx pgx.Tx, userID string, before 
 	}
 	if len(g.promoted) > 0 {
 		changes["promoted"] = g.promoted
+	}
+	if len(g.offered) > 0 {
+		changes["offered"] = g.offered
 	}
 	_, err = tx.Exec(ctx, `
 		INSERT INTO audit_log(team_id, actor_id, action, entity_type, entity_id, changes)

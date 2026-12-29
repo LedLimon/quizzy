@@ -16,7 +16,7 @@ import (
 // The worker rechecks its revision and chat after Prepare, before any I/O.
 type PinSync struct {
 	Client Client
-	Render func(context.Context, string) (PinPayload, error)
+	Render func(context.Context, string, *string) (PinPayload, error)
 }
 
 func (s PinSync) Prepare(ctx context.Context, job delivery.Job) (delivery.Request, error) {
@@ -24,7 +24,7 @@ func (s PinSync) Prepare(ctx context.Context, job delivery.Job) (delivery.Reques
 	if job.Kind != "REFRESH_PIN" || job.ChatID >= 0 || json.Unmarshal(job.Payload, &event) != nil {
 		return delivery.Request{}, delivery.ErrPermanent
 	}
-	payload, err := s.Render(ctx, job.TeamID)
+	payload, err := s.Render(ctx, job.TeamID, job.PublicationID)
 	if errors.Is(err, ErrPinOverflow) {
 		return delivery.Request{}, delivery.ErrPermanent
 	}

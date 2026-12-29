@@ -93,8 +93,8 @@ func TestPinSyncWebhook(t *testing.T) {
 			if sends[chat] == 1 && !strings.Contains(payload, "игр нет") {
 				t.Error("expected empty schedule")
 			}
-			if sends[chat] == 2 && !strings.Contains(payload, "Онлайн") {
-				t.Error("replacement lost the game")
+			if sends[chat] > 1 && !strings.Contains(payload, "Онлайн") {
+				t.Error("publication or replacement lost the game")
 			}
 			return message(chat, fmt.Sprint(40+sends[chat]))
 		case "pinChatMessage":
@@ -105,11 +105,12 @@ func TestPinSyncWebhook(t *testing.T) {
 			return success("true")
 		case "editMessageText":
 			edits++
-			if chat != "-1" || r.PostFormValue("message_id") != "41" || !strings.Contains(r.PostFormValue("rich_message"), "Онлайн") {
+			// Message 41 belongs to the legacy setup, never to the publication.
+			if chat != "-1" || r.PostFormValue("message_id") != "42" || !strings.Contains(r.PostFormValue("rich_message"), "Онлайн") {
 				t.Error("edited wrong message or missing published game")
 			}
 			if edits == 1 {
-				return message(chat, "41")
+				return message(chat, "42")
 			}
 			return rejected(400, "Bad Request: message to edit not found")
 		}
@@ -184,10 +185,14 @@ func TestPinSyncWebhook(t *testing.T) {
 	drafts := `{"drafts":[{"gameId":"` + draft.Game.ID + `","expectedVersion":1}]`
 	var preview games.Preview
 	call("POST", base+"/schedule/preview", drafts+"}", 200, &preview)
-	call("POST", base+"/schedule/publish", drafts+`,"expectedPreviewVersion":"`+preview.PreviewVersion+`"}`, 200, nil)
+	var publication games.Publication
+	call("POST", base+"/schedule/publish", drafts+`,"expectedPreviewVersion":"`+preview.PreviewVersion+`"}`, 200, &publication)
 	wait(3)
-	call("POST", base+"/pin/repair", "", 202, nil)
+	repair := base + "/publications/" + publication.ID + "/repair"
+	call("POST", repair, "", 202, nil)
 	wait(4)
+	call("POST", repair, "", 202, nil)
+	wait(5)
 	var settings teams.Settings
 	call("GET", base+"/settings", "", 200, &settings)
 	p := settings.Pin
@@ -196,10 +201,8 @@ func TestPinSyncWebhook(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	for chat, n := range map[string]int{"-1": 2, "-2": 1} {
-		if sends[chat] != n || pins[chat] != n || edits != 2 {
-			t.Fatalf("created: %v, pinned: %v, edits: %d", sends, pins, edits)
-		}
+	if sends["-1"] != 3 || sends["-2"] != 1 || pins["-1"] != 4 || pins["-2"] != 1 || edits != 2 {
+		t.Fatalf("created: %v, pinned: %v, edits: %d", sends, pins, edits)
 	}
 }
 
@@ -399,7 +402,7 @@ func TestPinSyncRoster(t *testing.T) {
 	testutil.TwoTeams(t, pool)
 	var gameID string
 	err := pool.QueryRow(ctx, `INSERT INTO game(team_id,title,starts_at,time_zone,details,min_to_book,capacity,waitlist_enabled,reminders,status)
-        VALUES ($1,'Квиз & сон',now()+interval '1 day','Europe/Moscow','{}',2,2,true,'{}','PUBLISHED') RETURNING id`, testutil.North).Scan(&gameID)
+        VALUES ($1,'Квиз & сон',now()+interval '2 days','Europe/Moscow','{}',2,2,true,'{}','PUBLISHED') RETURNING id`, testutil.North).Scan(&gameID)
 	if err != nil {
 		t.Fatal(err)
 	}

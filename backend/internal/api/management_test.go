@@ -49,7 +49,7 @@ func managementAPI(t *testing.T) *management {
 	}
 	testutil.TwoTeams(t, pool)
 	now := time.Now().UTC().Truncate(time.Second)
-	f := &management{pool: pool, start: now.Add(24 * time.Hour).Format(time.RFC3339)}
+	f := &management{pool: pool, start: now.Add(48 * time.Hour).Format(time.RFC3339)}
 	// Exercise the production router and session exchange. Only getChatMember
 	// is simulated, and any attempt to send a message fails the test.
 	transport := http.DefaultTransport

@@ -254,6 +254,7 @@ func TestPinRendererCallbackBytesAndActions(t *testing.T) {
 	schedule := pinTestSchedule(3)
 	schedule.Games[0].ID = strings.Repeat("я", 31)
 	schedule.Games[0].Main = []string{"Аня"}
+	schedule.Games[0].Reserve = nil
 	schedule.Games[1].StartsAt = schedule.Games[0].StartsAt
 	schedule.Games[1].Status, schedule.Games[1].CanJoin = "В брони отказано", false
 	schedule.Games[2].Status, schedule.Games[2].CanJoin, schedule.Games[2].CanLeave = "Игра идёт", false, false
@@ -277,6 +278,16 @@ func TestPinRendererCallbackBytesAndActions(t *testing.T) {
 	schedule.Games[0].ID += "b"
 	if payload, err := Render(schedule, PinText); err == nil || payload != (PinPayload{}) {
 		t.Fatalf("accepted a 65-byte callback: %#v, %v", payload, err)
+	}
+}
+
+func TestPinRendererHeldSeat(t *testing.T) {
+	schedule := pinTestSchedule(1)
+	schedule.Games[0].Main = []string{"Аня"}
+	payload := mustRenderPin(t, schedule, PinRich)
+	rows := pinTestRows(t, payload, PinRich)
+	if rows[0][0].Text != "В резерв" || !strings.Contains(payload.PreviewText, "1/2 · Аня") {
+		t.Fatalf("held seat changed lineup or allowed direct join: %q, %v", payload.PreviewText, rows)
 	}
 }
 

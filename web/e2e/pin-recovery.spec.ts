@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { csrfToken, me, mockTelegram } from './telegram';
-import preview from '../../contracts/examples/preview.json' with { type: 'json' };
+import preview from '../../contracts/examples/legacy-preview.json' with { type: 'json' };
 import published from '../../contracts/examples/published.json' with { type: 'json' };
 
 const team = me.teams[0];

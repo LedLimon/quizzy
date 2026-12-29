@@ -53,7 +53,7 @@ func game(t *testing.T, pool *pgxpool.Pool, capacity int) string {
 	err := pool.QueryRow(t.Context(), `
 		INSERT INTO game(team_id, captain_id, title, starts_at, time_zone, details,
 			min_to_book, capacity, waitlist_enabled, reminders, status)
-		SELECT team_id, id, 'Квиз', now() + interval '1 day', 'Europe/Moscow', '{}',
+		SELECT team_id, id, 'Квиз', now() + interval '2 days', 'Europe/Moscow', '{}',
 			least(4, $3::int), $3, true, '{}', 'PUBLISHED'
 		FROM team_member WHERE team_id = $1 AND user_id = $2 RETURNING id`,
 		testutil.North, testutil.Dima, capacity).Scan(&id)

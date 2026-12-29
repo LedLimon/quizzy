@@ -43,6 +43,7 @@ func seedLineup(t *testing.T, s gameFixture, id string) {
 
 func assertClosed(t *testing.T, s gameFixture, id string) {
 	t.Helper()
+	checkLifecycle(t, s, "SELECT count(seat_offer_id)=0 FROM registration WHERE game_id=$1", id)
 	ctx := t.Context()
 	update := command(`{"expectedVersion":2,"confirmedStartsAt":"2027-01-01T00:30:00+03:00","fields":{"venue":"Новая"}}`)
 	if _, err := s.EditGame(ctx, testutil.North, id, s.dima, update); !errors.Is(err, games.ErrState) {
@@ -72,6 +73,7 @@ func assertClosed(t *testing.T, s gameFixture, id string) {
 		`UPDATE game SET starts_at=starts_at+interval '1 day' WHERE id=$1`,
 		`UPDATE game SET roster_snapshot='{}' WHERE id=$1`,
 		`UPDATE registration SET guest_name='Замена' WHERE game_id=$1 AND queue_seq=3`,
+		`UPDATE registration SET seat_offer_id=gen_random_uuid(),seat_offered_at=now() WHERE game_id=$1 AND queue_seq=4`,
 		`DELETE FROM registration WHERE game_id=$1 AND status='LEFT'`,
 		`INSERT INTO registration(team_id,game_id,guest_name,added_by,status,queue_seq)
 		 SELECT team_id,id,'Ещё гость',captain_id,'MAIN',6 FROM game WHERE id=$1`,
@@ -126,8 +128,10 @@ func TestGameLifecycleStartRestartFinish(t *testing.T) {
 	s.MiniAppURL = "https://t.me/quizzy_bot/quiz"
 	g := createGame(t, s, command(draftBody)).Game
 	id, start := g.ID, g.Conditions.StartsAt
-	publish(t, s, confirm(preview(t, s, id), id))
+	pub := publish(t, s, confirm(preview(t, s, id), id))
 	seedLineup(t, s, id)
+	execGameSQL(t, s, "UPDATE game SET capacity=3 WHERE id=$1", id)
+	execGameSQL(t, s, "UPDATE registration SET seat_offer_id=gen_random_uuid(),seat_offered_at=now() WHERE game_id=$1 AND queue_seq=4", id)
 	execGameSQL(t, s, "UPDATE app_session SET expires_at=$1", now.AddDate(0, 2, 0))
 
 	advance := func(at time.Time) {
@@ -169,7 +173,7 @@ func TestGameLifecycleStartRestartFinish(t *testing.T) {
 		card.Lineup.Waitlist[0].DisplayName != "Петя" || card.Lineup.Waitlist[1].DisplayName != "Аня" {
 		t.Fatalf("playing: %+v %v", card, err)
 	}
-	pin, err := s.RenderPin(ctx, testutil.North)
+	pin, err := s.RenderPin(ctx, testutil.North, &pub.ID)
 	if err != nil || !strings.Contains(pin.PreviewText, "Игра идёт") || !strings.Contains(pin.PreviewText, "Юля") ||
 		strings.Contains(pin.PreviewText, "Другое имя") {
 		t.Fatalf("in-progress pin: %s %v", pin.PreviewText, err)
@@ -192,7 +196,7 @@ func TestGameLifecycleStartRestartFinish(t *testing.T) {
 	if _, err := s.GetGame(ctx, testutil.North, id, s.julia); !errors.Is(err, teams.ErrNotFound) {
 		t.Fatalf("inactive participant: %v", err)
 	}
-	pin, err = s.RenderPin(ctx, testutil.North)
+	pin, err = s.RenderPin(ctx, testutil.North, &pub.ID)
 	if err != nil || strings.Contains(pin.PreviewText, "Кино") {
 		t.Fatalf("archived pin: %s %v", pin.PreviewText, err)
 	}
@@ -254,7 +258,7 @@ func TestGameLifecycleRescheduleAndCancelOne(t *testing.T) {
 	id := createGame(t, s, command(body)).Game.ID
 	secondBody := strings.NewReplacer("Кино", "Музыка", "2027-01-03T19:30", "2027-01-04T19:30").Replace(body)
 	other := createGame(t, s, command(secondBody)).Game.ID
-	publish(t, s, confirm(preview(t, s, id, other), id, other))
+	pub := publish(t, s, confirm(preview(t, s, id, other), id, other))
 	seedLineup(t, s, id)
 	seedLineup(t, s, other)
 	checkLifecycle(t, s, `SELECT count(*)=6 AND count(*) FILTER(WHERE kind='REMINDER')=3
@@ -327,7 +331,7 @@ func TestGameLifecycleRescheduleAndCancelOne(t *testing.T) {
 		AND (SELECT count(*) FROM delivery_job WHERE game_id=$2 AND status='PENDING')=6
 		AND EXISTS(SELECT FROM game WHERE id=$2 AND status='PUBLISHED' AND version=2 AND roster_frozen_at IS NULL)`,
 		id, other, card.Game.Captain.MemberID)
-	pin, err := s.RenderPin(ctx, testutil.North)
+	pin, err := s.RenderPin(ctx, testutil.North, &pub.ID)
 	if err != nil || strings.Contains(pin.PreviewText, "Кино") || !strings.Contains(pin.PreviewText, "Музыка") {
 		t.Fatalf("wrong pin: %s %v", pin.PreviewText, err)
 	}
