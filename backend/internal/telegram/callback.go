@@ -202,7 +202,7 @@ func (s Updates) applyCallback(ctx context.Context, tx pgx.Tx, p callbackPlan, e
 	case roster.ErrStale:
 		return s.refusal("Запись изменилась. Проверь «Мои игры»"), nil
 	case roster.ErrLeaveRequiresCaptain:
-		return s.refusal(roster.LeaveRequiresCaptainMessage), nil
+		return roster.LeaveRequiresCaptainMessage, nil
 	case roster.ErrFull:
 		return s.refusal("Мест нет"), nil
 	case roster.ErrClosed:

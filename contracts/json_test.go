@@ -78,6 +78,7 @@ func TestWireJSON(t *testing.T) {
 		"last-seat":       new(registrationChange),
 		"waitlist":        new(registrationChange),
 		"left":            new(registrationChange),
+		"left-waitlist":   new(registrationChange),
 		"offer-accepted":  new(registrationChange),
 		"offer-declined":  new(registrationChange),
 		"offer-passed":    new(registrationChange),

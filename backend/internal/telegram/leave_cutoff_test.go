@@ -12,7 +12,7 @@ import (
 func TestCallbackLeaveCutoff(t *testing.T) {
 	ctx := t.Context()
 	pool, game := testutil.RegistrationGame(t)
-	var batch, answer string
+	var batch, answer, redirect string
 	client := Client{BotID: 8, Membership: Membership{Token: "test", Transport: transport(func(r *http.Request) (*http.Response, error) {
 		switch r.URL.Path {
 		case "/bottest/getUpdates":
@@ -21,13 +21,14 @@ func TestCallbackLeaveCutoff(t *testing.T) {
 			return reply(fmt.Sprintf(`{"user":{"id":%s,"first_name":"Игрок"},"status":"member"}`, r.PostFormValue("user_id")))
 		case "/bottest/answerCallbackQuery":
 			answer = r.PostFormValue("text")
+			redirect = r.PostFormValue("url")
 			return reply("true")
 		default:
 			t.Fatalf("unexpected Telegram request: %s", r.URL.Path)
 			return nil, nil
 		}
 	})}}
-	s := Updates{Pool: pool, Client: client}
+	s := Updates{Pool: pool, Client: client, MiniAppURL: "https://t.me/quiz_bot/demo"}
 	startIn := func(minutes int) {
 		t.Helper()
 		if _, err := pool.Exec(ctx, "UPDATE game SET starts_at=clock_timestamp()+make_interval(mins=>$2) WHERE id=$1", game, minutes); err != nil {
@@ -66,6 +67,9 @@ func TestCallbackLeaveCutoff(t *testing.T) {
 	startIn(60)
 	press(6, 99, "l")
 	process(denied)
+	if answer != denied || redirect != "" {
+		t.Fatalf("want captain guidance without redirect, got %q with URL %q", answer, redirect)
+	}
 	press(7, 98, "l")
 	process("Ты выписался")
 	press(8, 99, "j")

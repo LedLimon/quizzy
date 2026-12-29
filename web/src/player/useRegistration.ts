@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError } from '../api/client';
 import type { Client, Schema } from '../api/client';
-import { activeRegistration, applyRegistration, canJoin, gameKey, isNotFound, loadGame, prepareRegistration } from '../api/games';
+import { activeRegistration, applyRegistration, canJoin, gameKey, isNotFound, loadGame, prepareRegistration, requiresCaptainToLeave } from '../api/games';
 
 type Game = Schema['Game'];
 type Send = ReturnType<typeof prepareRegistration>;
-type RegistrationNotice = { text: string; retry?: () => void };
+type RegistrationNotice = {
+  text: string;
+  retry?: () => void;
+  deniedLeave?: { registrationId: string; startsAt: string };
+};
 type ActionState = { pending: boolean; notice?: RegistrationNotice };
 
 function successMessage(game: Game) {
@@ -89,6 +93,7 @@ export function useRegistration(api: Client, accessError: (error: unknown) => bo
           setNotice(successMessage(current));
           return 'resolved';
         }
+        if (requiresCaptainToLeave(current, Date.now())) return 'resolved';
         // A promotion keeps the ID. A booking can be confirmed without any roster change.
         if (original && (registration?.registrationId !== original.registrationId
           || registration.status !== original.status || current.actions.warnBeforeLeave !== game.actions.warnBeforeLeave)) {
@@ -124,7 +129,10 @@ export function useRegistration(api: Client, accessError: (error: unknown) => bo
     } catch (error) {
       if (signal.aborted || handled(error)) return;
       if (error instanceof ApiError && error.status < 500 && error.status !== 404) {
-        failure = { text: rejection(error) };
+        failure = error.detail?.code === 'LEAVE_REQUIRES_CAPTAIN' && original ? {
+          text: 'До игры час или меньше. Чтобы выписаться, обратитесь к капитану.',
+          deniedLeave: { registrationId: original.registrationId, startsAt: game.conditions.startsAt },
+        } : { text: rejection(error) };
       } else if (await reconcile(signal) !== 'resolved') {
         failure = retry;
       }

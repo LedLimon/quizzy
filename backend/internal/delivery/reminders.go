@@ -59,7 +59,6 @@ func (n *notification) renderGame(ctx context.Context, tx pgx.Tx, j Job) error {
 	}
 	when := g.start.In(zone).Format("02.01.2006 15:04")
 	lines := []string{fmt.Sprintf("<b>%s</b> · %s", visible(g.title), when)}
-	link := "Открыть расписание"
 	switch j.Kind {
 	case "REMINDER":
 		if e.ScheduledAt.IsZero() {
@@ -119,7 +118,6 @@ func (n *notification) renderGame(ctx context.Context, tx pgx.Tx, j Job) error {
 			return pgx.ErrNoRows
 		}
 		lines[0] = "Изменения в игре " + lines[0]
-		link = "Открыть расписание и выписаться"
 	case "GAME_CANCELLED":
 		if g.cancelledBy == "" || j.DedupeKey != fmt.Sprintf("GAME_CANCELLED:%s:%d", *j.GameID, e.Version) {
 			return pgx.ErrNoRows
@@ -146,7 +144,7 @@ func (n *notification) renderGame(ctx context.Context, tx pgx.Tx, j Job) error {
 	if j.Kind == "REMINDER" {
 		lines = append(lines, fmt.Sprintf("Свободных мест: %d", max(0, g.capacity-len(main))))
 	}
-	lines = append(lines, fmt.Sprintf(`<a href="%s">%s</a>`, html.EscapeString(n.appURL+"?startapp="+g.key), link))
+	lines = append(lines, fmt.Sprintf(`<a href="%s">Открыть расписание</a>`, html.EscapeString(n.appURL+"?startapp="+g.key)))
 	n.chatID, n.text = j.ChatID, strings.Join(lines, "\n")
 	return nil
 }

@@ -5,6 +5,8 @@ import gameExample from '../../contracts/examples/game.json' with { type: 'json'
 import lastSeat from '../../contracts/examples/last-seat.json' with { type: 'json' };
 import waitlist from '../../contracts/examples/waitlist.json' with { type: 'json' };
 import left from '../../contracts/examples/left.json' with { type: 'json' };
+import leftWaitlist from '../../contracts/examples/left-waitlist.json' with { type: 'json' };
+import leaveRequiresCaptain from '../../contracts/examples/leave-requires-captain.json' with { type: 'json' };
 import staleLeave from '../../contracts/examples/stale-leave.json' with { type: 'json' };
 import cancelled from '../../contracts/examples/cancelled-game.json' with { type: 'json' };
 import { csrfToken, games, me, mockTelegram } from './telegram';
@@ -13,6 +15,8 @@ type Game = Schema['Game'];
 const monday = new Date('2026-12-21T09:00:00Z');
 const northPath = `/api/v1/teams/${lastSeat.teamId}/games/${lastSeat.gameId}`;
 const registrationPath = northPath + '/registrations/me';
+const leaveCutoff = Date.parse(gameExample.game.conditions.startsAt) - 60 * 60 * 1000;
+const captainHint = /выписаться.*капитан/i;
 
 function nav(page: Page, name: string) {
   return page.getByRole('navigation', { name: 'Разделы' }).getByRole('button', { name });
@@ -314,6 +318,119 @@ test('a stale personal schedule cannot put a game back after leaving', async ({ 
   await expect(card(page, 'Север')).toHaveCount(0);
   await expect(card(page, other.teamName).getByText('В составе', { exact: true })).toBeVisible();
 });
+
+test('keeps a booked seat when confirmation crosses the hourly cutoff', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(leaveCutoff - 60_000));
+  const { north, detail, other } = await serveSchedule(page, { northJoined: true, otherJoined: true });
+  other.conditions.startsAt = new Date(Date.parse(north.conditions.startsAt) + 2 * 60 * 60 * 1000).toISOString();
+  const registrationId = north.myRegistration!.registrationId;
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**' + northPath, async route => {
+    if (!north.actions.canLeave) await held;
+    await route.fulfill({ json: detail });
+  });
+  await page.route('**' + registrationPath + '?*', route => {
+    const request = route.request();
+    expect(request.method()).toBe('DELETE');
+    expect(Object.fromEntries(new URL(request.url()).searchParams)).toEqual({
+      registrationId, expectedStatus: 'MAIN', expectedWarnBeforeLeave: 'true',
+    });
+    north.actions.canLeave = false;
+    north.actions.warnBeforeLeave = false;
+    return route.fulfill({ status: 409, json: leaveRequiresCaptain });
+  });
+
+  await page.goto('/');
+  await card(page, 'Север').getByRole('button', { name: '60 секунд' }).tap();
+  await page.getByRole('button', { name: 'Выписаться' }).tap();
+  const confirm = page.getByRole('button', { name: 'Подтвердить выход' });
+  await expect(confirm).toBeVisible();
+  await page.clock.setFixedTime(new Date(leaveCutoff));
+  const refreshed = page.waitForResponse(response => response.url().endsWith(northPath));
+  await confirm.tap();
+  try {
+    await expect(page.getByRole('alert')).toContainText(captainHint);
+    await expect(confirm).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Выписаться' })).toHaveCount(0);
+  } finally {
+    release();
+  }
+  await refreshed;
+  await expect(page.getByText('В составе', { exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Состав · 6/6' })).toBeVisible();
+  await expect(page.getByText('Капитан · Дима')).toBeVisible();
+
+  await page.getByRole('button', { name: 'К расписанию' }).tap();
+  await expect(card(page, 'Север').getByText(captainHint)).toBeVisible();
+  await expect(card(page, other.teamName).getByText('В составе', { exact: true })).toBeVisible();
+  await expect(card(page, other.teamName).getByRole('button', { name: 'Выписаться' })).toBeVisible();
+
+  north.conditions.startsAt = other.conditions.startsAt;
+  north.version++;
+  north.actions.canLeave = true;
+  north.actions.warnBeforeLeave = true;
+  await card(page, 'Север').getByRole('button', { name: '60 секунд' }).tap();
+  await expect(page.getByRole('button', { name: 'Выписаться' })).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+
+  await page.clock.setFixedTime(new Date(Date.parse(north.conditions.startsAt) - 59 * 60_000));
+  north.actions.canLeave = false;
+  north.actions.warnBeforeLeave = false;
+  await page.reload();
+  await expect(card(page, 'Север').getByText(captainHint)).toBeVisible();
+  await expect(card(page, 'Север').getByRole('button', { name: 'Выписаться' })).toHaveCount(0);
+});
+
+for (const promoted of [false, true]) {
+  test(`keeps the hourly cutoff specific to the main roster when reserve is ${promoted ? 'promoted' : 'unchanged'}`, async ({ page }) => {
+    await page.clock.setFixedTime(new Date(leaveCutoff));
+    const { north, detail, other } = await serveSchedule(page, { northJoined: true, otherJoined: true });
+    change(north, waitlist as Schema['RegistrationChange']);
+    const lineup = detail.lineup!;
+    const player = { ...lineup.main[0], registrationId: waitlist.registration.registrationId };
+    lineup.main[0] = { ...lineup.waitlist[0], registrationId: lineup.main[0].registrationId };
+    lineup.waitlist = [player];
+    await page.route('**' + registrationPath + '?*', route => {
+      const request = route.request();
+      expect(request.method()).toBe('DELETE');
+      expect(Object.fromEntries(new URL(request.url()).searchParams)).toEqual({
+        registrationId: waitlist.registration.registrationId, expectedStatus: 'WAITLIST', expectedWarnBeforeLeave: 'false',
+      });
+      if (promoted) {
+        north.myRegistration = { registrationId: waitlist.registration.registrationId, status: 'MAIN', position: null };
+        north.rosterVersion++;
+        north.roster = { ...north.roster, waitingCount: 0 };
+        north.actions.canLeave = false;
+        lineup.main[0] = player;
+        lineup.waitlist = [];
+        return route.fulfill({ status: 409, json: staleLeave });
+      }
+      change(north, leftWaitlist as Schema['RegistrationChange']);
+      lineup.waitlist = [];
+      return route.fulfill({ json: leftWaitlist });
+    });
+    await page.goto('/');
+    await card(page, 'Север').getByRole('button', { name: '60 секунд' }).tap();
+    await expect(page.getByText('В резерве', { exact: true })).toBeVisible();
+    await expect(page.getByText(captainHint)).toHaveCount(0);
+    await page.getByRole('button', { name: 'Выйти из резерва' }).tap();
+    if (promoted) {
+      await expect(page.getByRole('alert')).toContainText('Запись изменилась');
+      await expect(page.getByText(captainHint)).toBeVisible();
+      await expect(page.getByText('В составе', { exact: true })).toBeVisible();
+      await expect(page.getByRole('listitem').filter({ hasText: 'Дима' })).toBeVisible();
+      await expect(page.getByRole('button', { name: /Выписаться|Выйти из резерва/ })).toHaveCount(0);
+    } else {
+      await expect(page.getByRole('status')).toContainText(leftWaitlist.message);
+      await expect(page.getByText('В резерве', { exact: true })).toHaveCount(0);
+      await expect(page.getByRole('heading', { name: 'Состав · 6/6' })).toBeVisible();
+    }
+    await page.getByRole('button', { name: 'К расписанию' }).tap();
+    await expect(card(page, 'Север')).toHaveCount(promoted ? 1 : 0);
+    await expect(card(page, other.teamName).getByText('В составе', { exact: true })).toBeVisible();
+  });
+}
 
 test('does not automatically remove a replacement registration after a stale leave', async ({ page }) => {
   const { north } = await serveSchedule(page, { northJoined: true });
