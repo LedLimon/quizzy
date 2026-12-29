@@ -16,7 +16,7 @@ func TestLocalDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Env != "local" || cfg.HTTPAddr != ":8080" || cfg.ExternalDeliveryEnabled || cfg.TestAuthEnabled ||
+	if cfg.Env != "local" || cfg.HTTPAddr != ":8080" || cfg.ExternalDeliveryEnabled || cfg.TestAuthEnabled || cfg.ImportSPBEnabled ||
 		cfg.ImportInterval != 3*time.Hour || cfg.ImportHorizonDays != 14 || cfg.DefaultTimeZone.String() != "Europe/Moscow" ||
 		cfg.TelegramUpdateMode != "polling" || cfg.PinFormat != "rich" || cfg.MiniAppShortName != "quiz" {
 		t.Fatal("unexpected local defaults")
@@ -65,6 +65,7 @@ func TestConfig(t *testing.T) {
 		{"mode", "TELEGRAM_UPDATE_MODE", "both", false},
 		{"pin format", "PIN_FORMAT", "invalid", false},
 		{"duration", "IMPORT_INTERVAL", "3", false},
+		{"import switch", "IMPORT_SPB_ENABLED", "maybe", false},
 		{"zero interval", "IMPORT_INTERVAL", "0s", false},
 		{"horizon", "IMPORT_HORIZON_DAYS", "-1", false},
 		{"zone", "DEFAULT_TIME_ZONE", "bad/zone", false},
@@ -91,6 +92,9 @@ func TestConfig(t *testing.T) {
 			}
 			if tc.valid && cfg.HTTPAddr != ":9090" {
 				t.Error("HTTP_ADDR ignored")
+			}
+			if tc.valid && !cfg.ImportSPBEnabled {
+				t.Error("production should include the Saint Petersburg feeds")
 			}
 		})
 	}

@@ -23,6 +23,59 @@ var captures = flag.String("captures", "", "directory with two independent reads
 var day = flag.String("day", "", "first Moscow date of the import window (YYYY-MM-DD)")
 var horizon = flag.Int("horizon", 14, "number of local days to import")
 
+// TestCapturedPetersburg exercises the production feed list and the database
+// against two independent snapshots. No live HTTP transport is used.
+func TestCapturedPetersburg(t *testing.T) {
+	ctx := t.Context()
+	db, err := storage.Open(ctx, testutil.Postgres(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := storage.Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	start := club60Day(t, *day)
+	for pass := 0; pass < 2; pass++ {
+		suffix := fmt.Sprintf("-%d.html", pass+1)
+		at := start.Add(time.Duration(pass) * 3 * time.Hour)
+		syncer := catalog.Syncer{Pool: db, Interval: 3 * time.Hour, HorizonDays: *horizon, Now: func() time.Time { return at }}
+		feeds, err := SaintPetersburg()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, feed := range feeds {
+			code := feed.Provider.Code()
+			switch p := feed.Provider.(type) {
+			case *Club60:
+				feed.Provider, _ = club60FixtureProvider(t, map[string]string{
+					club60Schedule: capture(t, "schedule"+suffix), club60CityPage: capture(t, "city"+suffix),
+				})
+			case *schedule:
+				feed.Provider = fixtureSchedule(t, p.listing, capture(t, code+suffix))
+			default:
+				t.Fatal("no offline fixture for", code)
+			}
+			if err := syncer.RunDue(ctx, feed); err != nil {
+				t.Error(code, err)
+				continue
+			}
+			var status, warnings string
+			var found, changed, cards, priced int
+			if err := db.QueryRow(ctx, `SELECT status,warnings::text,found,changed,
+				(SELECT count(DISTINCT catalog_event_id) FROM source_event WHERE provider=$1),
+				(SELECT count(*) FROM source_event WHERE provider=$1 AND data->'Price'->>'AmountKopecks' IS NOT NULL)
+				FROM import_run WHERE provider=$1 AND started_at=$2`, code, at).Scan(&status, &warnings, &found, &changed, &cards, &priced); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("%s #%d %s found=%d changed=%d cards=%d priced=%d warnings=%.250s", code, pass+1, status, found, changed, cards, priced, warnings)
+			if status != "OK" || found != cards || pass == 1 && changed != 0 {
+				t.Error(code, "unexpected import result")
+			}
+		}
+	}
+}
+
 // TestCapturedSchedules imports the original responses without requesting
 // anything else from the sites. Each pass gets a fresh, file-only transport.
 func TestCapturedSchedules(t *testing.T) {
