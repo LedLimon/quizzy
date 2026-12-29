@@ -1,5 +1,5 @@
 import type { Schema } from '../api/client';
-import { localTime, toInstant } from './time';
+import { isTime, localTime, toInstant } from './time';
 
 export type EditorData = {
   team: Schema['Membership'];
@@ -104,6 +104,7 @@ export function readForm(f: Form, data: EditorData) {
   }
 
   if (!text(f.title)) errors.title = 'Введите название';
+  if (f.localTime && !isTime(f.localTime)) errors.localTime = 'Укажите время от 00:00 до 23:59';
   const instant = (value: string, previous?: string | null) =>
     previous && value === localTime(previous, team.timeZone) ? previous : toInstant(value, team.timeZone);
   const startsAt = instant(f.startsAt, old?.startsAt);

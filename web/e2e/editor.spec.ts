@@ -112,6 +112,76 @@ async function fits(page: Page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
 }
 
+test('календарь с понедельника и 24 часа даже при американской локали', async ({ page }) => {
+  const { writes } = await setup(page);
+  await open(page);
+  await button(page, /Создать вручную/).tap();
+  await field(page, 'Название').fill('Ночной квиз');
+  await button(page, 'Выбрать · Начало').tap();
+  const picker = page.getByRole('dialog', { name: 'Начало' });
+  await expect(picker.locator('small')).toHaveText(['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс']);
+  await picker.getByRole('button', { name: 'Следующий месяц' }).tap();
+  await picker.getByRole('button', { name: '01.01.2027' }).tap();
+  await expect(picker.getByLabel('Часы').locator('option')).toHaveCount(24);
+  await picker.getByLabel('Часы').selectOption('00');
+  await picker.getByLabel('Минуты').selectOption('05');
+  expect(await picker.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+  await picker.getByRole('button', { name: /Готово/ }).tap();
+  await expect(field(page, 'Начало')).toHaveValue('01.01.2027 00:05');
+  await expect(field(page, 'Срок подачи заявки')).toHaveValue('31.12.2026 23:05');
+  await button(page, 'Выбрать · Окончание').tap();
+  await page.keyboard.press('Escape');
+  await expect(field(page, 'Окончание')).toHaveValue('');
+  await field(page, 'Окончание').pressSequentially('010120270305');
+  await expect(field(page, 'Окончание')).toHaveValue('01.01.2027 03:05');
+  await field(page, 'Площадка').fill('Клуб');
+  await field(page, 'Адрес').fill('ул. Мира, 1');
+  await button(page, 'Варианты · Лига').tap();
+  await page.getByRole('option', { name: 'Высшая лига' }).tap();
+  await fits(page);
+  await button(page, 'Сохранить черновик').tap();
+  await expect(dialog(page)).toContainText('Черновик сохранён');
+  expect(writes[0].body).toMatchObject({ fields: {
+    league: 'Высшая лига', startsAt: '2026-12-31T21:05:00.000Z', endsAt: '2027-01-01T00:05:00.000Z',
+  } });
+});
+
+test('организатор задаёт серии и лиги в ручной игре даже без посещения каталога', async ({ page }) => {
+  const { writes } = await setup(page);
+  await page.route('**/catalog', route => route.fulfill({ json: { sources: [], items: [
+    { conditions: { organizer: 'Клуб', series: 'Наука', league: 'Осенняя' } },
+    { conditions: { organizer: 'Другой клуб', series: 'Музыка', league: 'Вечерняя' } },
+  ] } }));
+  await open(page);
+  await button(page, /Создать вручную/).tap();
+  const choose = async (label: string, name: string) => {
+    await button(page, 'Варианты · ' + label).tap();
+    await page.getByRole('listbox').getByRole('option', { name, exact: true }).tap();
+  };
+  await field(page, 'Шаблон').selectOption({ label: 'Квиз, плиз! · Большая игра · ТОП-ЛИГА' });
+  await choose('Организатор', 'Jack Quiz');
+  await expect(field(page, 'Серия')).toHaveValue('');
+  await expect(field(page, 'Лига')).toHaveValue('');
+  await button(page, 'Варианты · Серия').tap();
+  const menu = page.getByRole('listbox');
+  await expect(menu).not.toContainText('Большая игра');
+  await menu.getByRole('option', { name: 'Блиц', exact: true }).tap();
+  await button(page, 'Варианты · Лига').tap();
+  await expect(menu.getByRole('option')).toHaveText(['Без лиги']);
+  await menu.getByRole('option').tap();
+  await choose('Организатор', 'Клуб');
+  await button(page, 'Варианты · Серия').tap();
+  await expect(menu).toContainText('Кино');
+  await expect(menu).not.toContainText('Музыка');
+  await menu.getByRole('option', { name: 'Наука' }).tap();
+  await choose('Лига', 'Осенняя');
+  await field(page, 'Название').fill('Новая игра клуба');
+  await field(page, 'Дата игры').fill('27.12.2026');
+  await button(page, 'Сохранить черновик').tap();
+  await expect(dialog(page)).toContainText('Черновик сохранён');
+  expect(writes[0].body).toMatchObject({ fields: { organizer: 'Клуб', series: 'Наука', league: 'Осенняя' } });
+});
+
 test('первая игра из петербургского шаблона, смена серии и площадки', async ({ page }) => {
   const { writes } = await setup(page);
   await open(page);
@@ -134,7 +204,7 @@ test('первая игра из петербургского шаблона, с
   await fits(page);
   await field(page, 'Выбрать площадку').selectOption({ label: 'ФаСоль · Невский проспект, 46' });
   await expect(field(page, 'Адрес')).toHaveValue('Невский проспект, 46');
-  await field(page, 'Дата игры').fill('2026-12-27');
+  await field(page, 'Дата игры').fill('27.12.2026');
   await field(page, 'Номер').fill('50');
   await expect(field(page, 'Название')).toHaveValue('Jack Quiz · Визуальный Свояк №50');
   await field(page, 'Минимум для брони').fill('3');
@@ -160,7 +230,7 @@ test('«Квиз, плиз!» меняет лигу, время и стоимо�
   await expect(field(page, 'Лига')).toHaveValue('ТОП-ЛИГА');
   await expect(dialog(page)).toContainText('Проверьте допуск команды');
   await expect(field(page, 'Стоимость, ₽')).toHaveValue('800');
-  await field(page, 'Дата игры').fill('2026-12-27');
+  await field(page, 'Дата игры').fill('27.12.2026');
   await select.selectOption({ label: 'Квиз, плиз! · Кино и музыка · Семейная 6+' });
   await expect(field(page, 'Лига')).toHaveValue('');
   await expect(dialog(page)).not.toContainText('Проверьте допуск команды');
@@ -171,7 +241,7 @@ test('«Квиз, плиз!» меняет лигу, время и стоимо�
   await expect(field(page, 'Цена')).toHaveValue('UNKNOWN');
   await expect(field(page, 'Стоимость, ₽')).toHaveCount(0);
   await select.selectOption({ label: 'Квиз, плиз! · Караоке' });
-  await expect(field(page, 'Дата игры')).toHaveValue('2026-12-27');
+  await expect(field(page, 'Дата игры')).toHaveValue('27.12.2026');
   await expect(field(page, 'Площадка')).toHaveValue('Авеню 12');
   await expect(field(page, 'Адрес')).toHaveValue('ул. Решетникова, 12, Московский рынок, 2 этаж');
   await expect(field(page, 'Стоимость, ₽')).toHaveValue('700');
@@ -216,11 +286,11 @@ test('избранное команды заменяет стартовый пр
   await expect(field(page, 'Номер')).toHaveValue('');
   await button(page, 'Сохранить черновик').tap();
   await expect(field(page, 'Дата игры')).toHaveAttribute('aria-invalid', 'true');
-  await field(page, 'Дата игры').fill('2026-12-28');
-  await expect(field(page, 'Окончание')).toHaveValue('2026-12-28T22:45');
+  await field(page, 'Дата игры').fill('28.12.2026');
+  await expect(field(page, 'Окончание')).toHaveValue('28.12.2026 22:45');
   await field(page, 'Время начала').fill('22:00');
-  await expect(field(page, 'Окончание')).toHaveValue('2026-12-29T00:30');
-  await expect(field(page, 'Срок подачи заявки')).toHaveValue('2026-12-28T20:00');
+  await expect(field(page, 'Окончание')).toHaveValue('29.12.2026 00:30');
+  await expect(field(page, 'Срок подачи заявки')).toHaveValue('28.12.2026 20:00');
   await field(page, 'Стоимость, ₽').fill('3200');
   await button(page, 'Сохранить черновик').tap();
   await expect(dialog(page)).toContainText('Черновик сохранён');
@@ -252,8 +322,8 @@ test('ручная игра, шаблон, локальное время, адр
   await expect(field(page, 'Лимит мест')).toHaveValue('6');
   await expect(field(page, 'Вести резерв')).not.toBeChecked();
   await field(page, 'Название').fill(manual.fields.title);
-  await field(page, 'Начало').fill('2026-12-21T20:00');
-  await field(page, 'Окончание').fill('2026-12-21T19:00');
+  await field(page, 'Начало').fill('21.12.2026 20:00');
+  await field(page, 'Окончание').fill('21.12.2026 19:00');
   await field(page, 'Лимит организатора').fill('5');
   await field(page, 'Ссылка на игру или бронь').fill('http://example.org/');
   await button(page, 'Сохранить черновик').tap();
@@ -262,7 +332,7 @@ test('ручная игра, шаблон, локальное время, адр
   }
   expect(writes).toEqual([]);
   await expect(button(page, 'Хлопушка')).toHaveAttribute('aria-pressed', 'true');
-  await field(page, 'Начало').fill('2026-12-24T20:00');
+  await field(page, 'Начало').fill('24.12.2026 20:00');
   await field(page, 'Окончание').fill('');
   await field(page, 'Адрес').fill(manual.fields.address);
   await field(page, 'Площадка').fill(manual.fields.venue);
@@ -322,7 +392,7 @@ test('ручной черновик сохраняет бронь, число м
   const selectedIcon = dialog(page).getByRole('group', { name: 'Иконка игры' }).getByRole('button', { pressed: true });
   const suggested = await selectedIcon.innerText();
   await field(page, 'Название').fill(prebooked.fields.title);
-  await field(page, 'Начало').fill('2026-12-24T20:00');
+  await field(page, 'Начало').fill('24.12.2026 20:00');
   await field(page, 'Площадка').fill(prebooked.fields.venue);
   await field(page, 'Адрес').fill(prebooked.fields.address);
   await booking.check();
@@ -644,7 +714,7 @@ test('перенос с уведомлением, отмена только вы
   await open(page);
   await button(page, 'Изменить').first().tap();
   await expect(field(page, 'Лимит')).toHaveValue('8');
-  await field(page, 'Начало').fill('2026-12-22T20:30');
+  await field(page, 'Начало').fill('22.12.2026 20:30');
   await button(page, 'Проверить изменения').tap();
   await expect(dialog(page)).toContainText('Предпросмотр уведомления');
   await expect(dialog(page)).toContainText('19:30');

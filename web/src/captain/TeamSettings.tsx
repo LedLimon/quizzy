@@ -9,6 +9,7 @@ import { PublishedSettings, gameLabel } from './PublishedSettings';
 import type { Edit } from './PublishedSettings';
 import { CaptainPicker, TeamRoles, roles } from './TeamRoles';
 import { Templates } from './Templates';
+import { useCatalogSeries } from './useCatalogSeries';
 import './settings.css';
 
 type Props = {
@@ -55,7 +56,8 @@ function SettingsDialog({ api, team, accessError, refreshProfile, fromMine, init
   const request = useRef<AbortController | null>(null);
   const [page, setPage] = useState<Page>(initial);
   const [settings, setSettings] = useState<Schema['Settings']>();
-  const [templates, setTemplates] = useState<Schema['Template'][]>([]);
+  const [templates, setTemplates] = useState<Schema['Templates']>({ items: [] });
+  const catalog = useCatalogSeries(api, team.teamId, page === 'templates', accessError);
   const [templateKey, setTemplateKey] = useState('');
   const [members, setMembers] = useState<Schema['Member'][]>();
   const memberPage = page === 'roles' || page === 'captains';
@@ -131,7 +133,7 @@ function SettingsDialog({ api, team, accessError, refreshProfile, fromMine, init
     signal.throwIfAborted();
     setSettings(config);
     setMembers(people);
-    setTemplates(series?.items ?? []);
+    setTemplates(series ?? { items: [] });
     setGames(published ?? []);
   }
 
@@ -342,8 +344,8 @@ function SettingsDialog({ api, team, accessError, refreshProfile, fromMine, init
           {team.canDisconnect && <button className="cap-error" onClick={() => show('disconnect')}>Отключить чат</button>}
         </>}
         {page === 'preferences' && <Preferences settings={settings} save={save} />}
-        {page === 'templates' && <Templates templates={templates} members={members ?? []} initialKey={templateKey}
-          defaults={settings.defaults} save={saveTemplate} />}
+        {page === 'templates' && <Templates templates={templates.items} members={members ?? []} initialKey={templateKey}
+          settings={settings} series={[...(templates.history ?? []), ...catalog.rows]} save={saveTemplate} />}
         {page === 'published' && <PublishedSettings defaults={settings.defaults} games={games} apply={apply} />}
         {page === 'disconnect' && team.canDisconnect && <section className="cap-panel">
           <h2>Отключить «{team.teamName}»?</h2>

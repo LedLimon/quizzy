@@ -97,6 +97,10 @@ const starterGroups: StarterGroup[] = [
   ] },
 ];
 
+// Reuse the names without applying the Petersburg venue, price or schedule.
+export const starterSeries = starterGroups.flatMap(({ organizer, games, league }) =>
+  games.map(([series]) => ({ organizer, series, league: league ?? null })));
+
 export function editionTitle(title: string, number: string | null) {
   const suffix = number?.trim().replace(/^[№#]\s*/, '');
   if (!suffix) return title;
@@ -105,7 +109,7 @@ export function editionTitle(title: string, number: string | null) {
   return title + ' №' + suffix;
 }
 
-function normalized(value: string) {
+export function normalized(value: string) {
   return value.trim().replace(/\s+/g, ' ').toLocaleLowerCase('ru');
 }
 
