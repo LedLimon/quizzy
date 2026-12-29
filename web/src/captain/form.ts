@@ -9,6 +9,35 @@ export type EditorData = {
   detail?: Schema['GameDetail'];
 };
 
+export const emptyDraftBooking = { bookingConfirmed: false, confirmedSeats: '', acceptBelowMinimum: false };
+export type DraftBookingForm = typeof emptyDraftBooking;
+
+export function readDraftBooking(form: DraftBookingForm, minToBook?: number,
+  previous?: Pick<Schema['Game'], 'confirmedSeats' | 'minToBook'>) {
+  const fields: Pick<Schema['GameFields'], 'bookingStatus' | 'confirmedSeats' | 'acceptBelowMinimum'> = {
+    bookingStatus: form.bookingConfirmed ? 'CONFIRMED' : 'NOT_REQUESTED', confirmedSeats: null,
+  };
+  const errors: Errors = {};
+  const value = form.confirmedSeats.trim();
+  let showAcceptance = false;
+  if (form.bookingConfirmed && value) {
+    const seats = Number(value);
+    if (!/^\d+$/.test(value) || seats < 1 || seats > 2147483647) {
+      errors.confirmedSeats = 'Укажите целое число мест от 1 до 2147483647 или оставьте поле пустым';
+    } else {
+      fields.confirmedSeats = seats;
+      // The catalog API chooses the matching template and the final minimum on import.
+      showAcceptance = minToBook === undefined || seats < minToBook &&
+        (seats !== previous?.confirmedSeats || minToBook !== previous.minToBook);
+      if (showAcceptance && form.acceptBelowMinimum) fields.acceptBelowMinimum = true;
+      if (showAcceptance && minToBook !== undefined && !form.acceptBelowMinimum) {
+        errors.acceptBelowMinimum = 'Подтвердите меньший состав или измените минимум';
+      }
+    }
+  }
+  return { fields, errors, showAcceptance };
+}
+
 function rubles(value?: number | null) {
   return value == null ? '' : String(value / 100);
 }
@@ -22,7 +51,9 @@ export function initialForm({ team, defaults, detail }: EditorData, template?: S
   const price = c?.price;
   const extra = price?.extra;
   const local = (time?: string | null) => time ? localTime(time, team.timeZone) : '';
+  const bookingConfirmed = game?.status === 'DRAFT' && game.bookingStatus === 'CONFIRMED';
   return {
+    ...emptyDraftBooking, bookingConfirmed, confirmedSeats: bookingConfirmed ? String(game.confirmedSeats ?? '') : '',
     templateKey: template?.key ?? '', title: c?.title ?? '',
     organizer: c?.organizer ?? template?.organizer ?? '', series: c?.series ?? template?.series ?? '',
     league: c?.league ?? template?.league ?? '', number: c?.number ?? '', season: c?.season ?? '',
@@ -88,6 +119,7 @@ export function readForm(f: Form, data: EditorData) {
 
   const minToBook = Number(f.minToBook);
   const capacity = Number(f.capacity);
+  const booking = readDraftBooking(f, minToBook, detail?.game);
   const organizerLimit = f.organizerLimit ? Number(f.organizerLimit) : null;
   const validCount = (n: number) => Number.isSafeInteger(n) && n >= 1;
   if (!validCount(minToBook)) errors.minToBook = 'Минимум — целое число от 1';
@@ -98,6 +130,8 @@ export function readForm(f: Form, data: EditorData) {
   if (detail?.game.roster.waitingCount && !f.waitlistEnabled) errors.waitlistEnabled = 'В резерве есть игроки';
   const correction = old?.organizerLimit != null && organizerLimit !== old.organizerLimit;
   if (correction && !text(f.limitCorrectionReason)) errors.limitCorrectionReason = 'Объясните изменение лимита';
+  const editableBooking = detail ? detail.game.status === 'DRAFT' : f.bookingConfirmed;
+  if (editableBooking) Object.assign(errors, booking.errors);
 
   const price: Schema['Price'] = {
     unit: f.unit, sourceText: text(f.sourceText),
@@ -115,6 +149,7 @@ export function readForm(f: Form, data: EditorData) {
     venue: f.format === 'ONLINE' ? null : text(f.venue), address: f.format === 'ONLINE' ? null : text(f.address),
     instructions: offline ? null : text(f.instructions),
     organizerUrl: text(f.organizerUrl), price, captainId: f.captainId, minToBook, capacity, organizerLimit,
+    ...(editableBooking && booking.fields),
     ...(correction && { limitCorrectionReason: f.limitCorrectionReason.trim() }),
     bookingDeadlineAt, waitlistEnabled: f.waitlistEnabled, note: text(f.note),
     reminders: { localTime: text(f.localTime), dayBefore: f.dayBefore, twoHoursBefore: f.twoHoursBefore },

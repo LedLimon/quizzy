@@ -8,6 +8,7 @@ import published from '../../contracts/examples/published.json' with { type: 'js
 import publications from '../../contracts/examples/publications.json' with { type: 'json' };
 import legacyPublished from '../../contracts/examples/legacy-published.json' with { type: 'json' };
 import manual from '../../contracts/examples/manual-draft.json' with { type: 'json' };
+import prebooked from '../../contracts/examples/prebooked-manual.json' with { type: 'json' };
 import detail from '../../contracts/examples/game.json' with { type: 'json' };
 import conflict from '../../contracts/examples/conflict.json' with { type: 'json' };
 import cancelled from '../../contracts/examples/cancelled-game.json' with { type: 'json' };
@@ -109,11 +110,11 @@ test('ручная игра, шаблон, локальное время, адр
   await button(page, /Создать вручную/).tap();
   await fits(page);
   await expect(field(page, 'Капитан')).toHaveValue(team.memberId);
-  await expect(field(page, 'Лимит')).toHaveValue('8');
+  await expect(field(page, 'Лимит мест')).toHaveValue('8');
   await expect(field(page, 'Я тоже играю')).not.toBeChecked();
   await field(page, 'Шаблон').selectOption('films');
   await expect(field(page, 'Капитан')).toHaveValue(me.userId);
-  await expect(field(page, 'Лимит')).toHaveValue('6');
+  await expect(field(page, 'Лимит мест')).toHaveValue('6');
   await expect(field(page, 'Вести резерв')).not.toBeChecked();
   await field(page, 'Название').fill(manual.fields.title);
   await field(page, 'Начало').fill('2026-12-21T20:00');
@@ -121,7 +122,7 @@ test('ручная игра, шаблон, локальное время, адр
   await field(page, 'Лимит организатора').fill('5');
   await field(page, 'Ссылка на игру или бронь').fill('http://example.org/');
   await button(page, 'Сохранить черновик').tap();
-  for (const label of ['Начало', 'Окончание', 'Адрес', 'Площадка', 'Лимит', 'Ссылка на игру или бронь']) {
+  for (const label of ['Начало', 'Окончание', 'Адрес', 'Площадка', 'Лимит мест', 'Ссылка на игру или бронь']) {
     await expect(field(page, label)).toHaveAttribute('aria-invalid', 'true');
   }
   expect(writes).toEqual([]);
@@ -129,7 +130,7 @@ test('ручная игра, шаблон, локальное время, адр
   await field(page, 'Окончание').fill('');
   await field(page, 'Адрес').fill(manual.fields.address);
   await field(page, 'Площадка').fill(manual.fields.venue);
-  await field(page, 'Лимит').fill('5');
+  await field(page, 'Лимит мест').fill('5');
   await field(page, 'Я тоже играю').check();
   await field(page, 'Ссылка на игру или бронь').fill('https://example.org/register');
   await expect(dialog(page).getByRole('link')).toHaveText('example.org');
@@ -142,6 +143,88 @@ test('ручная игра, шаблон, локальное время, адр
       capacity: 5, minToBook: 4, captainId: me.userId, waitlistEnabled: false,
     },
   });
+  expect(writes[0].body).not.toHaveProperty('fields.bookingStatus');
+});
+
+test('ручной черновик сохраняет бронь, число мест и лимит независимо', async ({ page }) => {
+  const { preview, draft } = await setup(page);
+  preview.games.length = 0;
+  const game = structuredClone(draft);
+  const management = { ...detail.management };
+  const changes: unknown[] = [];
+  await page.route(url => url.pathname === root + '/games' || url.pathname === root + '/games/' + game.gameId, async route => {
+    const request = route.request();
+    if (request.method() !== 'GET') {
+      const body = request.postDataJSON();
+      changes.push(body.fields);
+      if (request.method() === 'POST') {
+        Object.assign(game.conditions, body.fields);
+        preview.games.push(game);
+      } else {
+        expect(body.expectedVersion).toBe(game.version);
+        game.version++;
+      }
+      const { bookingStatus, confirmedSeats, capacity, note } = body.fields;
+      if (bookingStatus !== undefined) game.bookingStatus = bookingStatus;
+      if (confirmedSeats !== undefined) game.confirmedSeats = confirmedSeats;
+      if (capacity !== undefined) management.capacity = capacity;
+      if (note !== undefined) game.note = note;
+      management.prebooked = game.bookingStatus === 'CONFIRMED';
+      game.roster.capacity = Math.min(management.capacity, game.confirmedSeats ?? management.capacity);
+    }
+    return route.fulfill({ json: { ...detail, game, management } });
+  });
+  const booking = field(page, 'Бронь подтверждена');
+  const seats = field(page, 'Подтверждено мест');
+  const edit = () => dialog(page).getByRole('article').filter({ hasText: prebooked.fields.title })
+    .getByRole('button', { name: 'Изменить' }).tap();
+
+  await open(page);
+  await button(page, /Создать вручную/).tap();
+  await expect(booking).not.toBeChecked();
+  await expect(seats).toHaveCount(0);
+  await field(page, 'Название').fill(prebooked.fields.title);
+  await field(page, 'Начало').fill('2026-12-24T20:00');
+  await field(page, 'Площадка').fill(prebooked.fields.venue);
+  await field(page, 'Адрес').fill(prebooked.fields.address);
+  await booking.check();
+  await seats.fill('6');
+  await button(page, 'Сохранить черновик').tap();
+  await expect(dialog(page)).toContainText('Черновик сохранён');
+  expect(changes[0]).toMatchObject({ ...prebooked.fields, startsAt: '2026-12-24T17:00:00.000Z' });
+
+  await edit();
+  await expect(booking).toBeChecked();
+  await expect(seats).toHaveValue('6');
+  await expect(field(page, 'Минимум для брони')).toHaveValue('4');
+  await expect(field(page, 'Лимит мест')).toHaveValue('8');
+  await field(page, 'Заметка').fill('Уточнили время сбора');
+  await button(page, 'Сохранить черновик').tap();
+  await button(page, 'Предпросмотр · 1').tap();
+  await expect(dialog(page)).toContainText('Бронь подтверждена · мест 6');
+  await expect(dialog(page)).toContainText('Доступно мест · 6');
+  expect(changes[1]).toEqual({ note: 'Уточнили время сбора' });
+
+  await button(page, '‹ Расписание').tap();
+  await edit();
+  await expect(seats).toHaveValue('6');
+  await seats.fill('');
+  await button(page, 'Сохранить черновик').tap();
+  await button(page, 'Предпросмотр · 1').tap();
+  await expect(dialog(page)).toContainText('Бронь подтверждена · без фиксированного числа мест');
+  await expect(dialog(page)).toContainText('Доступно мест · 8');
+  expect(changes[2]).toEqual({ confirmedSeats: null });
+
+  await button(page, '‹ Расписание').tap();
+  await edit();
+  await expect(booking).toBeChecked();
+  await expect(seats).toHaveValue('');
+  await booking.uncheck();
+  await button(page, 'Сохранить черновик').tap();
+  await button(page, 'Предпросмотр · 1').tap();
+  await expect(dialog(page)).toContainText('Заявка не подана');
+  await expect(dialog(page)).toContainText('Доступно мест · 8');
+  expect(changes[3]).toEqual({ bookingStatus: 'NOT_REQUESTED' });
 });
 
 test('новая подборка включает только выбранные черновики нужной версии', async ({ page }) => {

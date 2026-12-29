@@ -1,11 +1,14 @@
 import { useEffect, useState } from 'react';
 import type { Client, Schema } from '../api/client';
-import { domain, priceText } from './form';
+import { DraftBookingFields } from './DraftBookingFields';
+import { domain, emptyDraftBooking, priceText, readDraftBooking } from './form';
+import type { DraftBookingForm } from './form';
 import { MissingConditions } from './SchedulePreview';
 import { toInstant, when } from './time';
 
 type Event = Schema['CatalogEvent'];
-export type CatalogSelection = { event: Event; joinCreator: boolean };
+export type CatalogSelection = { event: Event; joinCreator: boolean; fields: Schema['GameFields'] };
+type Choice = DraftBookingForm & { joinCreator: boolean };
 type Format = 'OFFLINE' | 'ONLINE';
 type Filters = { city: string; first: string; last: string; league?: string; format?: Format };
 
@@ -32,7 +35,7 @@ export function Catalog({ api, team, settings, games, weeks, accessError, add, m
   const [organizer, setOrganizer] = useState('');
   const [favorites, setFavorites] = useState(false);
   const [catalog, setCatalog] = useState<Schema['Catalog']>();
-  const [selected, setSelected] = useState(new Map<string, boolean>());
+  const [selected, setSelected] = useState(new Map<string, Choice>());
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
 
@@ -66,9 +69,12 @@ export function Catalog({ api, team, settings, games, weeks, accessError, add, m
     return event.status === 'ACTIVE' && Date.parse(event.conditions.startsAt) > Date.now() &&
       (!event.selectedGameId || (game?.status === 'DRAFT' && game.actions.canManage));
   };
-  const chosen = [...selected].flatMap(([id, joinCreator]) => {
+  const chosen = [...selected].flatMap(([id, choice]) => {
     const event = items.get(id);
-    return event && selectable(event) ? [{ event, joinCreator }] : [];
+    if (!event || !selectable(event)) return [];
+    const booking = readDraftBooking(choice);
+    return [{ event, joinCreator: choice.joinCreator, fields: choice.bookingConfirmed ? booking.fields : {},
+      invalid: Object.keys(booking.errors).length > 0 }];
   });
   const organizerQuery = organizer.trim().toLocaleLowerCase('ru');
   const matches = [...items.values()].filter(event => (!favorites || event.favorite) &&
@@ -140,6 +146,8 @@ export function Catalog({ api, team, settings, games, weeks, accessError, add, m
       {matches.map(event => {
         const { conditions: c, catalogEventId: id } = event;
         const game = linkedGame(event);
+        const choice = selected.get(id);
+        const booking = choice && readDraftBooking(choice);
         const sources = [...new Set(event.sourceUrls)].flatMap(url => {
           const host = domain(url);
           return host ? [{ url, host }] : [];
@@ -163,21 +171,26 @@ export function Catalog({ api, team, settings, games, weeks, accessError, add, m
                 <input type="checkbox" aria-label={'Выбрать «' + c.title + (c.number ? ' №' + c.number : '') + '»'}
                   checked={selected.has(id)} onChange={e => {
                     const next = new Map(selected);
-                    if (e.target.checked) next.set(id, false);
+                    if (e.target.checked) next.set(id, { ...emptyDraftBooking, joinCreator: false });
                     else next.delete(id);
                     setSelected(next);
                   }} />
                 {game ? 'Выбрать существующий черновик' : 'Выбрать игру'}
               </label>
-              {!game && selected.has(id) && <label className="cap-check">
-                <input type="checkbox" checked={selected.get(id)}
-                  onChange={e => setSelected(new Map(selected).set(id, e.target.checked))} />
-                Я тоже играю
-              </label>}
+              {!game && choice && booking && <>
+                <label className="cap-check">
+                  <input type="checkbox" checked={choice.joinCreator}
+                    onChange={e => setSelected(new Map(selected).set(id, { ...choice, joinCreator: e.target.checked }))} />
+                  Я тоже играю
+                </label>
+                <DraftBookingFields value={choice} errors={booking.errors} showAcceptance={booking.showAcceptance}
+                  change={value => setSelected(new Map(selected).set(id, { ...choice, ...value }))} />
+              </>}
             </> : event.selectedGameId && <strong>Уже добавлена в команду</strong>}
         </article>;
       })}
-      {chosen.length > 0 && <button className="cap-primary cap-preview" onClick={() => add(chosen)}>
+      {chosen.length > 0 && <button className="cap-primary cap-preview" disabled={chosen.some(item => item.invalid)}
+        onClick={() => add(chosen)}>
         Добавить в черновики · {chosen.length}
       </button>}
     </>}

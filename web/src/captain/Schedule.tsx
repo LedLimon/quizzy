@@ -334,7 +334,7 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
   }, []);
 
   function addCatalogDrafts(selections: CatalogSelection[]) {
-    const commands = selections.map(({ event, joinCreator }) => {
+    const commands = selections.map(({ event, joinCreator, fields }) => {
       const { catalogEventId, version: catalogVersion, selectedGameId } = event;
       if (selectedGameId) {
         return async () => {
@@ -344,7 +344,7 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
         };
       }
       return api.command('post', '/teams/{teamId}/games', {
-        path, body: { catalogEventId, catalogVersion, fields: {}, joinCreator },
+        path, body: { catalogEventId, catalogVersion, fields, joinCreator },
       });
     });
     // Keep progress and the prepared commands when retrying after an uncertain response.
@@ -371,7 +371,8 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
           await afterChange(signal, 'games');
           signal.throwIfAborted();
           const problem = error.status === 404 ? 'Карточка больше недоступна.' : error.status === 409
-            ? 'Данные каталога изменились или игра уже добавлена.' : 'Проверьте условия игры или создайте её вручную.';
+            ? 'Данные каталога изменились или игра уже добавлена.' :
+              error.detail?.fieldErrors?.map(field => field.message).join(' ') || 'Проверьте условия игры или создайте её вручную.';
           setFailure('«' + selections[index].event.conditions.title + '». ' + problem +
             ' Проверьте обновлённый каталог. Черновики добавлены · ' + added);
           return;
