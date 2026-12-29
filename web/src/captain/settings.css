@@ -13,7 +13,11 @@
   padding-inline: 6px;
   font-size: .9rem;
 }
+.settings-actions > .settings-captains { grid-column: 1 / -1; }
 .team-settings .settings-context { color: var(--muted); font-size: .9rem; margin-top: -6px; }
+.team-settings .captain-list { gap: 0; padding-block: 4px; }
+.captain-list label + label { border-top: 1px solid var(--line); }
+.captain-list small { margin-left: auto; }
 .team-settings .settings-links { gap: 0; padding-block: 4px; }
 .settings-links button {
   display: flex;

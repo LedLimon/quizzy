@@ -19,8 +19,14 @@ type Template struct {
 	Defaults  Defaults `json:"defaults"`
 }
 
-func (m Manager) Templates(ctx context.Context, teamID string) ([]Template, error) {
-	var list []Template
+type TemplateList struct {
+	Items   []Template   `json:"items"`
+	History []SeriesGame `json:"history,omitempty"`
+	Venues  []Venue      `json:"venues,omitempty"`
+}
+
+func (m Manager) Templates(ctx context.Context, teamID string, includeHistory bool) (TemplateList, error) {
+	var list TemplateList
 	err := m.withTeam(ctx, teamID, ManageTeam, false, func(tx pgx.Tx, actor Membership) error {
 		s, err := preferences(ctx, tx, actor.TeamID)
 		if err != nil {
@@ -32,7 +38,7 @@ func (m Manager) Templates(ctx context.Context, teamID string) ([]Template, erro
 		if err != nil {
 			return err
 		}
-		list, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (Template, error) {
+		list.Items, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (Template, error) {
 			var t Template
 			var raw []byte
 			if err := row.Scan(&t.Key, &t.Version, &t.Organizer, &t.Series, &t.League, &t.Favorite, &t.CaptainID, &raw); err != nil {
@@ -52,7 +58,10 @@ func (m Manager) Templates(ctx context.Context, teamID string) ([]Template, erro
 			}
 			return t, nil
 		})
-		return err
+		if err != nil || !includeHistory {
+			return err
+		}
+		return list.loadHistory(ctx, tx, actor.TeamID)
 	})
 	return list, err
 }

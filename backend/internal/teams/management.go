@@ -110,6 +110,18 @@ const maxVersion = 1<<53 - 1
 // change, audit and response are one transaction, including first creation.
 func change[T any](ctx context.Context, m Manager, teamID string, action Action, operation string, cmd Command,
 	apply func(tx pgx.Tx, actor Membership, version int64, input fields) (T, error)) (T, error) {
+	return changeCommand(ctx, m, teamID, action, operation, cmd, func(tx pgx.Tx, actor Membership, input fields) (T, error) {
+		var version int64
+		if !input.take("expectedVersion", &version) || version < 0 || version > maxVersion {
+			var zero T
+			return zero, ErrInvalid
+		}
+		return apply(tx, actor, version, input)
+	})
+}
+
+func changeCommand[T any](ctx context.Context, m Manager, teamID string, action Action, operation string, cmd Command,
+	apply func(tx pgx.Tx, actor Membership, input fields) (T, error)) (T, error) {
 	var result T
 	err := m.withTeam(ctx, teamID, action, true, func(tx pgx.Tx, member Membership) error {
 		if !validID(cmd.Key) || !json.Valid(cmd.Body) {
@@ -141,11 +153,10 @@ func change[T any](ctx context.Context, m Manager, teamID string, action Action,
 			return err
 		}
 		var input fields
-		var version int64
-		if json.Unmarshal(body, &input) != nil || !input.take("expectedVersion", &version) || version < 0 || version > maxVersion {
+		if json.Unmarshal(body, &input) != nil || input == nil {
 			return ErrInvalid
 		}
-		result, err = apply(tx, member, version, input)
+		result, err = apply(tx, member, input)
 		if err != nil {
 			return err
 		}

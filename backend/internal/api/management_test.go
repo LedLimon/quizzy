@@ -134,6 +134,74 @@ func (f *management) edit(version int, fields string) string {
 
 func memberBody(id string) string { return `{"memberId":"` + id + `"}` }
 
+func TestManagementCaptains(t *testing.T) {
+	f := managementAPI(t)
+	const path = north + "/members"
+	type list struct {
+		Items []teams.Member `json:"items"`
+	}
+	versions := make(map[string]int64)
+	for _, m := range request[list](t, f.admin, "GET", path, "").Items {
+		versions[m.MemberID] = m.Version
+	}
+	change := func(id, role string, version int64) string {
+		return fmt.Sprintf(`{"memberId":%q,"role":%q,"expectedVersion":%d}`, id, role, version)
+	}
+	body := func(items ...string) string { return `{"changes":[` + strings.Join(items, ",") + "]}" }
+	julia := change(f.juliaID, "CAPTAIN", versions[f.juliaID])
+	peter := change(f.peterID, "CAPTAIN", versions[f.peterID])
+	demote := change(f.captainID, "PLAYER", versions[f.captainID])
+	batch := body(julia, peter, demote)
+	for _, caller := range []client{f.captain, f.julia} {
+		checkError(t, gameCall(caller, "PATCH", path, uuid.NewString(), batch), 403, "ROLE_REQUIRED")
+	}
+	for _, invalid := range []string{
+		body(), body(julia, julia), body(julia, change(f.peterID, "ADMIN", versions[f.peterID])),
+		body(julia, change(f.peterID, "CAPTAIN", 0)),
+	} {
+		checkError(t, gameCall(f.admin, "PATCH", path, uuid.NewString(), invalid), 422, "VALIDATION_ERROR")
+	}
+	for _, conflict := range []string{
+		change(f.adminID, "PLAYER", versions[f.adminID]),
+		change(f.otherID, "CAPTAIN", 1),
+		change(f.peterID, "CAPTAIN", versions[f.peterID]+1),
+	} {
+		checkError(t, gameCall(f.admin, "PATCH", path, uuid.NewString(), body(julia, conflict)), 409, "VERSION_CONFLICT")
+	}
+	f.check(t, `SELECT role='PLAYER' AND version=$2 FROM team_member WHERE id=$1`, f.juliaID, versions[f.juliaID])
+	f.check(t, `SELECT count(*)=0 FROM audit_log WHERE action='ROLE_CHANGED'`)
+
+	// Being responsible for one game does not grant permission to start another.
+	assigned := f.publish(t, f.admin, north, f.juliaID, 6, false)
+	draft := fmt.Sprintf(`{"joinCreator":false,"fields":{"title":"Игра","format":"ONLINE","instructions":"В чате","startsAt":%q,"captainId":%q,"capacity":8,"minToBook":1}}`, f.start, f.juliaID)
+	checkError(t, gameCall(f.julia, "POST", north+"/games", uuid.NewString(), draft), 403, "ROLE_REQUIRED")
+	key := uuid.NewString()
+	for range 2 {
+		rec := gameCall(f.admin, "PATCH", path, key, batch)
+		var result list
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &result) != nil || len(result.Items) != 3 {
+			t.Fatalf("batch response: %d %s", rec.Code, rec.Body)
+		}
+		for i, id := range []string{f.juliaID, f.peterID, f.captainID} {
+			want := []string{"CAPTAIN", "CAPTAIN", "PLAYER"}[i]
+			m := result.Items[i]
+			if m.MemberID != id || m.Role != want || m.Version != versions[id]+1 {
+				t.Fatalf("wrong role change: %+v", m)
+			}
+		}
+	}
+	f.check(t, `SELECT count(*)=3 FROM audit_log WHERE action='ROLE_CHANGED'`)
+	f.check(t, `SELECT role='ADMIN' AND version=$2 FROM team_member WHERE id=$1`, f.adminID, versions[f.adminID])
+	checkError(t, gameCall(f.captain, "POST", north+"/games", uuid.NewString(), draft), 403, "ROLE_REQUIRED")
+	f.publish(t, f.julia, north, f.juliaID, 8, false)
+	request[list](t, f.admin, "PATCH", path, body(change(f.juliaID, "PLAYER", versions[f.juliaID]+1)))
+	checkError(t, gameCall(f.julia, "POST", north+"/games", uuid.NewString(), draft), 403, "ROLE_REQUIRED")
+	got := request[games.Detail](t, f.julia, "GET", assigned, "")
+	if !got.Game.Actions.CanManage {
+		t.Fatal("lost access to the assigned game")
+	}
+}
+
 func TestManagementRoster(t *testing.T) {
 	f := managementAPI(t)
 	f.exec(t, "UPDATE team_member SET display_name='Саша' WHERE id IN ($1,$2)", f.juliaID, f.peterID)

@@ -118,6 +118,7 @@ export function Schedule({ session, expire, logout }: {
 
   const teams = profile?.me.teams ?? [];
   const team = teams.find(t => t.teamId === selected);
+  const setupTeam = teams.find(t => t.teamId === profile?.me.suggestedTeamId && t.canChangeRoles);
   const filter = tab === 'all' && team ? team.teamId : '';
   const connected = teams.length > 0;
   const visibleGame = opened && teams.some(team => team.teamId === opened.teamId) ? opened : undefined;
@@ -176,6 +177,11 @@ export function Schedule({ session, expire, logout }: {
           {profile && connected && (
             <PlayerGames
               session={session} profile={profile} tab={tab} filter={filter} accessError={accessError}
+              captainSetup={setupTeam && {
+                teamId: setupTeam.teamId,
+                action: <TeamSettings key={setupTeam.memberId} fromMine team={setupTeam} api={session.api}
+                  accessError={accessError} refreshProfile={refreshProfile} />,
+              }}
               showAll={() => { selectTab('all'); allTab.current?.focus(); }}
               resetTeam={() => setSelected('')}
               opened={visibleGame} open={openCard} close={() => openCard()}

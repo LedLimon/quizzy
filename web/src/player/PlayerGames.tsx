@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { isArchivedGame } from '../api/archive';
 import type { Schema } from '../api/client';
 import { activeRegistration, canJoin, gameKey, isNotFound, loadGame, loadGames } from '../api/games';
@@ -59,6 +60,7 @@ type PlayerGamesProps = {
   profile: Profile;
   tab: Tab;
   filter: string;
+  captainSetup?: { teamId: string; action: ReactNode };
   opened?: Game;
   open: (game: Game) => void;
   close: () => void;
@@ -97,7 +99,7 @@ export function PlayerGames(props: PlayerGamesProps) {
 }
 
 function PlayerSchedule({ session, profile, tab, filter, opened, open, close, accessError, showAll, resetTeam,
-  archived }: PlayerGamesProps & { archived: boolean }) {
+  archived, captainSetup }: PlayerGamesProps & { archived: boolean }) {
   const [feeds, setFeeds] = useState<Feeds>({});
   const [failed, setFailed] = useState('');
   const [detail, setDetail] = useState<Detail>();
@@ -262,6 +264,8 @@ function PlayerSchedule({ session, profile, tab, filter, opened, open, close, ac
           {!items && !listError && <StateMessage kind="loading" title="Загружаем игры…" />}
           {tab === 'mine' && items && <MyGames items={items} renderCard={renderCard} now={now}
             showAll={showAll} />}
+          {tab === 'mine' && items && captainSetup && !items.some(i => i.game.teamId === captainSetup.teamId) &&
+            <div className="settings-actions">{captainSetup.action}</div>}
         </>
       )}
     </div>

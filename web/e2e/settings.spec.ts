@@ -167,6 +167,113 @@ for (const { scenario, stale, restored } of [
   });
 }
 
+test('по ссылке новой команды можно сразу открыть назначение и отложить его', async ({ page }) => {
+  const { profile, writes } = await start(page);
+  profile.suggestedTeamId = south.teamId;
+  await page.route('**/api/v1/me/games', route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  await page.reload();
+  await button(page, 'Назначить капитанов · Мосты').tap();
+  await expect(dialog(page)).toContainText('Мосты');
+  await button(page, 'Выбрать всех').tap();
+  await button(page, '‹ Мои игры').tap();
+  await expect(dialog(page)).toHaveCount(0);
+  await button(page, 'Все игры').tap();
+  await button(page, 'Назначить капитанов').tap();
+  await expect(dialog(page)).toContainText('Выбрано 0 из 1');
+  expect(writes).toHaveLength(0);
+});
+
+test('администратор выбирает всех с исключениями и видит изменения до сохранения', async ({ page }) => {
+  await start(page);
+  await expect(button(page, 'Назначить капитанов')).toHaveCount(0);
+  const people = [
+    { memberId: south.memberId, displayName: 'Дима', role: 'ADMIN', version: 1 },
+    { memberId: 'a', displayName: 'Анна', role: 'CAPTAIN', version: 4 },
+    { memberId: 'b', displayName: 'Борис', role: 'PLAYER', version: 2 },
+    { memberId: 'c', displayName: 'Вера', role: 'PLAYER', version: 6 },
+    { memberId: 'd', displayName: 'Глеб', role: 'PLAYER', version: 1 },
+  ];
+  const writes: Schema['CaptainChanges'][] = [];
+  await page.route('**/teams/' + south.teamId + '/members', route => {
+    const req = route.request();
+    if (req.method() === 'GET') return route.fulfill({ json: { items: people } });
+    expect(req.method()).toBe('PATCH');
+    expect(req.headers()['x-csrf-token']).toBe(csrfToken);
+    expect(req.headers()['idempotency-key']).toBeTruthy();
+    const body: Schema['CaptainChanges'] = req.postDataJSON();
+    writes.push(body);
+    const items = body.changes.map(c => Object.assign(people.find(p => p.memberId === c.memberId)!,
+      { role: c.role, version: c.expectedVersion + 1 }));
+    return route.fulfill({ json: { items } });
+  });
+  await page.getByLabel('Команда', { exact: true }).selectOption(south.teamId);
+  await button(page, 'Назначить капитанов').tap();
+  await expect(dialog(page)).toContainText('Выбрано 1 из 4');
+  await fits(page);
+  const check = (name: string) => dialog(page).getByRole('checkbox', { name });
+  await expect(check('Дима')).toHaveCount(0);
+  await expect(check('Анна')).toBeChecked();
+  await button(page, 'Выбрать всех').tap();
+  await check('Глеб').uncheck();
+  await button(page, 'Проверить изменения · 2').tap();
+  await expect(dialog(page)).toContainText('Борис, Вера');
+  await expect(dialog(page)).not.toContainText('Глеб');
+  await button(page, 'Вернуться к выбору').tap();
+  await expect(check('Глеб')).not.toBeChecked();
+  await check('Анна').uncheck();
+  await button(page, 'Проверить изменения · 3').tap();
+  await expect(dialog(page)).toContainText('Станут игроками · 1');
+  await fits(page);
+  expect(writes).toHaveLength(0);
+  await button(page, 'Подтвердить').tap();
+  await expect(dialog(page)).toContainText('Список капитанов сохранён');
+  expect(writes).toEqual([{ changes: [
+    { memberId: 'a', expectedVersion: 4, role: 'PLAYER' },
+    { memberId: 'b', expectedVersion: 2, role: 'CAPTAIN' },
+    { memberId: 'c', expectedVersion: 6, role: 'CAPTAIN' },
+  ] }]);
+  await expect(dialog(page)).toContainText('Выбрано 2 из 4');
+  await button(page, 'Снять все').tap();
+  await check('Вера').check();
+  await button(page, 'Проверить изменения · 1').tap();
+  await button(page, 'Подтвердить').tap();
+  await expect(dialog(page)).toContainText('Выбрано 1 из 4');
+  expect(writes[1]).toEqual({ changes: [{ memberId: 'b', expectedVersion: 3, role: 'PLAYER' }] });
+  await button(page, '‹ Все игры').tap();
+  await expect(dialog(page)).toHaveCount(0);
+});
+
+test('в настройках можно обновить пустой список и перепроверить роли после конфликта', async ({ page }) => {
+  await start(page);
+  await page.getByLabel('Команда', { exact: true }).selectOption(south.teamId);
+  await button(page, 'Настройки').tap();
+  await button(page, 'Участники и роли').tap();
+  await expect(page.getByLabel('Роль · Дима')).toBeVisible();
+  const people = [{ memberId: south.memberId, displayName: 'Дима', role: 'ADMIN', version: 1 }];
+  let attempts = 0;
+  await page.route('**/teams/' + south.teamId + '/members', route => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { items: people } });
+    attempts++;
+    people[1].version++;
+    people.push({ memberId: 'p', displayName: 'Пётр', role: 'PLAYER', version: 1 });
+    return route.fulfill({ status: 409, json: { code: 'VERSION_CONFLICT' } });
+  });
+  await dialog(page).getByRole('button', { name: 'Назначить капитанов' }).tap();
+  await expect(dialog(page)).toContainText('Пока нет участников');
+  people.push({ memberId: 'j', displayName: 'Юля', role: 'PLAYER', version: 1 });
+  await button(page, 'Обновить список').tap();
+  await page.getByRole('checkbox', { name: 'Юля' }).check();
+  await button(page, 'Проверить изменения · 1').tap();
+  await button(page, 'Подтвердить').tap();
+  await expect(dialog(page).getByRole('alert')).toContainText('Список изменился');
+  await expect(dialog(page)).toContainText('Выбрано 0 из 2');
+  await expect(button(page, 'Проверить изменения')).toBeDisabled();
+  await expect(button(page, 'Подтвердить')).toHaveCount(0);
+  await button(page, '‹ Участники и роли').tap();
+  await expect(page.getByLabel('Роль · Пётр')).toBeVisible();
+  expect(attempts).toBe(1);
+});
+
 test('несохранённая роль сбрасывается, когда администратор остаётся один', async ({ page }) => {
   const { writes } = await start(page);
   await page.getByLabel('Команда', { exact: true }).selectOption(south.teamId);
