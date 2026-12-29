@@ -692,7 +692,7 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
     await expect(dialog(page)).toContainText('3. Маша · легионер');
     await button(page, 'Легионер').tap();
     await field('Имя легионера').fill('Маша');
-    await field('Кто пригласил').selectOption({ label: yulia.first_name });
+    await dialog(page).getByLabel('Кто пригласил').selectOption({ label: yulia.first_name });
     await button(page, 'Записать легионера').tap();
     const remove = button(page, 'Снять легионера «Маша»');
     await expect(remove).toHaveCount(2);
@@ -700,7 +700,7 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
     expect(firstMasha.registrationId).not.toBe(secondMasha.registrationId);
     await remove.first().tap();
     await expect(dialog(page)).toContainText('Снять легионера «Маша» с игры «Марафон»?');
-    await field('Причина снятия').selectOption('BY_REQUEST');
+    await dialog(page).getByLabel('Причина снятия').selectOption('BY_REQUEST');
     await button(page, 'Подтвердить снятие').tap();
     await expect(remove).toHaveCount(1);
     expect((await detail()).lineup!.main[2]).toEqual(secondMasha);
