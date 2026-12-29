@@ -102,7 +102,7 @@ export function Catalog({ api, team, settings, games, weeks, accessError, add, m
         <label>Дата по<input type="date" name="last" required defaultValue={filters.last}
           min={weeks[0][0]} max={weeks.at(-1)!.at(-1)} /></label>
       </div>
-      <small>Даты в пределах закрепа · {timeZone}</small>
+      <small>Ближайшие 14 дней · {timeZone}</small>
       <label>Лига<input name="league" defaultValue={filters.league} /></label>
       <label>Формат<select name="format" aria-label="Формат" defaultValue={filters.format ?? ''}>
         <option value="">Любой</option><option value="OFFLINE">Очно</option><option value="ONLINE">Онлайн</option>

@@ -1,9 +1,9 @@
-import { useState } from 'react';
 import type { Schema } from '../api/client';
 import { domain, priceText } from './form';
 import { when } from './time';
 
 type Game = Schema['Game'];
+export type SelectedPreview = Schema['Preview'] & { pinSize: NonNullable<Schema['Preview']['pinSize']> };
 
 export function overlaps(game: Game, games: Game[]) {
   const start = (g: Game) => Date.parse(g.conditions.startsAt);
@@ -50,71 +50,29 @@ export function GameSummary({ game, games }: { game: Game; games: Game[] }) {
   </>;
 }
 
-export function SchedulePreview({ preview, drafts, publish }: {
-  preview: Schema['Preview'];
-  drafts: Schema['DraftVersion'][];
+export function SchedulePreview({ preview, published, publish }: {
+  preview: SelectedPreview;
+  published: Game[];
   publish: () => void;
 }) {
   const size = preview.pinSize;
+  const comparisons = [...preview.games, ...published];
   return <>
     <section className="cap-panel">
-      <h2>Будущий закреп · {preview.teamName}</h2>
-      <small>{preview.compact ? 'Компактный' : 'Полный'}
-        {size && ` · ${size.format === 'rich' ? 'Rich' : 'Текст'} · ${size.used} из ${size.limit}`}</small>
+      <h2>Новое сообщение · {preview.teamName}</h2>
+      <small>{preview.compact ? 'Компактный' : 'Полный'} · {size.format === 'rich' ? 'Rich' : 'Текст'}
+        {' · '}{size.used} из {size.limit}</small>
       {preview.warnings.map((message, i) => <p key={i} className="warning">{message}</p>)}
-      <p className="cap-pin">{preview.pinText}</p>
+      <p className="cap-message">{preview.pinText}</p>
     </section>
     {preview.games.map(game => <article className="cap-panel cap-game" key={game.gameId}>
-      <strong>{drafts.some(d => d.gameId === game.gameId) ? 'К публикации' : 'Уже в расписании'}</strong>
-      <GameSummary game={game} games={preview.games} />
+      <strong>К публикации</strong>
+      <GameSummary game={game} games={comparisons} />
+      {game.bookingStatus === 'CONFIRMED' && <p>Бронь подтверждена · {game.confirmedSeats === null
+        ? 'без фиксированного числа мест' : 'мест ' + game.confirmedSeats}</p>}
     </article>)}
     <button className="cap-primary" onClick={publish}>
-      Опубликовать {gameCount(drafts.length)} в «{preview.teamName}»
+      Опубликовать {gameCount(preview.games.length)} в «{preview.teamName}»
     </button>
   </>;
-}
-
-const pinStatus = {
-  PENDING: 'Сохранено, обновляем закреп',
-  DELIVERED: 'Закреп в чате',
-  FAILED: 'Сохранено. Не удалось обновить закреп',
-  UNKNOWN: 'Доставка не подтверждена. Проверьте сообщения бота в текущем чате команды, включая незакреплённые.',
-};
-
-export function Delivery({ pin, refresh, repair, zone }: {
-  pin: Schema['Pin'];
-  zone?: string;
-  refresh: () => void;
-  repair: (decision?: Schema['PinDecision']) => void;
-}) {
-  const [number, setNumber] = useState('');
-  const messageId = Number(number);
-  const valid = /^[1-9]\d*$/.test(number) && Number.isSafeInteger(messageId);
-  const review = pin.review;
-  return <section className="cap-panel cap-delivery">
-    {zone && <h2>Закреп в Telegram</h2>}
-    <strong role="status">{pinStatus[pin.status]}</strong>
-    {zone && pin.canPin && <p>У бота есть права на закрепление.</p>}
-    {!pin.canPin && <p>Боту нужны права на закрепление сообщений.</p>}
-    {zone && <small>Последняя синхронизация<br />{pin.lastSuccessAt
-      ? new Date(pin.lastSuccessAt).toLocaleString('ru-RU', {
-        timeZone: zone, dateStyle: 'short', timeStyle: 'short',
-      }) + ' · ' + zone : 'Ещё не было'}</small>}
-    {(zone || pin.status !== 'DELIVERED') && <button className="action" onClick={refresh}>Проверить доставку</button>}
-    {pin.canPin && (pin.status === 'FAILED' || (zone && pin.status === 'DELIVERED')) &&
-      <button className="action" onClick={() => repair()}>{zone ? 'Восстановить закреп' : 'Повторить доставку'}</button>}
-    {pin.canPin && pin.status === 'UNKNOWN' && review && <>
-      <label>Номер найденного сообщения
-        <input inputMode="numeric" value={number} onChange={e => setNumber(e.target.value.trim())}
-          aria-invalid={number !== '' && !valid} />
-        <small>Последнее число в ссылке на сообщение бота с расписанием.</small>
-      </label>
-      <button className="action" disabled={!valid} onClick={() => repair({ ...review, decision: 'FOUND', messageId })}>
-        Сообщение найдено. Использовать его
-      </button>
-      <button className="action" disabled={number !== ''} onClick={() => repair({ ...review, decision: 'ABSENT' })}>
-        Проверил, сообщения нет. Повторить доставку
-      </button>
-    </>}
-  </section>;
 }

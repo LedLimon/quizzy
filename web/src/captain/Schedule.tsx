@@ -7,10 +7,11 @@ import { Catalog, type CatalogSelection } from './Catalog';
 import { GameEditor } from './GameEditor';
 import { GameManagement } from './GameManagement';
 import type { Change, ManagedDetail } from './GameManagement';
+import { Publications } from './Publications';
 import { Tasks } from './Tasks';
 import type { EditorData, Errors, Form } from './form';
-import { Delivery, GameSummary, missingConditions, SchedulePreview } from './SchedulePreview';
-import { localTime, pinPeriod, shortDate, when } from './time';
+import { GameSummary, missingConditions, SchedulePreview, type SelectedPreview } from './SchedulePreview';
+import { localTime, schedulePeriod, shortDate, when } from './time';
 import './captain.css';
 
 type Props = {
@@ -25,7 +26,7 @@ type Screen =
   | { kind: 'game'; detail: ManagedDetail; members: Schema['Member'][] }
   | { kind: 'edit'; data: EditorData }
   | { kind: 'cancel'; game: Game }
-  | { kind: 'preview'; preview: Schema['Preview']; drafts: Schema['DraftVersion'][] };
+  | { kind: 'preview'; preview: SelectedPreview; drafts: Schema['DraftVersion'][] };
 
 export function CaptainSchedule(props: Props) {
   const [open, setOpen] = useState(false);
@@ -49,6 +50,8 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
   const [screen, setScreen] = useState<Screen>({ kind: 'schedule' });
   const [settings, setSettings] = useState<Schema['Settings']>();
   const [games, setGames] = useState<Game[]>([]);
+  const [publications, setPublications] = useState<Schema['PublicationRecord'][]>();
+  const [publicationId, setPublicationId] = useState<string>();
   const [week, setWeek] = useState(0);
   const [selected, setSelected] = useState<string[]>([]);
   const [reason, setReason] = useState('');
@@ -62,7 +65,7 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
   const [catalogRevision, setCatalogRevision] = useState(0);
   const { teamId, teamName, timeZone } = team;
   const path = { teamId };
-  const { weeks, from, to } = pinPeriod(localTime(Date.now(), timeZone).slice(0, 10), timeZone);
+  const { weeks, from, to } = schedulePeriod(localTime(Date.now(), timeZone).slice(0, 10), timeZone);
   const dayOf = (g: Game) => localTime(g.conditions.startsAt, g.timeZone).slice(0, 10);
   // The API window is in the current team zone. At either edge a game
   // published in a different zone may have a local date outside that window.
@@ -157,7 +160,7 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
   async function load(signal: AbortSignal) {
     if (gameId) return manage(gameId, signal);
     const [config, items] = await Promise.all([
-      api.get('/teams/{teamId}/settings', { path }, signal), readGames(signal),
+      api.get('/teams/{teamId}/settings', { path }, signal), readGames(signal), readPublications(signal),
     ]);
     signal.throwIfAborted();
     setSettings(config);
@@ -205,17 +208,29 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
     });
   }
 
-  async function refreshPin(signal: AbortSignal) {
-    const config = await api.get('/teams/{teamId}/settings', { path }, signal);
-    signal.throwIfAborted();
-    setSettings(config);
+  async function readPublications(signal: AbortSignal, publishedIds?: string[]) {
+    try {
+      const { items } = await api.get('/teams/{teamId}/publications', { path }, signal);
+      signal.throwIfAborted();
+      if (items.some(p => p.teamId !== teamId)) throw new ApiError(403);
+      setPublications(items);
+      setPublicationId(previous => {
+        const match = items.find(p => publishedIds
+          ? p.gameIds.length === publishedIds.length && publishedIds.every(id => p.gameIds.includes(id))
+          : p.publicationId === previous);
+        return (match ?? items[0])?.publicationId;
+      });
+    } catch (error) {
+      if (signal.aborted || accessError(error)) return;
+      // A delivery outage must not prevent editing drafts or allow stale decisions.
+      setPublications(undefined);
+    }
   }
 
-  async function afterChange(signal: AbortSignal, refresh: 'pin' | 'games' | 'schedule') {
+  async function afterChange(signal: AbortSignal, refresh: 'games' | 'schedule') {
     // Saving succeeded. A failed read must never trigger another write.
     try {
       if (refresh === 'schedule') await load(signal);
-      else if (refresh === 'pin') await refreshPin(signal);
       else setGames(await readGames(signal));
     } catch (error) {
       if (!signal.aborted && !accessError(error)) {
@@ -248,7 +263,7 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
             setGames(current);
             setSelected([]);
             show({ kind: 'schedule' }, 'Игры уже опубликованы. Запись открыта.');
-            await afterChange(signal, 'pin');
+            await readPublications(signal, screen.drafts.map(d => d.gameId));
             return;
           }
         }
@@ -258,12 +273,12 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
       if (signal.aborted || accessError(error)) return;
       if (error instanceof ApiError && error.detail?.code === 'PIN_TOO_LARGE') {
         if (screen.kind === 'edit' && screen.data.detail) {
-          const message = 'Закреп не помещается. Сократите текст игры и проверьте изменения ещё раз.';
+          const message = 'Сообщение не помещается. Сократите текст игры и проверьте изменения ещё раз.';
           setFieldErrors({ form: message });
           setFailure(message);
         } else {
           show({ kind: 'schedule' });
-          setFailure('Закреп не помещается даже после сокращения. Выберите меньше игр. Текущий закреп сохранён.');
+          setFailure('Даже компактное сообщение не помещается. Выберите меньше игр. Выбор сохранён.');
         }
       } else if (error instanceof ApiError && error.detail?.code === 'CAPACITY_BELOW_ROSTER') {
         setFieldErrors({ capacity: 'Увеличьте лимит или измените состав.' });
@@ -413,9 +428,9 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
       setGames(old => [...old.filter(g => g.gameId !== game.gameId), ...(index >= 0 ? [game] : [])]);
       if (index >= 0) setWeek(index);
       if (game.status === 'DRAFT' && index >= 0) setSelected(ids => [...new Set([...ids, game.gameId])]);
-      show({ kind: 'schedule' }, index < 0 ? 'Сохранено за пределами 14 дней закрепа.' :
+      show({ kind: 'schedule' }, index < 0 ? 'Сохранено за пределами ближайших 14 дней.' :
         game.status === 'DRAFT' ? 'Черновик сохранён' : 'Изменения сохранены');
-      if (game.status === 'PUBLISHED') await afterChange(signal, 'pin');
+      if (game.status === 'PUBLISHED') await readPublications(signal);
     });
   }
 
@@ -427,30 +442,19 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
         accessError(new ApiError(403));
         return;
       }
-      if (result.scope === 'SELECTED_DRAFTS') {
-        if (result.games.length !== drafts.length || drafts.some(d => !result.games.some(g =>
-          g.gameId === d.gameId && g.status === 'DRAFT' && g.version === d.expectedVersion))) {
-          throw new ApiError(409);
-        }
-        show({ kind: 'preview', preview: result, drafts });
+      if (result.scope !== 'SELECTED_DRAFTS' || !result.pinSize) {
+        setFailure('Предпросмотр устарел. Откройте его заново для выбранных игр.');
         return;
       }
-      // Replayed previews from the old API also include the active schedule.
-      const asOf = result.asOf ? Date.parse(result.asOf) : Date.now();
-      const period = pinPeriod(localTime(asOf, timeZone).slice(0, 10), timeZone);
-      const until = Date.parse(period.to);
-      const included = games.filter(g => {
-        if (g.status === 'DRAFT') return selected.includes(g.gameId);
-        const { startsAt, endsAt } = g.conditions;
-        const start = Date.parse(startsAt);
-        const end = endsAt ? Date.parse(endsAt) : start + 3 * 60 * 60 * 1000;
-        return start < until && end > asOf;
-      });
-      if (included.some(g => !result.games.some(r => r.gameId === g.gameId && r.status === g.status && r.version === g.version)) ||
-        result.games.some(g => g.status === 'DRAFT' && !selected.includes(g.gameId))) {
+      if (result.games.length !== drafts.length || drafts.some(d => !result.games.some(g =>
+        g.gameId === d.gameId && g.status === 'DRAFT' && g.version === d.expectedVersion))) {
         throw new ApiError(409);
       }
-      show({ kind: 'preview', preview: result, drafts });
+      if (result.pinSize.used > result.pinSize.limit) {
+        setFailure('Сообщение не помещается. Выберите меньше игр. Выбор сохранён.');
+        return;
+      }
+      show({ kind: 'preview', preview: { ...result, pinSize: result.pinSize }, drafts });
     });
   }
 
@@ -461,11 +465,18 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
     });
     void run(async signal => {
       const result = await send(signal);
-      if (result.teamId !== teamId) {
+      if (result.teamId !== teamId || result.gameIds.length !== screen.drafts.length ||
+          screen.drafts.some(d => !result.gameIds.includes(d.gameId))) {
         accessError(new ApiError(403));
         return;
       }
-      setSettings({ ...settings!, pin: result.pin });
+      if (result.publicationId && result.delivery) {
+        const record = { ...result, publicationId: result.publicationId, delivery: result.delivery };
+        setPublications(old => [record, ...(old ?? []).filter(p => p.publicationId !== record.publicationId)]);
+        setPublicationId(record.publicationId);
+      } else {
+        await readPublications(signal, result.gameIds);
+      }
       setGames(old => old.filter(g => !result.gameIds.includes(g.gameId)));
       setSelected([]);
       show({ kind: 'schedule' }, 'Игры сохранены. Запись открыта.');
@@ -483,27 +494,25 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
       if (gameId) return close();
       setGames(old => old.filter(g => g.gameId !== game.gameId));
       show({ kind: 'schedule' }, 'Игра отменена');
-      await afterChange(signal, 'pin');
+      await readPublications(signal);
     });
   }
 
-  function repair(body?: Schema['PinDecision']) {
-    const send = api.command('post', '/teams/{teamId}/pin/repair', { path, body });
+  function repair(publicationId: string, body?: Schema['PinDecision']) {
+    const send = api.command('post', '/teams/{teamId}/publications/{publicationId}/repair', {
+      path: { teamId, publicationId }, body,
+    });
     void run(async signal => {
       try {
-        const pin = await send(signal);
-        setSettings({ ...settings!, pin });
+        const updated = await send(signal);
+        if (updated.teamId !== teamId || updated.publicationId !== publicationId) throw new ApiError(403);
+        setPublications(old => old?.map(p => p.publicationId === publicationId ? updated : p));
       } catch (error) {
-        if (!(error instanceof ApiError && error.status === 409)) throw error;
-        // A decision for an old delivery must never be resubmitted for a new one.
-        try {
-          await refreshPin(signal);
-          setFailure('Статус доставки закрепа изменился. Если доставка не подтверждена, проверьте сообщение в чате ещё раз.');
-        } catch (reloadError) {
-          if (signal.aborted || accessError(reloadError)) return;
-          setFailure('Не удалось обновить статус доставки закрепа. Повторите проверку.');
-          setRetry(() => () => run(refreshPin));
-        }
+        if (!(error instanceof ApiError && [404, 409].includes(error.status))) throw error;
+        // Never replay a decision for an old attempt against the new one.
+        setPublications(undefined);
+        await readPublications(signal);
+        setFailure('Статус доставки изменился. Проверьте публикацию в текущем чате ещё раз.');
       }
     });
   }
@@ -530,9 +539,9 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
               open={id => run(signal => manage(id, signal))} refreshGames={refresh => run(signal => afterChange(signal, refresh))} />
             <button className="action" onClick={() => show({ kind: 'catalog' })}>Найти игры</button>
             <button className="cap-primary" onClick={() => edit()}>＋ Создать вручную</button>
-            <Delivery key={settings.pin.review?.jobId + ':' + settings.pin.review?.attempt}
-              pin={settings.pin} repair={repair} refresh={() => run(refreshPin)} />
-            <div className="cap-weeks" aria-label="Недели закрепа">
+            <Publications items={publications} games={games} zone={timeZone} selected={publicationId}
+              select={setPublicationId} repair={repair} refresh={() => run(readPublications)} />
+            <div className="cap-weeks" aria-label="Недели расписания">
               {weeks.map((w, index) => <button key={w[0]} aria-pressed={currentWeek === index} onClick={() => setWeek(index)}>
                 {index === 0 ? 'Эта неделя' : index === 1 ? 'Следующая' : 'С ' + shortDate(w[0])}
               </button>)}
@@ -577,7 +586,8 @@ function Workspace({ api, team, accessError, close, gameId }: DialogProps & { ga
           submit={submit} edit={editManagedGame} refresh={() => run(signal => manage(screen.detail.game.gameId, signal))}
           cancel={() => { setReason(''); show({ kind: 'cancel', game: screen.detail.game }); }} />}
         {screen.kind === 'edit' && <GameEditor data={screen.data} save={save} serverErrors={fieldErrors} clearError={clearError} />}
-        {screen.kind === 'preview' && <SchedulePreview preview={screen.preview} drafts={screen.drafts} publish={publish} />}
+        {screen.kind === 'preview' && <SchedulePreview preview={screen.preview}
+          published={games.filter(g => g.status === 'PUBLISHED')} publish={publish} />}
         {screen.kind === 'cancel' && <section className="cap-panel">
           <h2>Отменить «{screen.game.conditions.title}» в «{teamName}»?</h2>
           <p>{when(screen.game.conditions.startsAt, screen.game.timeZone)} · {screen.game.timeZone} · Состав и резерв получат уведомление.</p>

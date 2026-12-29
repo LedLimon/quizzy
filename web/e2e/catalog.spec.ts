@@ -5,7 +5,7 @@ import { openApp, week } from './week';
 import type { Schema } from '../src/api/client';
 import { csrfToken, me, mockTelegram } from './telegram';
 import catalogExample from '../../contracts/examples/catalog.json' with { type: 'json' };
-import previewExample from '../../contracts/examples/legacy-preview.json' with { type: 'json' };
+import previewExample from '../../contracts/examples/preview.json' with { type: 'json' };
 import detailExample from '../../contracts/examples/game.json' with { type: 'json' };
 import draftsExample from '../../contracts/examples/import-draft.json' with { type: 'json' };
 import publication from '../../contracts/examples/published.json' with { type: 'json' };
@@ -115,7 +115,7 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     await dialog(second).getByRole('article').filter({ hasText: title }).getByRole('checkbox').check();
     await button(second, 'Добавить в черновики · 1').tap();
     await button(second, 'Предпросмотр · 1').tap();
-    await expect(dialog(second)).toContainText('Будущий закреп · Мосты');
+    await expect(dialog(second)).toContainText('Новое сообщение · Мосты');
     expect(bot.pin(bridges.id)).toEqual(otherPin);
     await button(second, 'Опубликовать 1 игру в «Мосты»').tap();
     await expect(dialog(second)).toContainText('Запись открыта');
@@ -189,7 +189,8 @@ async function setup(page: Page) {
   await page.clock.setFixedTime(new Date('2026-12-22T06:00:00Z'));
   await mockTelegram(page);
   const preview = structuredClone(previewExample) as Schema['Preview'];
-  const [existing, draft] = preview.games;
+  const [draft] = preview.games;
+  const existing = structuredClone(detailExample.game) as Schema['Game'];
   const catalog = structuredClone(catalogExample) as Schema['Catalog'];
   const [already, base] = catalog.items;
   const source = (n: number, title: string, conditions: Partial<Schema['Conditions']> = {}): Schema['CatalogEvent'] => ({
@@ -242,6 +243,10 @@ async function setup(page: Page) {
       favoriteOrganizers: [], favoriteLeagues: [], version: 1,
       pin: sourceTask.status === 'DONE' ? publication.pin : { ...publication.pin, status: 'DELIVERED' },
     });
+    if (path === '/publications') return ok({ items: [{
+      ...publication, publicationId: id(90), gameIds: [existing.gameId],
+      delivery: sourceTask.status === 'DONE' ? publication.delivery : { ...publication.delivery, status: 'DELIVERED' },
+    }] });
     if (path === '/tasks') return ok({ items: tasks });
     if (path === '/manage/games') return ok({ items: games });
     if (path === '/members') return ok({ items: [existing.captain] });
@@ -269,10 +274,11 @@ async function setup(page: Page) {
       }
       return ok(detail(game));
     }
-    if (path === '/schedule/preview') return ok({
-      ...preview, games: games.filter(g => g.status === 'PUBLISHED' ||
-        (body.drafts as Schema['DraftVersion'][]).some(d => d.gameId === g.gameId)),
-    });
+    if (path === '/schedule/preview') {
+      const selected = games.filter(g => (body.drafts as Schema['DraftVersion'][]).some(d => d.gameId === g.gameId));
+      const pinText = selected.map(g => g.conditions.title).join('\n');
+      return ok({ ...preview, games: selected, pinText, pinSize: { ...preview.pinSize, used: pinText.length } });
+    }
     if (path === '/schedule/publish') {
       for (const g of games) {
         if ((body.drafts as Schema['DraftVersion'][]).some(d => d.gameId === g.gameId)) g.status = 'PUBLISHED';
@@ -347,10 +353,10 @@ test('фильтры, три игры из каталога, дубль, пра�
   await field(page, 'Адрес').fill(manual.fields.address);
   await button(page, 'Сохранить черновик').tap();
   await button(page, 'Предпросмотр · 4').tap();
-  await expect(dialog(page).getByRole('heading', { name: 'Будущий закреп · Север' })).toBeVisible();
-  await expect(dialog(page).getByRole('article')).toHaveCount(5);
+  await expect(dialog(page).getByRole('heading', { name: 'Новое сообщение · Север' })).toBeVisible();
+  await expect(dialog(page).getByRole('article')).toHaveCount(4);
   await expect(dialog(page)).toContainText('Ручной адрес, 10');
-  await expect(dialog(page)).toContainText('Уже в расписании');
+  await expect(dialog(page)).not.toContainText('60 секунд №5');
   await button(page, 'Опубликовать 4 игры в «Север»').tap();
   await expect(dialog(page)).toContainText('Запись открыта');
   const drafts = games.slice(1).map(game => ({ gameId: game.gameId, expectedVersion: game.version }));
@@ -492,7 +498,7 @@ test('ручное обновление недоступно до сохране
   await expect(refresh).toBeEnabled();
   const game = dialog(page).getByRole('article').filter({ hasText: games[0].conditions.title });
   await expect(game).toContainText('Тестовая улица, 2');
-  await expect(dialog(page)).toContainText('Сохранено, обновляем закреп');
+  await expect(dialog(page)).toContainText('Обновляем сообщение');
 });
 
 for (const decision of ['ACCEPT_SOURCE', 'REJECT_SOURCE'] as const) {
@@ -513,7 +519,7 @@ for (const decision of ['ACCEPT_SOURCE', 'REJECT_SOURCE'] as const) {
     const game = dialog(page).getByRole('article').filter({ hasText: games[0].conditions.title });
     await expect(game).toContainText(decision === 'ACCEPT_SOURCE' ? 'Тестовая улица, 2' : address!);
     await expect(game).toContainText('Состав 6/6');
-    await expect(dialog(page)).toContainText(decision === 'ACCEPT_SOURCE' ? 'Сохранено, обновляем закреп' : 'Закреп в чате');
+    await expect(dialog(page)).toContainText(decision === 'ACCEPT_SOURCE' ? 'Обновляем сообщение' : 'Сообщение в чате');
   });
 }
 

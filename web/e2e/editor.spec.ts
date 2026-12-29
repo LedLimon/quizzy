@@ -5,6 +5,8 @@ import example from '../../contracts/examples/legacy-preview.json' with { type: 
 import selectedPreview from '../../contracts/examples/preview.json' with { type: 'json' };
 import publish from '../../contracts/examples/publish.json' with { type: 'json' };
 import published from '../../contracts/examples/published.json' with { type: 'json' };
+import publications from '../../contracts/examples/publications.json' with { type: 'json' };
+import legacyPublished from '../../contracts/examples/legacy-published.json' with { type: 'json' };
 import manual from '../../contracts/examples/manual-draft.json' with { type: 'json' };
 import detail from '../../contracts/examples/game.json' with { type: 'json' };
 import conflict from '../../contracts/examples/conflict.json' with { type: 'json' };
@@ -23,8 +25,12 @@ const field = (page: Page, name: string) => dialog(page).getByLabel(name, { exac
 async function setup(page: Page) {
   await page.clock.setFixedTime(new Date('2026-12-22T06:00:00Z'));
   await mockTelegram(page);
-  const preview = structuredClone(example);
-  const [existing, draft] = preview.games;
+  const preview = { ...structuredClone(selectedPreview), warnings: [] as string[] };
+  const [draft] = preview.games;
+  const existing = structuredClone(example.games[0]);
+  const earlier = structuredClone(publications.items[1]);
+  const schedule = [existing];
+  const delivery = structuredClone(published.delivery);
   const settings = {
     city: 'Санкт-Петербург', timeZone: team.timeZone, defaults, providers: [], favoriteOrganizers: [],
     favoriteLeagues: [], version: 1, pin: { ...published.pin, status: 'DELIVERED', renderedRevision: 22 },
@@ -50,7 +56,9 @@ async function setup(page: Page) {
       }] });
       case '/manage/games':
         ranges.push(url.searchParams);
-        return ok({ items: preview.games });
+        return ok({ items: [...schedule, ...preview.games] });
+      case '/publications':
+        return ok({ items: draft.status === 'PUBLISHED' ? [{ ...published, delivery }, earlier] : [earlier] });
       case '/games': {
         const game = {
           ...draft, gameId: '00000000-0000-4000-8000-000000000019',
@@ -67,11 +75,11 @@ async function setup(page: Page) {
       case '/schedule/publish':
         draft.status = 'PUBLISHED';
         return ok(published);
-      case '/pin/repair': return ok(published.pin, 202);
+      case '/publications/' + published.publicationId + '/repair': return ok(published, 202);
       default: return route.abort();
     }
   });
-  return { preview, existing, draft, writes, ranges, settings };
+  return { preview, existing, draft, writes, ranges, delivery, schedule, earlier };
 }
 
 async function open(page: Page) {
@@ -152,25 +160,34 @@ test('новая подборка включает только выбранны
   await expect(dialog(page).getByRole('article')).toHaveCount(1);
 });
 
-test('текущая неделя сохранена, двойное нажатие, повтор только доставки', async ({ page }) => {
-  const { writes, settings } = await setup(page);
+test('после трёх игр публикуется только четвёртая, двойное нажатие и повтор только её доставки', async ({ page }) => {
+  const { writes, delivery, existing, schedule, earlier } = await setup(page);
+  for (const [index, title] of ['Кино', 'Музыка'].entries()) {
+    const game = structuredClone(existing);
+    game.gameId = earlier.gameIds[index + 1];
+    game.conditions.title = title;
+    schedule.push(game);
+  }
   await open(page);
   await fits(page);
   await selectDraft(page);
   await button(page, /Предпросмотр/).tap();
-  await expect(dialog(page)).toContainText(example.pinText);
-  await expect(dialog(page).getByRole('article')).toHaveCount(2);
-  await expect(dialog(page)).toContainText('Уже в расписании');
+  await expect(dialog(page)).toContainText(selectedPreview.pinText);
+  await expect(dialog(page).getByRole('article')).toHaveCount(1);
+  await expect(dialog(page)).not.toContainText('60 секунд №5');
+  await expect(dialog(page)).not.toContainText('Кино');
+  await expect(dialog(page)).not.toContainText('Музыка');
+  await expect(dialog(page)).toContainText(`Текст · ${selectedPreview.pinSize.used} из 4096`);
   await expect(dialog(page)).toContainText('Компактный');
   await fits(page);
   await button(page, 'Опубликовать 1 игру в «Север»').evaluate((el: HTMLButtonElement) => { el.click(); el.click(); });
-  await expect(dialog(page)).toContainText('Сохранено, обновляем закреп');
+  await expect(dialog(page)).toContainText('Обновляем сообщение');
   expect(writes.map(w => w.body)).toEqual([{ drafts: publish.drafts }, publish]);
-  settings.pin.status = 'FAILED';
+  delivery.status = 'FAILED';
   await button(page, 'Проверить доставку').tap();
   await button(page, 'Повторить доставку').tap();
-  await expect(dialog(page)).toContainText('Сохранено, обновляем закреп');
-  expect(writes.map(w => w.path)).toEqual(['/schedule/preview', '/schedule/publish', '/pin/repair']);
+  await expect(dialog(page)).toContainText('Обновляем сообщение');
+  expect(writes.map(w => w.path)).toEqual(['/schedule/preview', '/schedule/publish', '/publications/' + published.publicationId + '/repair']);
   await button(page, 'Эта неделя').tap();
   await expect(dialog(page)).toContainText('60 секунд №5');
 });
@@ -179,6 +196,7 @@ test('длинный rich, переполнение на сервере и за�
   await page.emulateMedia({ colorScheme: 'dark' });
   const { existing, draft, preview, writes } = await setup(page);
   draft.conditions.startsAt = existing.conditions.startsAt;
+  preview.warnings.push('Проверьте условия афиши');
   preview.pinText = 'Д'.repeat(4300);
   preview.pinSize = { format: 'rich', used: 4300, limit: 32768 };
   await open(page);
@@ -186,15 +204,15 @@ test('длинный rich, переполнение на сервере и за�
   await dialog(page).getByRole('checkbox').check();
   await button(page, /Предпросмотр/).tap();
   await expect(button(page, /Опубликовать/)).toBeEnabled();
-  await expect(dialog(page)).toContainText('4300 из 32768');
+  await expect(dialog(page)).toContainText('Rich · 4300 из 32768');
+  await expect(dialog(page)).toContainText('Проверьте условия афиши');
+  await expect(dialog(page)).toContainText('Пересечение по времени');
   await fits(page);
   await button(page, /Расписание/).tap();
   await page.route('**/schedule/preview', r => r.fulfill({ status: 409, json: { ...conflict, code: 'PIN_TOO_LARGE' } }), { times: 1 });
   await button(page, /Предпросмотр/).tap();
   await expect(dialog(page).getByRole('alert')).toContainText('Выберите меньше игр');
-  await page.route('**/schedule/preview', r => r.fulfill({ json: { ...preview, games: [draft] } }), { times: 1 });
-  await button(page, /Предпросмотр/).tap();
-  await expect(dialog(page).getByRole('alert')).toContainText('Условия изменились');
+  await expect(dialog(page).getByRole('checkbox')).toBeChecked();
   await expect(button(page, /Опубликовать/)).toHaveCount(0);
   expect(writes.every(w => w.path === '/schedule/preview')).toBe(true);
 });
@@ -224,45 +242,61 @@ test('игра у границы окна остаётся на своей ка�
   await expect(dialog(page)).toContainText('23:30 · Europe/Kaliningrad');
 });
 
-for (const [start, inside] of [
-  ['2027-01-03T21:00:00Z', false],
-  ['2027-01-03T20:59:59Z', true],
-] as const) {
-  test('предпросмотр сверяет пропавшую игру с полуночью команды по серверным часам ' + start, async ({ page }) => {
-    const { existing, draft, preview } = await setup(page);
-    await page.clock.setFixedTime(new Date('2026-12-21T21:00:05Z'));
-    existing.timeZone = 'Europe/Kaliningrad';
-    existing.conditions.startsAt = start;
-    await page.route('**/schedule/preview', route => route.fulfill({ json: {
-      ...preview, games: [draft], asOf: '2026-12-21T20:59:55Z',
-    } }));
-    await open(page);
-    await selectDraft(page);
-    await button(page, /Предпросмотр/).tap();
-    if (inside) {
-      await expect(dialog(page).getByRole('alert')).toContainText('Условия изменились');
-      await expect(button(page, /Опубликовать/)).toHaveCount(0);
-    } else {
-      await expect(button(page, /Опубликовать/)).toBeEnabled();
-    }
-  });
-}
-
-test('старый предпросмотр без asOf сверяет идущую с прошлого дня игру по часам клиента', async ({ page }) => {
-  const { existing, draft, preview } = await setup(page);
-  await page.clock.setFixedTime(new Date('2026-12-21T20:59:55Z'));
-  existing.conditions.startsAt = '2026-12-21T20:30:00Z';
-  await page.route('**/schedule/preview', route => route.fulfill({ json: {
-    ...preview, asOf: undefined, games: [draft],
-  } }));
+test('14 длинных названий, вместимость с бронью и сокращение выбора до отправки', async ({ page }) => {
+  const { draft, preview, writes } = await setup(page);
+  for (let i = 0; i < 14; i++) {
+    const game = i ? structuredClone(draft) : draft;
+    game.gameId = crypto.randomUUID();
+    game.conditions.title = 'Игра ' + (i + 1) + ' · ' + '🎲 Квиз & друзья '.repeat(8);
+    if (i) preview.games.push(game);
+  }
+  preview.pinText = preview.games.map(g => g.conditions.title).join('\n');
+  preview.pinSize.used = preview.pinText.length;
   await open(page);
-  await selectDraft(page);
-  await page.clock.setFixedTime(new Date('2026-12-21T21:00:05Z'));
-  await button(page, /Предпросмотр/).tap();
-  await expect(dialog(page).getByRole('alert')).toContainText('Условия изменились');
+  await button(page, 'Следующая').tap();
+  const choices = dialog(page).getByRole('checkbox');
+  await expect(choices).toHaveCount(14);
+  for (const choice of await choices.all()) await choice.check();
+  await button(page, 'Предпросмотр · 14').tap();
+  await expect(dialog(page).getByRole('article')).toHaveCount(14);
+  await expect(dialog(page)).toContainText(preview.pinText);
+  await expect(dialog(page)).toContainText('Бронь подтверждена · мест 6');
+  await expect(dialog(page)).toContainText('Состав 0/6');
+  await fits(page);
+  await button(page, /Расписание/).tap();
+  preview.pinText = preview.games.map(g => g.conditions.title + ' · ' + 'Игрок '.repeat(40)).join('\n');
+  preview.pinSize.used = preview.pinText.length;
+  expect(preview.pinSize.used).toBeGreaterThan(preview.pinSize.limit);
+  await button(page, 'Предпросмотр · 14').tap();
+  await expect(dialog(page).getByRole('alert')).toContainText('Выберите меньше игр');
+  await expect(button(page, /Опубликовать/)).toHaveCount(0);
+  await page.route('**/schedule/preview', route => route.fulfill({
+    status: 409, json: { ...conflict, code: 'PIN_TOO_LARGE' },
+  }), { times: 1 });
+  await button(page, 'Предпросмотр · 14').tap();
+  await expect(dialog(page).getByRole('alert')).toContainText('Даже компактное сообщение не помещается');
+  await expect(button(page, /Опубликовать/)).toHaveCount(0);
+  await expect(dialog(page).locator('input:checked')).toHaveCount(14);
+  await choices.last().uncheck();
+  await expect(button(page, 'Предпросмотр · 13')).toBeEnabled();
+  expect(writes.map(w => w.path)).toEqual(['/schedule/preview', '/schedule/preview']);
 });
 
-test('граница окончания определяется временем сервера, переполнение повторно проверяется при публикации', async ({ page }) => {
+test('прежний ответ публикации без идентификатора требует сверки списка', async ({ page }) => {
+  const { draft } = await setup(page);
+  await open(page);
+  await selectDraft(page);
+  await button(page, /Предпросмотр/).tap();
+  await page.route('**/schedule/publish', route => {
+    draft.status = 'PUBLISHED';
+    return route.fulfill({ json: legacyPublished });
+  });
+  await button(page, /Опубликовать/).tap();
+  await expect(dialog(page).getByLabel('Подборка')).toHaveValue(published.publicationId);
+  await expect(dialog(page)).toContainText('Публикации · 2');
+});
+
+test('переполнение повторно проверяется при публикации', async ({ page }) => {
   const { existing, draft, preview } = await setup(page);
   existing.conditions.startsAt = '2026-12-22T03:00:10Z';
   await page.route('**/schedule/preview', r => r.fulfill({ json: {
@@ -294,7 +328,7 @@ for (const [code, message] of [
   });
 }
 
-test('переполнение закрепа при правке возвращает к полям и позволяет сократить адрес', async ({ page }) => {
+test('переполнение сообщения при правке возвращает к полям и позволяет сократить адрес', async ({ page }) => {
   const { existing, writes } = await setup(page);
   await open(page);
   await button(page, 'Изменить').first().tap();
@@ -444,13 +478,13 @@ test('внутренняя ошибка сохраняет введённые у
 });
 
 test('при потере ответа публикация сверяется с сервером', async ({ page }) => {
-  const { draft, writes, settings } = await setup(page);
+  const { draft, writes, delivery } = await setup(page);
   await open(page);
   await selectDraft(page);
   await button(page, /Предпросмотр/).tap();
   await page.route('**/schedule/publish', route => {
     draft.status = 'PUBLISHED';
-    Object.assign(settings.pin, { status: 'UNKNOWN', review: { jobId: crypto.randomUUID(), attempt: 1 } });
+    Object.assign(delivery, { status: 'UNKNOWN', review: { jobId: crypto.randomUUID(), attempt: 1 } });
     return route.abort('timedout');
   }, { times: 1 });
   await button(page, /Опубликовать/).tap();
@@ -479,8 +513,19 @@ test('выбор из двух недель и новый предпросмот
   await dialog(page).getByRole('checkbox').uncheck();
   await expect(button(page, /Опубликовать/)).toHaveCount(0);
   preview.games.pop();
-  preview.pinText = example.pinText;
+  preview.pinText = selectedPreview.pinText;
   await button(page, 'Предпросмотр · 1').tap();
   await expect(button(page, 'Опубликовать 1 игру в «Север»')).toBeEnabled();
   expect(writes[1].body).toEqual({ drafts: publish.drafts });
+});
+
+test('ответ старого предпросмотра с опубликованными играми нельзя отправить', async ({ page }) => {
+  await setup(page);
+  await open(page);
+  await selectDraft(page);
+  await page.route('**/schedule/preview', route => route.fulfill({ json: example }), { times: 1 });
+  await button(page, /Предпросмотр/).tap();
+  await expect(dialog(page).getByRole('alert')).toContainText('Предпросмотр устарел');
+  await expect(button(page, /Опубликовать/)).toHaveCount(0);
+  await expect(dialog(page).getByRole('checkbox')).toBeChecked();
 });

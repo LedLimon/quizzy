@@ -51,7 +51,7 @@ dialog.captain {
 .cap-game > strong:first-child { font-size: .84rem; }
 .cap-buttons { flex-wrap: wrap; margin-top: 4px; }
 .cap-notice { color: var(--good); font-weight: 650; }
-.cap-pin {
+.cap-message {
   white-space: pre-wrap;
   padding: 12px;
   border-radius: 12px;

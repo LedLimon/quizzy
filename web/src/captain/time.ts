@@ -17,7 +17,7 @@ export function toInstant(wallTime: string, zone: string) {
   return null; // Nonexistent local time during a clock change.
 }
 
-export function pinPeriod(today: string, zone: string) {
+export function schedulePeriod(today: string, zone: string) {
   const days = Array.from({ length: 15 }, (_, i) =>
     new Date(Date.parse(today) + i * 86400000).toISOString().slice(0, 10));
   const weeks: string[][] = [];

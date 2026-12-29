@@ -43,7 +43,7 @@ export function Schedule({ session, expire, logout }: {
     } else if (error.status === 403 || isNotFound(error) || error.detail?.code === 'MEMBERSHIP_UNAVAILABLE') {
       setProfile(undefined);
       setOpened(undefined);
-      setProblem(error.status === 503 ? 'Не удалось проверить членство в чате' : 'Нет доступа. Откройте Quizzy из закрепа своей команды.');
+      setProblem(error.status === 503 ? 'Не удалось проверить членство в чате' : 'Нет доступа. Откройте Quizzy из сообщения в чате своей команды.');
     } else {
       return false;
     }
@@ -169,7 +169,7 @@ export function Schedule({ session, expire, logout }: {
           {profile && !connected && (
             <section className="state-message">
               <h1>Как подключиться</h1>
-              <p>Откройте закреп в чате команды и нажмите «Мои игры». Если закрепа нет, попросите администратора добавить бота и выполнить /setup.</p>
+              <p>Откройте сообщение с играми в чате команды и нажмите «Мои игры». Если сообщения нет, попросите администратора добавить бота и выполнить /setup.</p>
               <button className="action" type="button" onClick={retry}>Проверить снова</button>
             </section>
           )}

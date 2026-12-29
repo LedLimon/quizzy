@@ -12,7 +12,6 @@ export function settingsApi(api: Client, teamId: string) {
     templates: (signal: AbortSignal) => api.get('/teams/{teamId}/templates', { path }, signal),
     template: (key: string, body: Schema['SaveTemplate']) =>
       api.command('put', '/teams/{teamId}/templates/{key}', { path: { teamId, key }, body }),
-    repair: (body?: Schema['PinDecision']) => api.command('post', '/teams/{teamId}/pin/repair', { path, body }),
     async published(signal: AbortSignal) {
       const query = { from: new Date().toISOString() };
       const { items } = await api.get('/teams/{teamId}/manage/games', { path, query }, signal);
