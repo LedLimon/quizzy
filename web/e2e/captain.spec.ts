@@ -142,8 +142,83 @@ async function open(page: Page) {
   await page.goto('/');
   await page.getByRole('button', { name: 'Все игры', exact: true }).tap();
   await page.getByRole('button', { name: 'Управление', exact: true }).tap();
-  await expect(dialog(page).getByRole('heading', { name: /Требует внимания/ })).toBeVisible();
+  await expect(button(page, '＋ Игра')).toBeEnabled();
 }
+
+test('на коротком экране администратор может выбрать игру без прокрутки', async ({ page }) => {
+  await page.setViewportSize({ width: 384, height: 590 });
+  const { game, writes } = await setup(page);
+  const admin = { ...team, role: 'ADMIN', canChangeRoles: true, canDisconnect: true };
+  await page.route('**/api/v1/me', route => route.fulfill({ json: { ...me, teams: [admin] } }));
+  game.estimate = null;
+  game.conditions.price.extra = null;
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Все игры', exact: true }).tap();
+  const card = page.getByRole('article');
+  const manage = card.getByRole('button', { name: 'Управлять', exact: true });
+  await expect(manage).toBeInViewport({ ratio: 1 });
+  await expect(card.getByRole('button', { name: 'Записаться' })).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole('button', { name: 'Назначить капитанов' })).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Фильтры' })).toHaveAttribute('aria-expanded', 'false');
+  await manage.tap();
+  await expect(dialog(page)).toContainText('Заявка не подана');
+  await button(page, '‹ К карточке игры').tap();
+  await expect(page.getByRole('button', { name: 'К расписанию' })).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
+test('карточки раскрываются по одной и не сбрасывают выбор черновиков', async ({ page }) => {
+  await page.setViewportSize({ width: 384, height: 590 });
+  const { detail, game, writes } = await setup(page);
+  const second = structuredClone(game);
+  second.gameId = crypto.randomUUID();
+  second.conditions.title = 'Музыкальный квиз';
+  second.conditions.startsAt = '2026-12-23T16:30:00Z';
+  const draft = structuredClone(game);
+  draft.gameId = crypto.randomUUID();
+  draft.status = 'DRAFT';
+  draft.conditions.title = 'Кинопремьеры';
+  draft.conditions.startsAt = '2026-12-24T16:30:00Z';
+  await page.route('**' + root + '/manage/games*', route => route.fulfill({ json: { items: [draft, second, game] } }));
+  await page.route('**' + root + '/games/' + second.gameId, route => route.fulfill({ json: { ...detail, game: second } }));
+  await open(page);
+  const cards = dialog(page).getByRole('article');
+  await expect(cards.nth(1)).toBeInViewport({ ratio: 1 });
+  const choice = dialog(page).getByRole('checkbox', { name: /Кинопремьеры/ });
+  await choice.check();
+  await expect(button(page, 'Состав')).toHaveCount(0);
+  await button(page, /60 секунд №/).tap();
+  await button(page, 'Состав').tap();
+  await expect(cards.first()).toContainText('Основной состав');
+  await button(page, /Музыкальный квиз/).tap();
+  await expect(cards.first()).not.toContainText('Основной состав');
+  await expect(cards.nth(1)).toContainText('Заявка не подана');
+  await button(page, 'Условия').tap();
+  await expect(cards.nth(1)).toContainText(second.conditions.address!);
+  await button(page, /Кинопремьеры/).tap();
+  await expect(button(page, 'Условия')).toHaveCount(0);
+  await expect(choice).toBeChecked();
+  await button(page, /Кинопремьеры/).tap();
+  await expect(button(page, 'Изменить')).toHaveCount(0);
+  await expect(button(page, 'Предпросмотр · 1')).toBeEnabled();
+  expect(writes).toEqual([]);
+});
+
+test('на коротком экране раскрытые действия доступны сразу', async ({ page }) => {
+  await page.setViewportSize({ width: 384, height: 590 });
+  const { writes } = await setup(page);
+  await manage(page);
+  await button(page, 'Ещё').tap();
+  await expect(button(page, 'Отменить игру')).toBeInViewport({ ratio: 1 });
+  await button(page, 'Ещё').tap();
+  await button(page, 'Напомнить').tap();
+  await expect(button(page, 'Подтвердить отправку')).toBeInViewport({ ratio: 1 });
+  await button(page, 'Не отправлять').tap();
+  await button(page, 'Состав').tap();
+  await button(page, /Добавить в состав/).tap();
+  await expect(button(page, 'Записать участника')).toBeInViewport({ ratio: 1 });
+  expect(writes).toEqual([]);
+});
 
 test('порог достигнут без участия капитана, переход к организатору не меняет бронь', async ({ page, context }) => {
   const { task, game, writes } = await setup(page);
@@ -151,8 +226,9 @@ test('порог достигнут без участия капитана, пе
   await open(page);
   await expect(button(page, /Минимум для брони набран/)).toHaveCount(1);
   await expect(button(page, /Минимум для брони набран/)).toContainText('4 из 8');
+  await expect(dialog(page).getByText('Минимум набран', { exact: true })).toBeVisible();
   await button(page, /Минимум для брони набран/).tap();
-  await expect(dialog(page)).toContainText('4 из 8');
+  await expect(dialog(page)).toContainText('4/8');
   await expect(dialog(page)).toContainText('21 дек');
   const popup = page.waitForEvent('popup');
   await dialog(page).getByRole('link', { name: /Открыть регистрацию/ }).tap();
@@ -160,11 +236,11 @@ test('порог достигнут без участия капитана, пе
   await expect(external).toHaveURL(game.conditions.organizerUrl!);
   await external.close();
   expect(writes).toEqual([]);
-  await button(page, 'Заявка отправлена').tap();
+  await button(page, 'Отметить отправку заявки').tap();
   await expect(dialog(page)).toContainText('Ждём ответ');
   expect(writes).toEqual([expect.objectContaining({ method: 'PUT', path: path + '/booking',
     body: { expectedVersion: 4, status: 'REQUESTED', confirmedSeats: null } })]);
-  await button(page, /Расписание/).tap();
+  await dialog(page).locator('.schedule-toggle[aria-expanded=true]').tap();
   await expect(dialog(page)).not.toContainText(task.message);
 });
 
@@ -178,12 +254,12 @@ test('при росте состава задача остаётся одна и
   await expect(button(page, /Минимум для брони набран/)).toContainText('5 из 8');
   await expect(button(page, /Минимум для брони набран/)).toHaveCount(1);
   await button(page, /Минимум для брони набран/).tap();
-  await expect(dialog(page)).toContainText('5 из 8');
+  await expect(dialog(page)).toContainText('5/8');
 });
 
 async function manage(page: Page) {
   await open(page);
-  await button(page, 'Бронь и состав').tap();
+  await dialog(page).locator('.schedule-toggle').first().tap();
   await expect(button(page, 'Состав')).toBeVisible();
 }
 
@@ -196,20 +272,23 @@ test('седьмой игрок остаётся в составе при час
   const { fill, writes } = await setup(page);
   fill(7);
   await manage(page);
+  await button(page, 'Подтвердить бронь').tap();
   await dialog(page).getByLabel('Подтверждено мест').fill('6');
   await expect(dialog(page)).not.toContainText('набор приостановится');
   await button(page, 'Бронь подтверждена').tap();
-  await expect(dialog(page)).toContainText('7 из 6');
+  await expect(dialog(page)).toContainText('7/6');
   await expect(dialog(page)).not.toContainText('согласуйте снятие');
   await fits(page);
   await button(page, 'Состав').tap();
   await expect(button(page, /^Снять /)).toHaveCount(7);
   await expect(dialog(page)).toContainText('Добавить в резерв');
+  await button(page, /Добавить в резерв/).tap();
   await expect(button(page, 'Записать участника')).toBeVisible();
   await button(page, 'Бронь').tap();
+  await button(page, 'Изменить число мест').tap();
   await dialog(page).getByLabel('Подтверждено мест').fill('8');
   await button(page, 'Обновить бронь').tap();
-  await expect(dialog(page)).toContainText('7 из 8');
+  await expect(dialog(page)).toContainText('7/8');
   expect(writes.map(r => r.body)).toEqual([6, 8].map((confirmedSeats, i) =>
     ({ confirmedSeats, expectedVersion: 4 + i, status: 'CONFIRMED' })));
 });
@@ -222,17 +301,18 @@ test('частичная бронь ограничивает набор, нед�
   game.confirmedSeats = 6;
   items.length = 0;
   await manage(page);
-  await expect(dialog(page)).toContainText('6 из 6');
-  await expect(dialog(page)).toContainText('Желаемый лимит · 8');
+  await expect(dialog(page)).toContainText('6/6');
+  await expect(dialog(page)).toContainText('Лимит 8');
   await button(page, 'Состав').tap();
   await expect(dialog(page)).toContainText('1. Рома');
   await expect(dialog(page)).toContainText('Добавить в резерв');
   fill(3, 0, 6);
   management.capacity = 8;
   items.push({ ...task, kind: 'LOW_ROSTER', message: 'Проверьте бронь' });
-  await button(page, /Расписание/).tap();
+  await dialog(page).locator('.schedule-toggle[aria-expanded=true]').tap();
+  await button(page, 'Обновить расписание').tap();
   await button(page, /Проверьте бронь/).tap();
-  await expect(dialog(page)).toContainText('3 из 6');
+  await expect(dialog(page)).toContainText('3/6');
   await expect(dialog(page)).toContainText('Проверьте число мест');
   await expect(dialog(page)).toContainText('Бронь подтверждена');
   expect(writes).toEqual([]);
@@ -251,12 +331,13 @@ test('срочный срок при недоборе, подтверждени�
   await urgent.tap();
   await expect(dialog(page)).toContainText('Бронь под вопросом');
   await expect(dialog(page)).toContainText('До минимума не хватает 1');
+  await button(page, 'Подтвердить бронь').tap();
   await dialog(page).getByLabel('Подтверждено мест').fill('3');
   await expect(button(page, 'Бронь подтверждена')).toBeDisabled();
   expect(writes).toEqual([]);
   await dialog(page).getByLabel(/Согласен на состав/).check();
   await button(page, 'Бронь подтверждена').tap();
-  await expect(dialog(page)).toContainText('3 из 3');
+  await expect(dialog(page)).toContainText('3/3');
   await expect(dialog(page)).not.toContainText('До минимума не хватает');
   await expect(dialog(page)).not.toContainText('Проверьте число мест');
   expect(writes[0].body).toEqual({ expectedVersion: 4, confirmedSeats: 3, status: 'CONFIRMED', acceptBelowMinimum: true });
@@ -266,7 +347,7 @@ test('отказ сохраняет резерв после снятия игр�
   const { fill, players, writes } = await setup(page);
   fill(6, 1, 6);
   await manage(page);
-  await button(page, 'Получен отказ').tap();
+  await button(page, 'Отметить отказ').tap();
   expect(writes).toHaveLength(0);
   await button(page, 'Подтвердить отказ').tap();
   await expect(dialog(page)).toContainText('В брони отказано');
@@ -275,7 +356,7 @@ test('отказ сохраняет резерв после снятия игр�
   await expect(button(page, 'Подтвердить снятие')).toBeDisabled();
   await dialog(page).getByLabel('Причина снятия').selectOption('BY_REQUEST');
   await button(page, 'Подтвердить снятие').tap();
-  await expect(dialog(page)).toContainText('5 из 6');
+  await expect(dialog(page)).toContainText('5/6');
   await expect(dialog(page)).toContainText('1. Рома');
   await expect(button(page, 'Записать участника')).toHaveCount(0);
   expect(writes[1]).toMatchObject({ method: 'DELETE', path: path + '/registrations/' + players[0].registrationId + '?reason=BY_REQUEST' });
@@ -284,7 +365,7 @@ test('отказ сохраняет резерв после снятия игр�
   await expect(dialog(page)).toContainText('Ждём ответ');
   await button(page, 'Состав').tap();
   await expect(dialog(page)).toContainText('6. Рома');
-  await expect(dialog(page)).toContainText('Резерв · 0');
+  await expect(dialog(page)).toContainText('Резерв пуст');
   expect(writes.map(r => r.body)).toEqual([{ expectedVersion: 4, confirmedSeats: null, status: 'DECLINED' },
     null, { expectedVersion: 5, confirmedSeats: null, status: 'REQUESTED' }]);
 });
@@ -293,6 +374,7 @@ test('резерв нельзя скрыть, после роста лимита
   const { fill, writes, game } = await setup(page);
   fill(6, 3, 6);
   await manage(page);
+  await button(page, 'Условия').tap();
   await button(page, 'Условия, лимиты и капитан').tap();
   const reserve = dialog(page).getByLabel('Вести резерв');
   await reserve.uncheck();
@@ -303,11 +385,11 @@ test('резерв нельзя скрыть, после роста лимита
   await dialog(page).getByLabel('Лимит', { exact: true }).fill('8');
   await button(page, 'Проверить изменения').tap();
   await button(page, 'Подтвердить изменения').tap();
-  await expect(dialog(page)).toContainText('Состав 8/8');
+  await expect(dialog(page)).toContainText('8/8');
   expect(writes[0]).toMatchObject({ method: 'PATCH', path, body: {
     expectedVersion: 4, confirmedStartsAt: game.conditions.startsAt, fields: { capacity: 8 },
   } });
-  await button(page, 'Бронь и состав').tap();
+  await dialog(page).locator('.schedule-toggle').first().tap();
   await button(page, 'Состав').tap();
   await expect(dialog(page)).toContainText('7. Рома');
   await expect(dialog(page)).toContainText('8. Ева');
@@ -318,9 +400,11 @@ test('участник, легионер с пригласившим и подт
   const { players, writes } = await setup(page);
   await manage(page);
   await button(page, 'Состав').tap();
+  await button(page, /Добавить в состав/).tap();
   await dialog(page).getByLabel('Участник команды').selectOption(players[4].memberId!);
   await button(page, 'Записать участника').tap();
   await expect(dialog(page)).toContainText('5. Оля');
+  await button(page, /Добавить в состав/).tap();
   await button(page, 'Легионер').tap();
   await dialog(page).getByLabel('Имя легионера').fill(' Никита ');
   await dialog(page).getByLabel('Кто пригласил').selectOption(players[0].memberId!);
@@ -329,11 +413,11 @@ test('участник, легионер с пригласившим и подт
   await expect(dialog(page)).toContainText('6. Никита · легионер');
   expect(writes.map(r => r.body)).toEqual([{ memberId: players[4].memberId },
     { guestName: 'Никита', invitedBy: players[0].memberId }]);
-  await button(page, 'Напомнить об игре').tap();
+  await button(page, 'Напомнить').tap();
   await expect(dialog(page)).toContainText('чат «Север»');
   await button(page, 'Не отправлять').tap();
   expect(writes).toHaveLength(2);
-  await button(page, 'Напомнить об игре').tap();
+  await button(page, 'Напомнить').tap();
   await button(page, 'Подтвердить отправку').tap();
   await expect(dialog(page)).toContainText('Напоминание в очереди');
   expect(writes[2]).toMatchObject({ method: 'POST', path: path + '/reminders' });
@@ -345,11 +429,13 @@ test('обновление участников исключает выбывш�
   await manage(page);
   await button(page, 'Состав').tap();
   const id = players[4].memberId!;
+  await button(page, /Добавить в состав/).tap();
   await dialog(page).getByLabel('Участник команды').selectOption(id);
   await button(page, 'Легионер').tap();
   await dialog(page).getByLabel('Имя легионера').fill('Никита');
   await dialog(page).getByLabel('Кто пригласил').selectOption(id);
   members.splice(members.findIndex(m => m.memberId === id), 1);
+  await button(page, 'Ещё').tap();
   await button(page, 'Обновить игру').tap();
   await expect(dialog(page).getByLabel('Кто пригласил')).toHaveValue('');
   await button(page, 'Участник').tap();
@@ -450,11 +536,12 @@ test('смена капитана между открытием формы и п
 test('перед действием капитан видит изменившийся состав без записи по устаревшей форме', async ({ page }) => {
   const { fill, writes } = await setup(page);
   await manage(page);
+  await button(page, 'Подтвердить бронь').tap();
   await dialog(page).getByLabel('Подтверждено мест').fill('6');
   fill(7);
   await button(page, 'Бронь подтверждена').tap();
   await expect(dialog(page).getByRole('alert')).toContainText('состав изменились');
-  await expect(dialog(page)).toContainText('7 из 8');
+  await expect(dialog(page)).toContainText('7/8');
   expect(writes).toEqual([]);
 });
 
@@ -462,6 +549,7 @@ test('после успешной записи и ошибки чтения по
   const { writes } = await setup(page);
   await manage(page);
   await button(page, 'Состав').tap();
+  await button(page, /Добавить в состав/).tap();
   await button(page, 'Легионер').tap();
   await dialog(page).getByLabel('Имя легионера').fill('Маша');
   await page.route('**' + root + path, route => writes.length === 1 ? route.abort() : route.fallback(), { times: 2 });
@@ -552,6 +640,7 @@ test('нет капитана, задача доступна администр�
   await open(page);
   await button(page, /Назначьте капитана/).tap();
   await expect(dialog(page)).toContainText('Капитан · Не назначен');
+  await button(page, 'Условия').tap();
   await button(page, 'Условия, лимиты и капитан').tap();
   await expect(dialog(page).getByLabel('Капитан', { exact: true })).toHaveValue('');
 });
@@ -729,6 +818,14 @@ live.describe('Удержанные места · API и PostgreSQL', () => {
   });
 });
 
+async function openTask(page: Page, name: RegExp) {
+  const tasks = dialog(page).getByRole('region', { name: 'Задачи капитана' });
+  await expect(tasks).toBeVisible();
+  const more = tasks.getByRole('button', { name: /Ещё задачи/ });
+  if (await more.isVisible()) await more.tap();
+  await tasks.getByRole('button', { name }).tap();
+}
+
 live.describe('Игровая неделя · API и PostgreSQL', () => {
   live.use({ ignoreHTTPSErrors: true });
   live.setTimeout(90_000);
@@ -839,28 +936,30 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
     await openApp(page, backend.url, dima, a.key);
     await tap(page, 'Все игры');
     await tap(page, 'Управление');
-    await button(page, /60 секунд.*Минимум для брони набран/).tap();
+    await openTask(page, /60 секунд.*Минимум для брони набран/);
     await context.route('https://example.org/**', route => route.fulfill({ body: 'Организатор' }));
     const popup = page.waitForEvent('popup');
     await dialog(page).getByRole('link', { name: /Открыть регистрацию/ }).tap();
     await (await popup).close();
     expect((await a.api<Schema['GameDetail']>(a2)).game.bookingStatus).toBe('NOT_REQUESTED');
-    await button(page, '‹ Расписание').tap();
-    await button(page, /Свояк.*5 из 8.*Минимум для брони набран/).tap();
-    await button(page, 'Заявка отправлена').tap();
+    await button(page, 'Обновить расписание').tap();
+    await openTask(page, /Свояк.*5 из 8.*Минимум для брони набран/);
+    await button(page, 'Отметить отправку заявки').tap();
     await expect(dialog(page)).toContainText('Ждём ответ');
     const seats = dialog(page).getByLabel('Подтверждено мест');
+    await button(page, 'Подтвердить бронь').tap();
     await seats.fill('6');
     await button(page, 'Бронь подтверждена').tap();
-    await expect(dialog(page)).toContainText('5 из 6');
+    await expect(dialog(page)).toContainText('5/6');
     await add(5);
     await add(6);
     const full = await detail();
     expect(full.game.roster).toEqual({ mainCount: 6, capacity: 6, waitingCount: 1 });
     expect(full.lineup!.waitlist[0].memberId).toBe(players[6].memberId);
+    await button(page, 'Ещё').tap();
     await button(page, 'Обновить игру').tap();
-    await expect(dialog(page)).toContainText('6 из 6');
-    await button(page, 'Получен отказ').tap();
+    await expect(dialog(page)).toContainText('6/6');
+    await button(page, 'Отметить отказ').tap();
     await button(page, 'Подтвердить отказ').tap();
     await expect(dialog(page)).toContainText('В брони отказано');
     const player = await browser.newPage();
@@ -872,25 +971,29 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
     const frozen = await detail();
     expect(frozen.lineup).toEqual({ ...full.lineup, main: full.lineup!.main.slice(1) });
     expect(frozen.game.actions.canJoin).toBe(false);
+    await button(page, 'Ещё').tap();
     await button(page, 'Обновить игру').tap();
-    await expect(dialog(page)).toContainText('5 из 8');
+    await expect(dialog(page)).toContainText('5/8');
     await button(page, 'Повторная заявка отправлена').tap();
     await expect(dialog(page)).toContainText('Ждём ответ');
     expect((await detail()).lineup!.main.at(-1)).toEqual(full.lineup!.waitlist[0]);
     await add(7);
+    await button(page, 'Ещё').tap();
     await button(page, 'Обновить игру').tap();
-    await expect(dialog(page)).toContainText('7 из 8');
+    await expect(dialog(page)).toContainText('7/8');
     const before = await detail();
+    await button(page, 'Подтвердить бронь').tap();
     await seats.fill('6');
     await button(page, 'Бронь подтверждена').tap();
-    await expect(dialog(page)).toContainText('7 из 6');
+    await expect(dialog(page)).toContainText('7/6');
     expect(await tasks()).toEqual([]);
     const late = await detail();
     expect(late.lineup).toEqual(before.lineup);
     expect(late.game.actions.canJoin).toBe(true);
+    await button(page, 'Изменить число мест').tap();
     await seats.fill('8');
     await button(page, 'Обновить бронь').tap();
-    await expect(dialog(page)).toContainText('7 из 8');
+    await expect(dialog(page)).toContainText('7/8');
     await button(page, 'Состав').tap();
     for (const member of players.slice(1, 5)) {
       const remove = button(page, 'Снять ' + member.displayName);
@@ -899,8 +1002,8 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
       await button(page, 'Подтвердить снятие').tap();
       await expect(remove).toHaveCount(0);
     }
-    await button(page, '‹ Расписание').tap();
-    await button(page, /Свояк.*Проверь число мест/).tap();
+    await button(page, 'Обновить расписание').tap();
+    await openTask(page, /Свояк.*Проверь число мест/);
     await expect(dialog(page)).toContainText('До минимума не хватает 1');
     expect((await detail()).game).toMatchObject({ bookingStatus: 'CONFIRMED', confirmedSeats: 8, roster: { mainCount: 3 } });
     await backend.idle();
@@ -933,6 +1036,7 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
     await expect(dialog(page)).toContainText('Шаблон «Зима» сохранён');
     await button(page, '‹ Все игры').tap();
     await tap(page, 'Управление');
+    await button(page, '＋ Игра').tap();
     await button(page, /Создать вручную/).tap();
     const field = (name: string) => dialog(page).getByLabel(name, { exact: true });
     await field('Шаблон').selectOption({ label: 'Клуб · Зима' });
@@ -968,9 +1072,11 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
     await openApp(other, url, north.admin, a.key);
     await tap(other, 'Все игры');
     await tap(other, 'Управление');
-    await button(other, 'Следующая').tap();
+    await dialog(other).getByRole('group', { name: 'Недели расписания' }).getByRole('button').nth(1).tap();
     for (const p of [page, other]) {
-      await gameRow(p, title).getByRole('button', { name: 'Изменить' }).tap();
+      await gameRow(p, title).locator('.schedule-toggle').tap();
+      await button(p, 'Ещё').tap();
+      await gameRow(p, title).getByRole('button', { name: 'Изменить', exact: true }).tap();
       await dialog(p).getByLabel('Начало', { exact: true }).fill(date + (p === page ? ' 20:30' : ' 21:00'));
       await button(p, 'Проверить изменения').tap();
     }
@@ -993,12 +1099,14 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
 
     const julia = await login(url, yulia, a.key);
     await julia.api(path + '/registrations/me', 'PUT');
-    await gameRow(page, title).getByRole('button', { name: 'Бронь и состав' }).tap();
+    await gameRow(page, title).locator('.schedule-toggle').tap();
     await button(page, 'Состав').tap();
+    await button(page, /Добавить в (состав|резерв)/).tap();
     await button(page, 'Легионер').tap();
     await field('Имя легионера').fill('Маша');
     await button(page, 'Записать легионера').tap();
     await expect(dialog(page)).toContainText('3. Маша · легионер');
+    await button(page, /Добавить в (состав|резерв)/).tap();
     await button(page, 'Легионер').tap();
     await field('Имя легионера').fill('Маша');
     await dialog(page).getByLabel('Кто пригласил').selectOption({ label: yulia.first_name });
@@ -1026,8 +1134,8 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
     await julia.api(path + '/registrations/me', 'PUT');
 
     await backend.deadline(id);
-    await button(page, '‹ Расписание').tap();
-    await button(page, /Срочно.*Марафон.*Срок подачи/).tap();
+    await button(page, 'Обновить расписание').tap();
+    await openTask(page, /Срочно.*Марафон.*Срок подачи/);
     await expect(dialog(page)).toContainText('До минимума не хватает 1');
     expect((await detail()).game).toMatchObject({ status: 'PUBLISHED', bookingStatus: 'NOT_REQUESTED', bookingAtRisk: true });
 
@@ -1035,9 +1143,10 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
     await peter.api(path + '/registrations/me', 'PUT');
     const reserve = await login(url, north.players[2], a.key);
     await reserve.api(path + '/registrations/me', 'PUT');
+    await button(page, 'Ещё').tap();
     await button(page, 'Обновить игру').tap();
-    await expect(dialog(page)).toContainText('4 из 4');
-    await button(page, 'Напомнить об игре').tap();
+    await expect(dialog(page)).toContainText('4/4');
+    await button(page, 'Напомнить').tap();
     await button(page, 'Подтвердить отправку').tap();
     await expect(dialog(page)).toContainText('Напоминание в очереди');
     const reminders = () => messages().filter(m => m.includes('Свободных мест:'));
@@ -1047,6 +1156,7 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
     expect(reminders()[0]).not.toContain('Резерв:');
 
     await button(page, 'Состав').tap();
+    await button(page, /Добавить в (состав|резерв)/).tap();
     await button(page, 'Легионер').tap();
     await field('Имя легионера').fill('Лера');
     await button(page, 'Записать легионера').tap();
@@ -1059,6 +1169,7 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
     expect(old.text).toContain('Лера · легионер');
     const join = old.buttons.find(b => b.callback_data === 'j:' + id.replaceAll('-', ''));
     expect(join).toBeDefined();
+    await button(page, 'Ещё').tap();
     await button(page, 'Отменить игру').tap();
     await field('Причина отмены (необязательно)').fill('Закрыта площадка');
     await button(page, 'Подтвердить отмену').tap();
@@ -1109,7 +1220,9 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
     await openApp(page, backend.url, dima, a.key);
     await tap(page, 'Все игры');
     await tap(page, 'Управление');
-    await button(page, 'Следующая').tap();
+    await dialog(page).getByRole('group', { name: 'Недели расписания' }).getByRole('button').nth(1).tap();
+    await gameRow(page, title).locator('.schedule-toggle').tap();
+    await button(page, 'Ещё').tap();
     await gameRow(page, title).getByRole('button', { name: 'Отменить игру' }).tap();
     await expect(dialog(page)).toContainText('Отменить «' + title + '»');
     await button(page, 'Подтвердить отмену').tap();

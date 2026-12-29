@@ -5,6 +5,7 @@ import type { Client, Schema } from '../api/client';
 import { settingsApi } from '../api/settings';
 import { Icon } from '../shared/Icon';
 import { Preferences } from './PublicationForm';
+import { ChatMessages, messagesTitle } from './Publications';
 import { PublishedSettings, gameLabel } from './PublishedSettings';
 import type { Edit } from './PublishedSettings';
 import { CaptainPicker, TeamRoles, roles } from './TeamRoles';
@@ -16,13 +17,14 @@ type Props = {
   api: Client;
   team: Schema['Membership'];
   fromMine?: boolean;
+  logout?: () => void;
   accessError: (error: unknown) => boolean;
   refreshProfile: (hide: boolean, timeZone?: string) => void;
 };
 
 const titles = {
   home: 'Настройки', preferences: 'Команда и игры', templates: 'Шаблоны',
-  captains: 'Назначить капитанов',
+  captains: 'Назначить капитанов', messages: messagesTitle,
   roles: 'Участники и роли', published: 'Опубликованные игры', disconnect: 'Отключить чат',
 };
 type Page = keyof typeof titles;
@@ -36,25 +38,23 @@ function revealError(element: HTMLDivElement | null) {
 export function TeamSettings(props: Props) {
   const [initial, setInitial] = useState<Entry>();
   return <>
-    {!props.fromMine && <button className="action" onClick={() => setInitial('home')}>
-      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-        strokeWidth="2" strokeLinecap="round"><path d="M3 7h3m6 0h9M3 17h9m6 0h3" />
-        <circle cx="9" cy="7" r="3" /><circle cx="15" cy="17" r="3" /></svg>
-      Настройки
+    {!props.fromMine && <button type="button" aria-label={titles.home} aria-haspopup="dialog" onClick={() => setInitial('home')}>
+      <Icon name="settings" size={23} />
     </button>}
-    {props.team.canChangeRoles && <button className="action settings-captains" onClick={() => setInitial('captains')}>
-      <Icon name="star" />{titles.captains}{props.fromMine && ' · ' + props.team.teamName}
+    {props.fromMine && props.team.canChangeRoles && <button className="action settings-captains" onClick={() => setInitial('captains')}>
+      <Icon name="star" />{titles.captains} · {props.team.teamName}
     </button>}
     {initial && createPortal(<SettingsDialog key={props.team.teamId} {...props} initial={initial}
       close={() => setInitial(undefined)} />, document.body)}
   </>;
 }
 
-function SettingsDialog({ api, team, accessError, refreshProfile, fromMine, initial, close }: Props & { initial: Entry; close: () => void }) {
+function SettingsDialog({ api, team, accessError, refreshProfile, fromMine, logout, initial, close }: Props & { initial: Entry; close: () => void }) {
   const service = settingsApi(api, team.teamId);
   const dialog = useRef<HTMLDialogElement>(null);
   const request = useRef<AbortController | null>(null);
   const [page, setPage] = useState<Page>(initial);
+  const [captainsParent, setCaptainsParent] = useState<'home' | 'roles'>('home');
   const [settings, setSettings] = useState<Schema['Settings']>();
   const [templates, setTemplates] = useState<Schema['Templates']>({ items: [] });
   const catalog = useCatalogSeries(api, team.teamId, page === 'templates', accessError);
@@ -149,6 +149,12 @@ function SettingsDialog({ api, team, accessError, refreshProfile, fromMine, init
     setNotice('');
     setRetry(undefined);
     try {
+      if (page === 'messages' && retry === task) {
+        const me = await api.get('/me', {}, signal);
+        if (!me.teams.some(t => t.teamId === team.teamId && t.memberId === team.memberId && t.canManageTeam)) {
+          throw new ApiError(403);
+        }
+      }
       await task(signal);
     } catch (failure) {
       if (signal.aborted || accessError(failure)) return;
@@ -200,14 +206,15 @@ function SettingsDialog({ api, team, accessError, refreshProfile, fromMine, init
   }
 
   function go(next: Page) {
+    if (next === 'captains') setCaptainsParent(page === 'roles' ? 'roles' : 'home');
     show(next);
     setTemplateKey('');
     setSettings(undefined);
     setMemberError('');
-    if (next === 'roles' || next === 'captains') return;
+    if (next === 'roles' || next === 'captains' || next === 'messages') return;
     void run(signal => load(next, signal));
   }
-  const parent = page === initial ? undefined : page === 'captains' ? 'roles' : 'home';
+  const parent = page === initial ? undefined : page === 'captains' ? captainsParent : 'home';
   function back() {
     if (parent) go(parent);
     else close();
@@ -317,6 +324,9 @@ function SettingsDialog({ api, team, accessError, refreshProfile, fromMine, init
         {retry && <button className="action" onClick={() => run(retry)}>Повторить запрос</button>}
       </div>}
       {completed.length > 0 && <p>Уже обновлены · {completed.join(' • ')}</p>}
+      {page === 'messages' && <fieldset className="cap-stack" disabled={busy || !!retry}>
+        <ChatMessages api={api} team={team} accessError={accessError} run={run} />
+      </fieldset>}
       {memberPage && <fieldset className="cap-stack" disabled={busy || !!retry}>
         <small>Telegram может показать не всех участников чата.</small>
         {memberError && <p role="status">{memberError}</p>}
@@ -339,7 +349,9 @@ function SettingsDialog({ api, team, accessError, refreshProfile, fromMine, init
             <button onClick={() => go('preferences')}><Icon name="map" />{titles.preferences}</button>
             <button onClick={() => go('templates')}><Icon name="ticket" />{titles.templates}</button>
             <button onClick={() => go('published')}><Icon name="calendar" />{titles.published}</button>
-            <button onClick={() => go('roles')}><Icon name="star" />{titles.roles}</button>
+            <button onClick={() => go('messages')}><Icon name="message" />{titles.messages}</button>
+            <button onClick={() => go('roles')}><Icon name="people" />{titles.roles}</button>
+            {team.canChangeRoles && <button onClick={() => go('captains')}><Icon name="star" />{titles.captains}</button>}
           </div>
           {team.canDisconnect && <button className="cap-error" onClick={() => show('disconnect')}>Отключить чат</button>}
         </>}
@@ -356,6 +368,9 @@ function SettingsDialog({ api, team, accessError, refreshProfile, fromMine, init
           </button>
         </section>}
       </fieldset>}
+      {page === 'home' && logout && <button type="button" className="settings-logout" onClick={logout}>
+        <Icon name="logout" />Выйти
+      </button>}
     </div>
   </dialog>;
 }
