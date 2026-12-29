@@ -246,7 +246,7 @@ function PlayerSchedule({ session, profile, tab, filter, opened, open, close, ac
           {!shownDetail && <StateMessage kind="loading" title="Загружаем карточку…" />}
           {game && team && canEdit && managing === requestKey && (
             <ManagedGame key={requestKey} team={team} api={session.api} gameId={game.gameId}
-              accessError={accessError} close={() => { setManaging(undefined); refresh(); }} />
+              telegram={session.telegram} accessError={accessError} close={() => { setManaging(undefined); refresh(); }} />
           )}
           {game && (isArchivedGame(game) ? (
             <ArchiveCard game={game} personal={tab === 'mine'} detail={gameDetail} />
