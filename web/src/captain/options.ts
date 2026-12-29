@@ -1,9 +1,9 @@
 import type { Schema } from '../api/client';
 import { normalized, quizPlease, topLeague } from './series';
 
-export const providerNames: Record<string, string> = {
+const providerNames = {
   club60: '60 секунд', shakerquiz: 'Шейкер Квиз', squiz: 'Squiz',
-  albertparty: 'Эйнштейн Party', ligaindigo: 'Лига Индиго', findquiz: 'FindQuiz',
+  albertparty: 'Эйнштейн Party', ligaindigo: 'Лига Индиго',
 };
 
 type Names = (string | null | undefined)[];

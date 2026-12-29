@@ -253,15 +253,18 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
       expect(await schedule()).toEqual(accepted);
       expect(await detail()).toEqual(moved);
       if (scenario === 'empty') {
+        const warning = 'Афиша пуста. Сохранены предыдущие данные.';
+        expect(current.sources[0].warnings).toContain(warning);
         await tap('Найти игры');
-        await expect(modal).toContainText('Афиша пуста. Сохранены предыдущие данные.');
+        await expect(button(page, 'Уже в расписании')).toHaveCount(5);
+        await expect(modal).not.toContainText(warning);
         await tap('‹ Расписание');
       }
     }
     // A failed import must keep the saved games visible and manual entry available.
     await tap('Найти игры');
-    await expect(modal).toContainText('Сайт не обновился');
     await expect(button(page, 'Уже в расписании')).toHaveCount(5);
+    await expect(modal).not.toContainText('Сайт не обновился');
     await tap(/Создать вручную/);
     await expect(field(page, 'Название')).toBeEditable();
     await tap('‹ Расписание');
@@ -475,11 +478,12 @@ test('пять прямых афиш Петербурга и поиск орга
     .map(provider => ({ ...catalog.sources[0], provider }));
   catalog.items.forEach((item, i) => { item.conditions.organizer = names[i]; });
   await button(page, 'Найти игры').tap();
-  const statuses = dialog(page).getByLabel('Состояние источников');
-  for (const name of names) await expect(statuses).toContainText(name);
+  const cards = dialog(page).getByRole('article');
+  for (const name of names) await expect(cards.filter({ hasText: name })).toHaveCount(1);
+  await expect(dialog(page).getByRole('heading', { name: 'Источники' })).toHaveCount(0);
+  await expect(dialog(page)).not.toContainText('Последнее обновление');
   for (const [query, name] of [['сквиз', 'Squiz'], ['shaker', 'Шейкер Квиз'], ['Эйнштейн пати', 'Эйнштейн Party']]) {
     await field(page, 'Организатор').fill(query);
-    const cards = dialog(page).getByRole('article');
     await expect(cards).toHaveCount(1);
     await expect(cards).toContainText(name);
   }
@@ -532,11 +536,9 @@ test('фильтры, три игры из каталога, дубль, пра�
   const { queries, writes, games } = await setup(page);
   await button(page, 'Найти игры').tap();
   await expect(dialog(page).getByRole('heading', { name: 'Найти игры' })).toBeVisible();
-  const cityLink = dialog(page).getByRole('link', { name: /Афиша Петербурга на FindQuiz/ });
-  await expect(cityLink).toHaveAttribute('href', 'https://spb.findquiz.ru/quiz/search');
-  await expect(dialog(page)).toContainText('Сайт не обновился');
-  await expect(dialog(page)).toContainText('21 дек.');
   await expect(dialog(page)).toContainText('Карточка пропала из афиши');
+  await expect(dialog(page).getByRole('link', { name: /Афиша Петербурга на FindQuiz/ })).toHaveCount(0);
+  await expect(dialog(page).getByRole('article').first().getByRole('link')).toHaveAttribute('href', 'https://example.org/quiz/6');
   await expect(dialog(page)).toContainText('Заполните поля · адрес');
   await expect(dialog(page).getByRole('article').filter({ hasText: 'Уже выбранная игра' })).toContainText('Уже в расписании');
   expect(await dialog(page).evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
@@ -556,7 +558,6 @@ test('фильтры, три игры из каталога, дубль, пра�
   await field(page, 'Формат').selectOption('OFFLINE');
   await button(page, 'Найти').tap();
   await expect.poll(() => queries.length).toBe(2);
-  await expect(cityLink).toHaveCount(0);
   expect(Object.fromEntries(queries[1])).toEqual({
     city: 'Москва', league: 'Лига 1', format: 'OFFLINE',
     from: '2026-12-28T21:00:00.000Z', to: '2026-12-30T21:00:00.000Z',
