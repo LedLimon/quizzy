@@ -204,7 +204,8 @@ func TestReminderClock(t *testing.T) {
   "fields":{"reminders":{"localTime":"12:30","twoHoursBefore":false,"dayBefore":false}}}`, 200)
 	notice := f.tick("2032-01-05T00:01:00Z", 1)
 	expectText(t, notice, "-1000000000001", "07.01.2032 19:00 → 08.01.2032 20:00", "Бар → Зал", "Улица, 1 → Улица, 2",
-		"2100,50 ₽ за команду", "Резерв:", "id=5000000010", "выписаться")
+		"2100,50 ₽ за команду", "Резерв:", "id=5000000010",
+		`<a href="https://t.me/quiz_bot/demo?startapp=north">Открыть расписание</a>`)
 	f.request(7, "POST", path+"/reminders", "", uuid.NewString(), 403)
 	f.call("POST", path+"/reminders", `{"chat":42}`, 422)
 	key := uuid.NewString()

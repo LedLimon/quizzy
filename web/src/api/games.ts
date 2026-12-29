@@ -41,6 +41,12 @@ export function canJoin(game: Schema['Game']) {
   return game.actions.canJoin && game.bookingStatus !== 'DECLINED';
 }
 
+export function requiresCaptainToLeave(game: Schema['Game'], now: number) {
+  const untilStart = Date.parse(game.conditions.startsAt) - now;
+  return game.status === 'PUBLISHED' && activeRegistration(game)?.status === 'MAIN'
+    && !game.actions.canLeave && untilStart > 0 && untilStart <= 60 * 60 * 1000;
+}
+
 export function hasFreeSeat(game: Schema['Game'], now: number) {
   return game.status === 'PUBLISHED' && Date.parse(game.conditions.startsAt) > now
     && game.bookingStatus !== 'DECLINED' && game.roster.mainCount < game.roster.capacity;

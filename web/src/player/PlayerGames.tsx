@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { isArchivedGame } from '../api/archive';
 import type { Schema } from '../api/client';
-import { activeRegistration, canJoin, gameKey, isNotFound, loadGame, loadGames } from '../api/games';
+import { activeRegistration, canJoin, gameKey, isNotFound, loadGame, loadGames, requiresCaptainToLeave } from '../api/games';
 import type { ScheduleItem } from '../api/games';
 import { ManagedGame } from '../captain/Schedule';
 import { Tasks } from '../captain/Tasks';
@@ -196,10 +196,13 @@ function PlayerSchedule({ session, profile, tab, filter, opened, open, close, ac
     open(game);
   }
 
+  const now = Date.now();
+
   function renderAction(game: Game) {
     const state = registration.actions[gameKey(game)];
-    if (canJoin(game) || game.actions.canLeave || state?.notice || state?.pending) {
-      return <GameActions game={game} registration={registration} />;
+    const requiresCaptain = requiresCaptainToLeave(game, now);
+    if (canJoin(game) || game.actions.canLeave || requiresCaptain || state?.notice || state?.pending) {
+      return <GameActions game={game} registration={registration} requiresCaptain={requiresCaptain} />;
     }
   }
 
@@ -211,7 +214,6 @@ function PlayerSchedule({ session, profile, tab, filter, opened, open, close, ac
   const gameDetail = shownDetail?.value;
   const game = gameDetail?.game;
   const team = profile.me.teams.find(t => t.teamId === game?.teamId);
-  const now = Date.now();
   const canEdit = game?.actions.canManage && game.status === 'PUBLISHED' && !!shownDetail?.value?.management &&
     (Date.parse(game.conditions.startsAt) > now || game.actions.canCancel) &&
     (team?.canManageTeam || game.captain?.memberId === team?.memberId);
