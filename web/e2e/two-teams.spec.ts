@@ -35,7 +35,14 @@ test('A01, A17, A18, A26 · три игры и одна отдельно, зам
     new_chat_member: { user: botUser, status: 'administrator', can_pin_messages: false },
   } });
   await idle();
-  const a = await setup(backend, north, 10);
+  const greetings = bot.messagesIn(id);
+  expect(greetings).toHaveLength(1);
+  const [welcome] = greetings;
+  expect(welcome.reply_markup?.inline_keyboard.flat()).toMatchObject([
+    { text: 'Подключить команду', callback_data: expect.any(String) },
+  ]);
+  const a = await setup(backend, north, 10, welcome.message_id);
+  expect(bot.message(id, welcome.message_id)?.reply_markup?.inline_keyboard).toEqual([]);
   const b = await setup(backend, bridges, 20);
   await webhook({ update_id: 22, message: { message_id: 22, chat, from: owner, text: '/setup' } });
   await idle();

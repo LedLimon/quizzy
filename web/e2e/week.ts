@@ -55,7 +55,7 @@ export async function login(url: string, user: User, key: string) {
   return { api, close: () => client.dispose() };
 }
 
-export async function setup({ url, bot, webhook, idle }: Backend, team: typeof north, offset: number) {
+export async function setup({ url, bot, webhook, idle }: Backend, team: typeof north, offset: number, welcomeId?: number) {
   const { id, title, type, admin } = team;
   const start = bot.calls.length;
   for (const update_id of [offset, offset + 1]) {
@@ -65,7 +65,9 @@ export async function setup({ url, bot, webhook, idle }: Backend, team: typeof n
     await idle();
   }
   const replies = bot.calls.slice(start).filter(c => /^(send|edit|pin|unpin)/.test(c.method));
-  expect(replies.map(c => c.method)).toEqual(['sendMessage', 'sendMessage']);
+  const firstReply = welcomeId === undefined ? 'sendMessage' : 'editMessageText';
+  expect(replies.map(c => c.method)).toEqual([firstReply, 'sendMessage']);
+  if (welcomeId !== undefined) expect(replies[0].body.message_id).toBe(welcomeId);
   const [key, repeated] = replies.map(({ body }) => {
     expect(body.chat_id).toBe(id);
     return body.text.match(/https:\/\/t\.me\/quizzy_fixture_bot\/probe\?startapp=([\w-]+)/)?.[1];

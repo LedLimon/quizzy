@@ -88,6 +88,9 @@ async function telegram() {
     },
     failEdits() { outage = true; },
     get failures() { return failures; },
+    messagesIn(chat: number): Message[] {
+      return [...mock.messages.values()].filter(m => m.chat.id === chat);
+    },
     message(chat: number, id: number): Message | undefined {
       return mock.messages.get(`${chat}:${id}`);
     },
