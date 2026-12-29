@@ -76,13 +76,6 @@ func (m Membership) callWithPhotos(ctx context.Context, method string, form url.
 	if m.Token == "" {
 		return unavailable
 	}
-	// Recheck queued work even if the group list changed after admission.
-	if m.TestChatIDs != nil && form.Has("chat_id") {
-		id, err := strconv.ParseInt(form.Get("chat_id"), 10, 64)
-		if err != nil || !m.TestChatIDs[id] {
-			return unavailable
-		}
-	}
 	var input io.Reader
 	contentType := "application/x-www-form-urlencoded"
 	if len(photos) == 0 {

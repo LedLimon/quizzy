@@ -3,9 +3,7 @@ package telegram
 import (
 	"context"
 	"errors"
-	"net/url"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -13,66 +11,47 @@ import (
 	"github.com/LedLimon/quizzy/backend/internal/teams"
 )
 
-const welcomeText = "👋 Привет! Я Quizzy. Помогу публиковать расписание квизов, собирать состав и вести резерв.\n\n" +
-	"Чтобы начать, владельцу или администратору этой группы нужно подключить команду."
+const startText = "👋 Привет! Я Quizzy. Помогу организовывать квизы, собирать состав и вести резерв.\n\n" +
+	"Добавь меня в чат команды как администратора. Я пришлю кнопку подключения сюда."
+const welcomeText = "🎉 Меня добавили в группу «%s».\n\nПодключим её к Quizzy?"
 
-func (s Updates) prepareBotChange(ctx context.Context, id int64, e event) (operation, error) {
-	// A regular member normally inherits chat permissions. The short chat
-	// in my_chat_member need not include them. Never delay revocation on
-	// a connected team for a network check needed only for a greeting.
-	canSend := e.CanSend || e.Allowed
-	if e.CheckSend {
-		var check bool
-		err := s.Pool.QueryRow(ctx, `SELECT NOT EXISTS (SELECT FROM team WHERE chat_id=$1)
-			AND NOT EXISTS (SELECT FROM telegram_unbound_bot WHERE chat_id=$1 AND (event_time,update_id)>=($2,$3))
-			AND NOT EXISTS (SELECT FROM telegram_chat_migration WHERE old_chat_id=$1)`,
-			e.ChatID, e.Date, id).Scan(&check)
-		if err != nil {
-			return nil, err
-		}
-		if check {
-			var g chat
-			err := s.Client.call(ctx, "getChat", url.Values{"chat_id": {decimal(e.ChatID)}}, &g, 4*time.Second)
-			var rejected *rejection
-			if err != nil && (!errors.As(err, &rejected) || rejected.code == 429) {
-				return nil, err
-			}
-			canSend = err == nil && g.group() && g.ID == e.ChatID && g.Permissions.CanSend
-		}
-	}
+func botChange(id int64, e event) operation {
 	return func(ctx context.Context, tx pgx.Tx) error {
-		if err := teams.BotPermissions(ctx, tx, e.ChatID, e.Date, id, e.Allowed, canSend); err != nil {
+		if err := teams.BotPermissions(ctx, tx, e.ChatID, e.Date, id, e.Allowed, e.CanSend || e.Allowed); err != nil {
 			return err
 		}
-		// BotPermissions holds the same chat lock as the first setup. Only
-		// its winning observation can queue or invalidate this invitation.
-		var current bool
-		err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM telegram_unbound_bot
-			WHERE chat_id=$1 AND event_time=$2 AND update_id=$3)
-			AND NOT EXISTS (SELECT FROM team WHERE chat_id=$1)`, e.ChatID, e.Date, id).Scan(&current)
-		if err != nil || !current {
+		if !e.ResetWelcome {
+			return nil
+		}
+		// BotPermissions holds the chat lock. A promotion can finish before
+		// the original join but cannot identify or replace the inviter.
+		tag, err := tx.Exec(ctx, `UPDATE telegram_unbound_bot
+			SET inviter_id=nullif($2::bigint,0),membership_time=$3,membership_update=$4
+			WHERE chat_id=$1 AND (membership_time,membership_update)<($3,$4)
+			AND NOT EXISTS (SELECT FROM team WHERE chat_id=$1)`, e.ChatID, e.UserID, e.Date, id)
+		if err != nil || tag.RowsAffected() == 0 {
 			return err
 		}
-		if e.ResetWelcome {
-			if _, err := tx.Exec(ctx, `UPDATE telegram_setup_hint SET welcome_key=NULL, retry_blocked=true,
-				status=CASE WHEN status='PENDING' THEN 'FAILED' ELSE status END
-				WHERE chat_id=$1 AND welcome_key IS NOT NULL AND status<>'FAILED'`, e.ChatID); err != nil {
-				return err
-			}
+		if _, err := tx.Exec(ctx, `UPDATE telegram_setup_hint SET welcome_key=NULL, retry_blocked=true,
+			status=CASE WHEN status='PENDING' THEN 'FAILED' ELSE status END
+			WHERE chat_id=$1 AND welcome_key IS NOT NULL AND status<>'FAILED'`, e.ChatID); err != nil {
+			return err
 		}
-		if !canSend {
-			return cancelUnboundHints(ctx, tx, e.ChatID)
+		if err := cancelUnboundHints(ctx, tx, e.ChatID); err != nil || e.UserID == 0 {
+			return err
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO telegram_setup_hint(update_id,chat_id,reason,welcome_key)
-			VALUES ($1,$2,'WELCOME',gen_random_uuid()) ON CONFLICT DO NOTHING`, id, e.ChatID)
+		_, err = tx.Exec(ctx, `INSERT INTO telegram_setup_hint(update_id,chat_id,recipient_id,group_title,reason,welcome_key)
+			SELECT $1,$2,$3,$4,'WELCOME',gen_random_uuid()
+			WHERE EXISTS (SELECT FROM app_user WHERE telegram_user_id=$3 AND can_dm)
+			ON CONFLICT DO NOTHING`, id, e.ChatID, e.UserID, e.GroupTitle)
 		return err
-	}, nil
+	}
 }
 
 func isSetupButton(data string) bool { return strings.HasPrefix(data, "s:") }
 
 const (
-	staleWelcome = "Эта кнопка больше не действует. Используйте актуальное приветствие или /setup."
+	staleWelcome = "Эта кнопка больше не действует. Откройте последнее приглашение в личке с Quizzy."
 	retrySetup   = "Не удалось проверить права. Попробуйте подключить команду ещё раз."
 	botSetupHelp = "Назначьте Quizzy администратором и разрешите отправлять сообщения. Затем нажмите «Подключить команду» ещё раз."
 )
@@ -84,20 +63,31 @@ func currentWelcome(ctx context.Context, db interface {
 }, e event, key string) (bool, error) {
 	var valid bool
 	err := db.QueryRow(ctx, `SELECT EXISTS (SELECT FROM telegram_setup_hint
-		WHERE chat_id=$1 AND message_id=$2 AND welcome_key=$3 AND status='SENT')
+		WHERE chat_id=$1 AND message_id=$2 AND welcome_key=$3 AND status='SENT' AND recipient_id=$4)
 		AND NOT EXISTS (SELECT FROM team WHERE chat_id=$1)
+		AND EXISTS (SELECT FROM telegram_unbound_bot WHERE chat_id=$1 AND inviter_id=$4)
 		AND NOT EXISTS (SELECT FROM telegram_inbox i JOIN telegram_unbound_bot b ON b.chat_id=$1
 			WHERE i.kind='bot' AND i.status<>'DONE' AND (i.payload->>'ChatID')::bigint=$1
 				AND i.payload->>'ResetWelcome'='true'
-				AND ((i.payload->>'Date')::bigint,i.update_id)>(b.event_time,b.update_id))`,
-		e.ChatID, e.MessageID, key).Scan(&valid)
+				AND ((i.payload->>'Date')::bigint,i.update_id)>(b.membership_time,b.membership_update))`,
+		e.ChatID, e.MessageID, key, e.UserID).Scan(&valid)
 	return valid, err
 }
 
 func (s Updates) prepareWelcome(ctx context.Context, e event) (callbackPlan, error) {
 	key, err := uuid.Parse(e.Data[2:])
-	if err != nil || len(e.Data) != 34 {
+	if err != nil || len(e.Data) != 34 || e.ChatID != e.UserID || e.UserID <= 0 {
 		return callbackPlan{rejection: staleWelcome}, nil
+	}
+	// The private chat ID is the actor, never the group to grant.
+	err = s.Pool.QueryRow(ctx, `SELECT chat_id FROM telegram_setup_hint
+		WHERE welcome_key=$1 AND recipient_id=$2 AND message_id=$3 AND status='SENT'`,
+		key.String(), e.UserID, e.MessageID).Scan(&e.ChatID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return callbackPlan{rejection: staleWelcome}, nil
+	}
+	if err != nil {
+		return callbackPlan{}, err
 	}
 	ok, err := currentWelcome(ctx, s.Pool, e, key.String())
 	if err != nil || !ok {
@@ -114,7 +104,7 @@ func (s Updates) prepareWelcome(ctx context.Context, e event) (callbackPlan, err
 	case err != nil:
 		return callbackPlan{rejection: retrySetup}, nil
 	}
-	return callbackPlan{setup: &plan, welcomeKey: key.String()}, nil
+	return callbackPlan{setup: &plan, setupChatID: e.ChatID, welcomeKey: key.String()}, nil
 }
 
 func applyWelcome(ctx context.Context, tx pgx.Tx, id int64, p callbackPlan, e event) (string, error) {
@@ -127,5 +117,5 @@ func applyWelcome(ctx context.Context, tx pgx.Tx, id int64, p callbackPlan, e ev
 	} else if err != nil {
 		return "", err
 	}
-	return setupHints["CONNECTED"], queueSetupHint(id, e.ChatID, "CONNECTED", "PENDING")(ctx, tx)
+	return setupHints["CONNECTED"], queueSetupHint(id, e.ChatID, e.UserID, "CONNECTED", "PENDING")(ctx, tx)
 }

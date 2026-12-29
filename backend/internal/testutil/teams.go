@@ -45,3 +45,19 @@ func TwoTeams(t testing.TB, pool *pgxpool.Pool) {
 		t.Fatal(err)
 	}
 }
+
+// SetupInviter seeds the private /start and bot addition preceding a manual setup.
+func SetupInviter(t testing.TB, pool *pgxpool.Pool, actor int64, groups ...int64) {
+	t.Helper()
+	_, err := pool.Exec(t.Context(), `INSERT INTO app_user(telegram_user_id,name,can_dm)
+		VALUES ($1,'Администратор',true) ON CONFLICT(telegram_user_id) DO UPDATE SET can_dm=true`, actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, group := range groups {
+		if _, err := pool.Exec(t.Context(), `INSERT INTO telegram_unbound_bot(chat_id,event_time,update_id,can_deliver,can_send,inviter_id)
+			VALUES ($1,1,0,true,true,$2)`, group, actor); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

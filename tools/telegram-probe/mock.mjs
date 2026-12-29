@@ -65,14 +65,14 @@ export async function startMock(port = 0, options = {}) {
     switch (method) {
       case "sendMessage":
       case "sendRichMessage": {
-        if (chatId > 0) {
+        if (chatId > 0 && !options.privateChats?.has(chatId)) {
           return reply(403, { ok: false, error_code: 403, description: "bot can't initiate conversation" });
         }
         if (!validContent(content, method === "sendRichMessage", files)) return badRequest("invalid message content");
         const message = {
           message_id: nextMessageId++,
           date: 1780272000,
-          chat: { id: chatId, type: "supergroup", title: "Тест Quizzy" },
+          chat: chatId > 0 ? { id: chatId, type: "private" } : { id: chatId, type: "supergroup", title: "Тест Quizzy" },
           ...(options.bot && { from: options.bot }),
           ...content,
         };

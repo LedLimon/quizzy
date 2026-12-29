@@ -116,14 +116,15 @@ func (s Updates) answerCallback(ctx context.Context, id, answer string) error {
 }
 
 type callbackPlan struct {
-	rejection  string
-	setup      *teams.SetupPlan
-	welcomeKey string
-	gameID     string
-	offerID    string
-	member     teams.CallbackMember
-	present    bool
-	name       string
+	rejection   string
+	setup       *teams.SetupPlan
+	setupChatID int64
+	welcomeKey  string
+	gameID      string
+	offerID     string
+	member      teams.CallbackMember
+	present     bool
+	name        string
 }
 
 func (s Updates) prepareCallback(ctx context.Context, e event) (callbackPlan, error) {
@@ -173,6 +174,9 @@ func (s Updates) applyCallback(ctx context.Context, tx pgx.Tx, id int64, p callb
 			return p.rejection, nil
 		}
 		return s.refusal(p.rejection), nil
+	}
+	if p.setup != nil {
+		e.ChatID = p.setupChatID
 	}
 	if err := teams.LockChat(ctx, tx, e.ChatID); err != nil {
 		if errors.Is(err, teams.ErrChatConflict) || errors.Is(err, teams.ErrNotFound) || errors.Is(err, teams.ErrUnavailable) {

@@ -74,7 +74,6 @@ func TestConfig(t *testing.T) {
 		{"invalid secret", "TELEGRAM_WEBHOOK_SECRET", "bad/secret", false},
 		{"oversized secret", "TELEGRAM_WEBHOOK_SECRET", strings.Repeat("x", 257), false},
 		{"token path", "TELEGRAM_BOT_TOKEN", "fake/secret", false},
-		{"test recipients", "TEST_CHAT_IDS", "-123", false},
 		{"insecure base", "PUBLIC_BASE_URL", "http://example.org", false},
 		{"url credentials", "PUBLIC_BASE_URL", "https://secret@example.org", false},
 		{"url path", "PUBLIC_BASE_URL", "https://example.org/base", false},
@@ -135,16 +134,9 @@ func TestWebhookAndTestDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	env["EXTERNAL_DELIVERY_ENABLED"] = "true"
-	for _, invalid := range []string{"", "0", "123", "-1,", "unknown", "-1,-1"} {
-		env["TEST_CHAT_IDS"] = invalid
-		if _, err := Load(read); err == nil {
-			t.Errorf("accepted chat list %q", invalid)
-		}
-	}
-	env["TEST_CHAT_IDS"] = "-4401, -4402"
 	cfg, err := Load(read)
-	if err != nil || len(cfg.TestChatIDs) != 2 || !cfg.TestChatIDs[-4402] {
-		t.Fatalf("valid test groups: %v", err)
+	if err != nil || !cfg.ExternalDeliveryEnabled {
+		t.Fatalf("test delivery without a group list: %v", err)
 	}
 }
 

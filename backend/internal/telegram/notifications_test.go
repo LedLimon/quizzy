@@ -42,6 +42,9 @@ func TestNotificationWebhook(t *testing.T) {
 		case "editMessageText":
 			return message(chat, r.PostFormValue("message_id"))
 		case "sendMessage":
+			if chat == "5000000003" && strings.Contains(r.PostFormValue("reply_markup"), "startgroup") {
+				return message(chat, "72")
+			}
 			if r.PostFormValue("parse_mode") != "HTML" || !strings.Contains(r.PostFormValue("text"), "https://t.me/quiz_bot/demo?startapp=north") {
 				t.Error("wrong notification format or link")
 			}

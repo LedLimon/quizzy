@@ -37,6 +37,7 @@ type message struct {
 }
 
 type memberChange struct {
+	From user   `json:"from"`
 	Chat chat   `json:"chat"`
 	Date int64  `json:"date"`
 	Old  member `json:"old_chat_member"`
@@ -65,7 +66,7 @@ type event struct {
 	Date         int64  `json:",omitempty"`
 	Allowed      bool   `json:",omitempty"`
 	CanSend      bool   `json:",omitempty"`
-	CheckSend    bool   `json:",omitempty"`
+	GroupTitle   string `json:",omitempty"`
 	ResetWelcome bool   `json:",omitempty"`
 	FirstOnly    bool   `json:",omitempty"`
 	CallbackID   string `json:",omitempty"`
@@ -84,7 +85,11 @@ func (c Client) classify(u update) (string, event) {
 			// Inaccessible messages have date=0, even when both IDs survive.
 			// Keep just the query ID for malformed buttons so they still get an answer.
 			m := q.Message
-			if q.From.IsBot || q.From.ID <= 0 || !m.Chat.group() || m.ID <= 0 || m.Date <= 0 ||
+			validChat := m.Chat.group()
+			if isSetupButton(q.Data) {
+				validChat = m.Chat.Type == "private" && m.Chat.ID == q.From.ID
+			}
+			if q.From.IsBot || q.From.ID <= 0 || !validChat || m.ID <= 0 || m.Date <= 0 ||
 				!m.From.IsBot || m.From.ID != c.BotID || c.BotID <= 0 || m.SenderChat != nil ||
 				len(q.Data) == 0 || len(q.Data) > 64 || strings.ContainsRune(q.Data, 0) {
 				return "callback", event{CallbackID: q.ID}
@@ -123,9 +128,13 @@ func (c Client) classify(u update) (string, event) {
 			// ends the previous invitation, but a promotion does not.
 			wasPresent, oldErr := b.Old.present()
 			joined := oldErr == nil && !wasPresent && b.Old.User.ID == c.BotID && b.Old.User.IsBot
-			return "bot", event{ChatID: b.Chat.ID, Date: b.Date, Allowed: b.New.canDeliver(),
+			var inviter int64
+			if joined && !b.From.IsBot && b.From.ID > 0 {
+				inviter = b.From.ID
+			}
+			return "bot", event{ChatID: b.Chat.ID, Date: b.Date, UserID: inviter, Allowed: b.New.canDeliver(),
 				CanSend: b.New.canSendIn(b.Chat), ResetWelcome: !present || joined,
-				CheckSend: b.New.Status == "member" && b.New.CanSend == nil && !b.Chat.Permissions.CanSend}
+				GroupTitle: strings.ReplaceAll(b.Chat.Title, "\x00", "")}
 		}
 	case u.Member != nil && u.Member.Chat.group() && u.Member.Date > 0:
 		m := u.Member
@@ -154,9 +163,6 @@ func (s Updates) save(ctx context.Context, u update) error {
 		return invalidUpdate
 	}
 	kind, e := s.Client.classify(u)
-	if allowed := s.Client.TestChatIDs; allowed != nil && (!allowed[e.ChatID] || e.NewChatID != 0 && !allowed[e.NewChatID]) {
-		return nil
-	}
 	if kind == "" {
 		return nil
 	}

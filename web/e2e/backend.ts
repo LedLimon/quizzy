@@ -49,8 +49,9 @@ async function telegram() {
   let outage = false;
   let failures = 0;
   let webhook: { url: string; secret: string };
+  const privateChats = new Set<number>();
   const mock = await startMock(0, {
-    bot,
+    bot, privateChats,
     handle(method: string, body: { chat_id: number; user_id: number; url: string; secret_token: string }) {
       const team = [north, bridges].find(t => t.id === body.chat_id);
       switch (method) {
@@ -80,7 +81,7 @@ async function telegram() {
     },
   });
   return {
-    server: mock.server,
+    server: mock.server, privateChats,
     port: new URL(mock.baseUrl).port,
     get webhook() { return webhook; },
     calls: mock.calls as Call[],

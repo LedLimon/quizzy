@@ -39,6 +39,7 @@ func TestSetupHints(t *testing.T) {
 		}
 	}
 
+	testutil.SetupInviter(t, pool, 1, -1)
 	var sends, checks int
 	var response func() (*http.Response, error)
 	worker := func() Updates {
@@ -49,7 +50,7 @@ func TestSetupHints(t *testing.T) {
 				return teams.SetupInfo{}, teams.ErrBotRights
 			})},
 			Client: Client{Membership: Membership{Token: "test", Transport: transport(func(r *http.Request) (*http.Response, error) {
-				if r.URL.Path != "/bottest/sendMessage" || r.PostFormValue("chat_id") != "-1" ||
+				if r.URL.Path != "/bottest/sendMessage" || r.PostFormValue("chat_id") != "1" ||
 					!strings.Contains(r.PostFormValue("text"), "администратором") || strings.Contains(r.PostFormValue("text"), "закреп") {
 					t.Fatal("wrong hint")
 				}

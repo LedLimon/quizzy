@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/url"
 	"strings"
@@ -17,13 +18,13 @@ import (
 
 var setupHints = map[string]string{
 	"WELCOME":       welcomeText,
-	"ROLE_REQUIRED": "Попросите администратора группы выполнить /setup.",
+	"START":         startText,
+	"ROLE_REQUIRED": "Для подключения нужны права администратора группы.",
 	"BOT_RIGHTS":    "Назначьте бота администратором, разрешите отправлять сообщения и повторите /setup.",
 	"CONNECTED":     "Чат подключён к Quizzy.",
-	"ADMIN_EXISTS":  "Чат уже подключён. Для передачи прав обратитесь к администратору команды.",
 }
 
-func queueSetupHint(id, chatID int64, reason, status string) operation {
+func queueSetupHint(id, chatID, recipientID int64, reason, status string) operation {
 	return func(ctx context.Context, tx pgx.Tx) error {
 		if err := teams.LockChat(ctx, tx, chatID); err != nil {
 			return err
@@ -38,11 +39,11 @@ func queueSetupHint(id, chatID int64, reason, status string) operation {
 		_, err := tx.Exec(ctx, `WITH welcome AS (
 			UPDATE telegram_setup_hint SET welcome_key=NULL, retry_blocked=true,
 				status=CASE WHEN status='PENDING' THEN 'FAILED' ELSE status END
-			WHERE chat_id=$2 AND welcome_key IS NOT NULL AND status<>'FAILED' AND $3='CONNECTED'
+			WHERE chat_id=$2 AND welcome_key IS NOT NULL AND status<>'FAILED' AND $3='CONNECTED' AND recipient_id=$5
 			RETURNING message_id
 		)
-		INSERT INTO telegram_setup_hint(update_id, chat_id, reason, status, edit_message_id)
-		VALUES ($1,$2,$3,$4,(SELECT message_id FROM welcome)) ON CONFLICT (update_id) DO NOTHING`, id, chatID, reason, status)
+		INSERT INTO telegram_setup_hint(update_id, chat_id, reason, status, edit_message_id, recipient_id)
+		VALUES ($1,$2,$3,$4,(SELECT message_id FROM welcome),$5) ON CONFLICT (update_id) DO NOTHING`, id, chatID, reason, status, recipientID)
 		return err
 	}
 }
@@ -63,18 +64,19 @@ func cancelUnboundHints(ctx context.Context, tx pgx.Tx, chatID int64) error {
 // a confirmed rate limit can make the same update eligible for another send.
 // An edit, in contrast, can safely be repeated at the same address.
 func (s Updates) sendSetupHint(ctx context.Context) (bool, error) {
-	var id, chatID, editID int64
-	var reason, text, key string
+	var id, chatID, editID, recipientID int64
+	var reason, text, key, title string
+	var button PinButton
 	var send bool
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `
-			SELECT update_id,chat_id,reason,coalesce(welcome_key::text,''),coalesce(edit_message_id,0)
+			SELECT update_id,chat_id,reason,coalesce(welcome_key::text,''),coalesce(edit_message_id,0),coalesce(recipient_id,0),coalesce(group_title,'')
 			FROM telegram_setup_hint h
 			WHERE ((status='PENDING' AND run_at<=now()) OR
 				(status='UNKNOWN' AND edit_message_id IS NOT NULL AND updated_at < now()-interval '1 minute'))
 			  AND NOT EXISTS (SELECT FROM telegram_pending_migration WHERE chat_id IN (old_chat_id,new_chat_id))
 			  AND NOT EXISTS (SELECT FROM telegram_paused_chat p WHERE p.chat_id=h.chat_id)
-			ORDER BY run_at,update_id LIMIT 1 FOR UPDATE SKIP LOCKED`).Scan(&id, &chatID, &reason, &key, &editID)
+			ORDER BY run_at,update_id LIMIT 1 FOR UPDATE SKIP LOCKED`).Scan(&id, &chatID, &reason, &key, &editID, &recipientID, &title)
 		if err != nil {
 			return err
 		}
@@ -102,24 +104,35 @@ func (s Updates) sendSetupHint(ctx context.Context) (bool, error) {
 				return pgx.ErrNoRows
 			}
 			var publicKey string
-			err = tx.QueryRow(ctx, `SELECT status='ACTIVE' AND bot_can_send, public_key
-				FROM team WHERE chat_id=$1 FOR SHARE`, chatID).Scan(&send, &publicKey)
+			err = tx.QueryRow(ctx, `SELECT status='ACTIVE' AND bot_can_send, public_key,name
+				FROM team WHERE chat_id=$1 FOR SHARE`, chatID).Scan(&send, &publicKey, &title)
 			if errors.Is(err, pgx.ErrNoRows) {
 				send = true // a first /setup may fail before creating a team
 			} else if err != nil {
 				return err
 			}
 			text = setupHints[reason]
+			if reason == "START" {
+				send = recipientID == chatID && s.Client.Username != ""
+				button = PinButton{Text: "➕ Добавить в группу", URL: "https://t.me/" + s.Client.Username + "?startgroup&admin=manage_chat"}
+			}
 			if reason == "WELCOME" {
 				send = errors.Is(err, pgx.ErrNoRows) && key != ""
+				if title == "" {
+					title = "Без названия"
+				}
+				text = fmt.Sprintf(welcomeText, title)
+				button = PinButton{Text: "Подключить команду", CallbackData: "s:" + strings.ReplaceAll(key, "-", "")}
 			}
-			if reason == "CONNECTED" || reason == "ADMIN_EXISTS" {
+			if reason == "CONNECTED" {
 				// Resolve the current binding under the chat lock, including
 				// after a rate limit. Never reuse a link from an earlier send.
 				send = send && publicKey != "" && s.MiniAppURL != ""
-				text += "\n" + s.MiniAppURL + "?startapp=" + url.QueryEscape(publicKey)
+				text = "✅ Команда «" + title + "» подключена!\n\nТы администратор команды. Теперь можешь назначить капитанов и создать первую игру."
+				button = PinButton{Text: "Открыть Quizzy", URL: s.MiniAppURL + "?startapp=" + url.QueryEscape(publicKey)}
 			}
 		}
+		send = send && recipientID > 0 && text != ""
 		_, err = tx.Exec(ctx, `UPDATE telegram_setup_hint SET
 			status=CASE WHEN $2 THEN 'UNKNOWN' ELSE 'FAILED' END, updated_at=now()
 			WHERE update_id=$1`, id, send)
@@ -135,16 +148,15 @@ func (s Updates) sendSetupHint(ctx context.Context) (bool, error) {
 	if !send {
 		return true, nil
 	}
-	return true, s.deliverSetupHint(ctx, id, chatID, editID, text, key)
+	return true, s.deliverSetupHint(ctx, id, recipientID, editID, text, button)
 }
 
-func (s Updates) deliverSetupHint(ctx context.Context, id, chatID, editID int64, text, key string) error {
+func (s Updates) deliverSetupHint(ctx context.Context, id, recipientID, editID int64, text string, button PinButton) error {
 	var result struct {
 		MessageID int64 `json:"message_id"`
 	}
-	form := url.Values{"chat_id": {decimal(chatID)}, "text": {text}}
-	if key != "" {
-		button := PinButton{Text: "Подключить команду", CallbackData: "s:" + strings.ReplaceAll(key, "-", "")}
+	form := url.Values{"chat_id": {decimal(recipientID)}, "text": {text}}
+	if button.Text != "" {
 		markup, err := json.Marshal(PinKeyboard{Rows: [][]PinButton{{button}}})
 		if err != nil {
 			return err
@@ -155,7 +167,6 @@ func (s Updates) deliverSetupHint(ctx context.Context, id, chatID, editID int64,
 	var rejected *rejection
 	if editID != 0 {
 		form.Set("message_id", decimal(editID))
-		form.Set("reply_markup", `{"inline_keyboard":[]}`)
 		err = s.Client.call(ctx, "editMessageText", form, &result, 4*time.Second)
 		if errors.As(err, &rejected) && rejected.code == 400 {
 			if rejected.reason == unchangedMessage {
@@ -170,7 +181,6 @@ func (s Updates) deliverSetupHint(ctx context.Context, id, chatID, editID int64,
 				}
 				editID = 0
 				form.Del("message_id")
-				form.Del("reply_markup")
 			}
 		}
 	}

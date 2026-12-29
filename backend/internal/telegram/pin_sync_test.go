@@ -123,6 +123,7 @@ func pinDB(t *testing.T) *pgxpool.Pool {
 
 func TestPinSyncWebhook(t *testing.T) {
 	pool := pinDB(t)
+	testutil.SetupInviter(t, pool, 1, -1, -2)
 	cfg := config.Config{ExternalDeliveryEnabled: true, TelegramBotUsername: "quiz_bot", TelegramBotToken: testutil.BotToken,
 		TelegramUpdateMode: "webhook", TelegramWebhookSecret: "secret", DefaultTimeZone: time.UTC, PinFormat: "rich", MiniAppShortName: "demo"}
 	old := http.DefaultTransport
@@ -149,7 +150,7 @@ func TestPinSyncWebhook(t *testing.T) {
 			return success(`{"user":{"id":1,"first_name":"Ada"},"status":"administrator"}`)
 		case "sendMessage":
 			links[chat]++
-			if !strings.Contains(r.PostFormValue("text"), "https://t.me/quiz_bot/demo?startapp=") {
+			if !strings.Contains(r.PostFormValue("reply_markup"), "https://t.me/quiz_bot/demo?startapp=") {
 				t.Error("missing setup link")
 			}
 			return message(chat, fmt.Sprint(links[chat]))
@@ -260,7 +261,7 @@ func TestPinSyncWebhook(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if links["-1"] != 2 || links["-2"] != 2 || sends["-1"] != 2 || sends["-2"] != 0 ||
+	if len(links) != 1 || links["1"] != 4 || sends["-1"] != 2 || sends["-2"] != 0 ||
 		edits != 2 {
 		t.Fatalf("links: %v, created: %v, edits: %d", links, sends, edits)
 	}

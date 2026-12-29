@@ -98,9 +98,6 @@ func (w ParticipantWorker) process(ctx context.Context) (bool, error) {
 }
 
 func (w ParticipantWorker) load(ctx context.Context, p teams.ParticipantImport) error {
-	if w.bot.TestChatIDs != nil && !w.bot.TestChatIDs[p.ChatID] {
-		return unavailable
-	}
 	if err := p.Current(ctx, w.pool); err != nil {
 		return err
 	}
