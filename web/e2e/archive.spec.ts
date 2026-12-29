@@ -94,9 +94,10 @@ test('shows the last personal entry once and separates original lineup, reserve 
   await expect(outcome).toContainText('Баллы · 0');
   await expect(outcome).toContainText('Не пришёл');
   await expect(outcome).toContainText('Лена');
-  await expect(outcome).toContainText('Гость');
+  await expect(outcome).toContainText('Саша · легионер');
   await expect(outcome).not.toContainText(longName);
   await expect(original).toContainText(longName);
+  await expect(original).toContainText('Саша · легионер');
   expect((await page.getByText('Исходный текст о цене').boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await expect(original.locator('ol li')).toHaveText(['Лена', 'Лиза']);
   await expect(page.getByText('2 100 ₽ за команду · Минимальный заказ 500 ₽ с человека')).toBeVisible();
@@ -113,7 +114,7 @@ test('filters teams and keeps the cancellation and lineup without exposing a lef
   teams.items[1].myRegistration = left;
   cancelled.game.myRegistration = left;
   cancelled.snapshot!.lineup.waitlist = [{
-    registrationId: '00000000-0000-4000-8000-000000000058', memberId: null, displayName: 'Гость Светы',
+    registrationId: '00000000-0000-4000-8000-000000000058', memberId: null, displayName: 'Кира',
   }];
   cancelled.game.roster.waitingCount = 1;
 
@@ -134,7 +135,7 @@ test('filters teams and keeps the cancellation and lineup without exposing a lef
   await page.getByRole('button', { name: 'Декабрьская отмена' }).tap();
   await expect(page.getByText('Игра отменена')).toBeVisible();
   await expect(page.getByText('Площадка закрыта')).toBeVisible();
-  await expect(page.getByRole('region', { name: 'Запись на момент отмены' })).toContainText('Гость Светы · гость');
+  await expect(page.getByRole('region', { name: 'Запись на момент отмены' }).locator('ol li')).toHaveText('Кира · легионер');
   await expect(page.getByRole('button', { name: /Внести итоги|Изменить итоги/ })).toHaveCount(0);
   await expect(page.getByText('Выписался', { exact: false })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /Выписаться|Записаться|Встать в резерв|Управлять игрой/ })).toHaveCount(0);

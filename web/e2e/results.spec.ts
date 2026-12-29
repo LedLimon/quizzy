@@ -25,6 +25,8 @@ const place = (page: Page) => page.getByRole('textbox', { name: 'Место', ex
 const total = (page: Page) => page.getByRole('textbox', { name: 'Всего команд', exact: true });
 const person = (page: Page, name: string) => page.getByRole('checkbox', { name, exact: true });
 const checked = (page: Page) => page.getByRole('checkbox', { checked: true });
+const participantLabel = ({ displayName, memberId }: Schema['Participant']) =>
+  memberId === null ? `${displayName} · легионер` : displayName;
 
 type Reply =
   | { request: Schema['SaveResult']; result: Schema['Result'] }
@@ -224,7 +226,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await expect(page.locator('form time')).toHaveAttribute('datetime', game.conditions.startsAt);
     await expect(page.getByText('Пришли: 8', { exact: true })).toBeVisible();
     await expect(checked(page)).toHaveCount(8);
-    await expect(person(page, 'Гость')).toBeChecked();
+    await expect(person(page, 'Саша · легионер')).toBeChecked();
     const reserve = page.getByRole('group', { name: 'Резерв' });
     await expect(reserve.getByRole('checkbox')).toHaveCount(2);
     await expect(reserve.getByRole('checkbox', { checked: false })).toHaveCount(2);
@@ -244,7 +246,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await enter(page).tap();
     await save(page).tap();
     await expect(outcome(page)).toContainText('Явка · 8');
-    await expect(outcome(page)).toContainText('Гость');
+    await expect(outcome(page)).toContainText('Саша · легионер');
     await back(page).tap();
     await expect(card(page)).toContainText('Явка · 8');
     expect(requests).toHaveLength(1);
@@ -282,7 +284,7 @@ test('saves a missed player and decimal score, then confirms a substitute withou
   await expect(outcome(page)).toContainText('Явка · 8');
   await expect(outcome(page)).toContainText('Лена');
   const original = page.getByRole('region', { name: 'Запись на момент старта' });
-  await expect(original.locator('ul li')).toHaveText(snapshot.lineup.main.map(person => person.displayName));
+  await expect(original.locator('ul li')).toHaveText(snapshot.lineup.main.map(participantLabel));
   await expect(original.locator('ol li')).toHaveText(['Лена', 'Лиза']);
   await back(page).tap();
   await expect(card(page)).toContainText('3-е место из 25');
@@ -321,7 +323,7 @@ test('validates independent fields and saves zero attendance and zero score', as
 
   await place(page).clear();
   await total(page).clear();
-  for (const { displayName } of snapshot.lineup.main) await person(page, displayName).tap();
+  for (const participant of snapshot.lineup.main) await person(page, participantLabel(participant)).tap();
   await expect(page.getByText('Пришли: 0', { exact: true })).toBeVisible();
   await save(page).tap();
   await expect(outcome(page)).toContainText('Явка · 0');

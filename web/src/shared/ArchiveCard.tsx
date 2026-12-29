@@ -3,9 +3,9 @@ import { canEditGameResult } from '../api/archive';
 import type { Schema } from '../api/client';
 import { booking, organizerLink, priceText, venueAddress } from './GameCard';
 import { Icon } from './Icon';
+import { ParticipantName } from './ParticipantName';
 
 type Game = Schema['Game'];
-type Participant = Schema['Participant'];
 
 function registrationText(registration: Game['myRegistration'], personal: boolean) {
   switch (registration?.status) {
@@ -13,10 +13,6 @@ function registrationText(registration: Game['myRegistration'], personal: boolea
     case 'WAITLIST': return `В резерве · №${registration.position}`;
     case 'LEFT': return personal ? 'Выписался' : undefined;
   }
-}
-
-function ParticipantName({ person }: { person: Participant }) {
-  return <>{person.displayName}{person.memberId === null && person.displayName !== 'Гость' && <small> · гость</small>}</>;
 }
 
 function ResultSummary({ result }: { result: Schema['Result'] }) {
@@ -114,18 +110,18 @@ export function ArchiveCard({ game, personal, onOpen, onResults, detail, focusRe
           <h4>Подтверждённая явка</h4>
           {attendance && <p>{attendance}</p>}
           {!result ? <p>Явка пока не подтверждена</p> : attendees?.length ? (
-            <ul>{attendees.map(person => <li key={person.registrationId}><ParticipantName person={person} /></li>)}</ul>
+            <ul>{attendees.map(person => <li key={person.registrationId}><ParticipantName {...person} /></li>)}</ul>
           ) : <p>Никто не пришёл</p>}
         </section>}
         {lineup && <section className="archive-card-section" aria-labelledby={`${archiveGameButtonId(game)}-snapshot`}>
           <h3 id={`${archiveGameButtonId(game)}-snapshot`}>Запись на момент {cancelled ? 'отмены' : 'старта'}</h3>
           <h4>Основной состав · {lineup.main.length}</h4>
           {lineup.main.length ? (
-            <ul>{lineup.main.map(person => <li key={person.registrationId}><ParticipantName person={person} /></li>)}</ul>
+            <ul>{lineup.main.map(person => <li key={person.registrationId}><ParticipantName {...person} /></li>)}</ul>
           ) : <p>Состав был пуст</p>}
           <h4>Резерв · {lineup.waitlist.length}</h4>
           {lineup.waitlist.length ? (
-            <ol>{lineup.waitlist.map(person => <li key={person.registrationId}><ParticipantName person={person} /></li>)}</ol>
+            <ol>{lineup.waitlist.map(person => <li key={person.registrationId}><ParticipantName {...person} /></li>)}</ol>
           ) : <p>В резерве никого не было</p>}
         </section>}
       </>}
