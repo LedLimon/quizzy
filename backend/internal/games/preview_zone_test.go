@@ -10,10 +10,9 @@ import (
 func TestSchedulePreservesGameZone(t *testing.T) {
 	s := setupGames(t)
 	id := createGame(t, s, command(draftBody)).Game.ID
-	publish(t, s, confirm(preview(t, s, id), id))
 	execGameSQL(t, s, "UPDATE team SET time_zone='Asia/Yekaterinburg', city='Екатеринбург' WHERE id=$1", testutil.North)
 	next := createGame(t, s, command(strings.Replace(draftBody, "Кино", "Новая", 1))).Game.ID
-	p := preview(t, s, next)
+	p := preview(t, s, id, next)
 	if len(p.Games) != 2 || p.AsOf == nil || p.PinSize == nil || p.PinSize.Used != len([]rune(p.PinText)) {
 		t.Fatal("incomplete preview or incorrect rich size")
 	}

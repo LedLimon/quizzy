@@ -442,7 +442,12 @@ func (s Service) applyEdit(ctx context.Context, tx pgx.Tx, a actor, d draft, fie
 				return Detail{}, err
 			}
 		}
-		if _, err := s.prepareSchedule(ctx, tx, a, draftBatch{}); err != nil {
+		var publicationID *string
+		if err := tx.QueryRow(ctx, "SELECT publication_id FROM game WHERE team_id=$1 AND id=$2",
+			a.teamID, d.ID).Scan(&publicationID); err != nil {
+			return Detail{}, err
+		}
+		if _, err := s.renderPublication(ctx, tx, a.teamID, publicationID); err != nil {
 			return Detail{}, err
 		}
 		// Target membership and schedule locks may have outlasted the
@@ -451,7 +456,7 @@ func (s Service) applyEdit(ctx context.Context, tx pgx.Tx, a actor, d draft, fie
 		if !beforeStart.After(now) || !d.StartsAt.After(now) {
 			return Detail{}, ErrState
 		}
-		if _, err := enqueuePin(ctx, tx, a, "edit", d.ID+":"+strconv.FormatInt(d.Version, 10)); err != nil {
+		if err := queueGameUpdate(ctx, tx, a, d.ID, "edit", d.ID+":"+strconv.FormatInt(d.Version, 10)); err != nil {
 			return Detail{}, err
 		}
 		if timingChanged {

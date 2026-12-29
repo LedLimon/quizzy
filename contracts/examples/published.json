@@ -6,8 +6,18 @@
   "pin": {
     "status": "PENDING",
     "canPin": true,
-    "lastSuccessAt": "2026-12-21T08:30:00Z",
+    "lastSuccessAt": null,
     "scheduleRevision": 22,
-    "renderedRevision": 21
+    "renderedRevision": null
+  },
+  "publicationId": "00000000-0000-4000-8000-000000000071",
+  "delivery": {
+    "status": "PENDING",
+    "canSend": true,
+    "format": "text",
+    "messageId": null,
+    "revision": 22,
+    "renderedRevision": null,
+    "lastSuccessAt": null
   }
 }

@@ -115,6 +115,9 @@ export async function week(backend: Backend, anchor?: Date) {
     { ...shared, capacity: 8 },
     { title: 'Кино', startsAt: date(3, '20:00'), capacity: 7, price },
   ]);
+  // Exercise an edit in each chat even when the worker would otherwise
+  // coalesce the first registration with the initial publication.
+  await backend.idle();
   await a.api(b1 + '/registrations/me', 'PUT');
   await a.api(a2 + '/registrations/me', 'PUT');
   for (const user of north.players.slice(2, 6)) {

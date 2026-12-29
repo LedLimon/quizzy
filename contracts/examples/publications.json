@@ -1,0 +1,58 @@
+{
+  "items": [
+    {
+      "teamId": "00000000-0000-4000-8000-000000000001",
+      "gameIds": [
+        "00000000-0000-4000-8000-000000000016"
+      ],
+      "pin": {
+        "status": "UNKNOWN",
+        "canPin": true,
+        "lastSuccessAt": null,
+        "scheduleRevision": 22,
+        "renderedRevision": null,
+        "review": {
+          "jobId": "00000000-0000-4000-8000-000000000080",
+          "attempt": 1
+        }
+      },
+      "publicationId": "00000000-0000-4000-8000-000000000071",
+      "delivery": {
+        "status": "UNKNOWN",
+        "canSend": true,
+        "format": "text",
+        "messageId": null,
+        "revision": 22,
+        "renderedRevision": null,
+        "lastSuccessAt": null,
+        "review": {
+          "jobId": "00000000-0000-4000-8000-000000000080",
+          "attempt": 1
+        }
+      }
+    },
+    {
+      "teamId": "00000000-0000-4000-8000-000000000001",
+      "gameIds": [
+        "00000000-0000-4000-8000-000000000011"
+      ],
+      "pin": {
+        "status": "DELIVERED",
+        "canPin": true,
+        "lastSuccessAt": "2026-12-21T08:30:00Z",
+        "scheduleRevision": 21,
+        "renderedRevision": 21
+      },
+      "publicationId": "00000000-0000-4000-8000-000000000070",
+      "delivery": {
+        "status": "DELIVERED",
+        "canSend": true,
+        "format": "text",
+        "messageId": 53,
+        "revision": 21,
+        "renderedRevision": 21,
+        "lastSuccessAt": "2026-12-21T08:30:00Z"
+      }
+    }
+  ]
+}

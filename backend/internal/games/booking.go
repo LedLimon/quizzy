@@ -52,7 +52,7 @@ func (s Service) SetBooking(ctx context.Context, teamID, gameID string, caller i
 			if err := d.loadCaptain(ctx, tx, false); err != nil {
 				return Detail{}, err
 			}
-			if _, err := enqueuePin(ctx, tx, a, "edit", d.ID+":"+strconv.FormatInt(d.Version, 10)); err != nil {
+			if err := queueGameUpdate(ctx, tx, a, d.ID, "edit", d.ID+":"+strconv.FormatInt(d.Version, 10)); err != nil {
 				return Detail{}, err
 			}
 			return d.managedDetail(ctx, tx, a, now)
