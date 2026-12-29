@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { Schema } from '../api/client';
-import { changedFields, domain, initialForm, priceText, readForm } from './form';
+import { DraftBookingFields } from './DraftBookingFields';
+import { changedFields, domain, initialForm, priceText, readDraftBooking, readForm } from './form';
 import type { EditorData, Errors, Form } from './form';
 import { localTime, toInstant, when } from './time';
 import { editionTitle, quizPlease, seriesChoices, topLeague } from './series';
@@ -28,6 +29,8 @@ export function GameEditor({ data, save, serverErrors, clearError }: Props) {
   const published = detail?.game.status === 'PUBLISHED';
   const zone = team.timeZone;
   const template = templates.find(t => t.key === form.templateKey);
+  const minimum = Number(form.minToBook);
+  const booking = readDraftBooking(form, minimum, detail?.game);
 
   function offset(start: string, minutes?: number | null) {
     const time = toInstant(start, zone);
@@ -55,9 +58,13 @@ export function GameEditor({ data, save, serverErrors, clearError }: Props) {
     setForm(next);
   }
 
-  function change(key: keyof Form, value: string | boolean) {
+  function updateForm(next: Form) {
     clearError();
     setErrors({});
+    setForm(next);
+  }
+
+  function change(key: keyof Form, value: string | boolean) {
     const next = { ...form, [key]: value };
     const defaults = prior?.defaults ?? template?.defaults ?? data.defaults;
     if (key === 'number' && prior && form.title === editionTitle(prior.title, form.number)) {
@@ -84,7 +91,8 @@ export function GameEditor({ data, save, serverErrors, clearError }: Props) {
     if (next.startsAt !== form.startsAt && !detail && form.bookingDeadlineAt === deadline(form.startsAt, defaults)) {
       next.bookingDeadlineAt = deadline(next.startsAt, defaults);
     }
-    setForm(next);
+    if (form.minToBook !== next.minToBook) next.acceptBelowMinimum = false;
+    updateForm(next);
   }
 
   const issue = (name: string) => errors[name] ?? serverErrors[name];
@@ -222,7 +230,10 @@ export function GameEditor({ data, save, serverErrors, clearError }: Props) {
       <h2>Команда</h2>
       {select('captainId', 'Капитан', { '': 'Выберите участника', ...Object.fromEntries(members.map(m => [m.memberId, m.displayName])) })}
       {!detail && <>{check('joinCreator', 'Я тоже играю')}<small>Назначение капитана само по себе не занимает место.</small></>}
-      <div className="cap-pair">{field('minToBook', 'Минимум', 'number')}{field('capacity', 'Лимит', 'number')}</div>
+      <div className="cap-pair">
+        {field('minToBook', published ? 'Минимум' : 'Минимум для брони', 'number')}
+        {field('capacity', published ? 'Лимит' : 'Лимит мест', 'number')}
+      </div>
       {field('organizerLimit', 'Лимит организатора', 'number')}
       {initial.organizerLimit && initial.organizerLimit !== form.organizerLimit && field('limitCorrectionReason', 'Причина исправления лимита')}
       {check('waitlistEnabled', 'Вести резерв')}
@@ -245,6 +256,8 @@ export function GameEditor({ data, save, serverErrors, clearError }: Props) {
       <div className="cap-pair">{!choice && field('number', 'Номер')}{field('season', 'Сезон')}</div>
       {field('organizerUrl', 'Ссылка на игру или бронь', 'url')}
       {host && <small><a target="_blank" rel="noreferrer" href={form.organizerUrl.trim()}>{host}</a> · Ссылка не подтверждает бронь</small>}
+      {!published && <DraftBookingFields value={form} change={value => updateForm({ ...form, ...value })}
+        minToBook={minimum} showAcceptance={booking.showAcceptance} errors={{ ...serverErrors, ...errors }} />}
       {field('bookingDeadlineAt', 'Срок подачи заявки', 'datetime-local')}
     </section>
     <section className="cap-panel">

@@ -628,7 +628,7 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
     await button(page, /Создать вручную/).tap();
     const field = (name: string) => dialog(page).getByLabel(name, { exact: true });
     await field('Шаблон').selectOption({ label: 'Клуб · Зима' });
-    await expect(field('Лимит')).toHaveValue('4');
+    await expect(field('Лимит мест')).toHaveValue('4');
     await field('Название').fill(title);
     await field('Начало').fill(day + 'T20:00');
     await expect(field('Срок подачи заявки')).toHaveValue(day + 'T19:00');

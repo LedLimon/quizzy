@@ -8,6 +8,7 @@ import catalogExample from '../../contracts/examples/catalog.json' with { type: 
 import previewExample from '../../contracts/examples/preview.json' with { type: 'json' };
 import detailExample from '../../contracts/examples/game.json' with { type: 'json' };
 import draftsExample from '../../contracts/examples/import-draft.json' with { type: 'json' };
+import prebookedImport from '../../contracts/examples/prebooked-import.json' with { type: 'json' };
 import publication from '../../contracts/examples/published.json' with { type: 'json' };
 import manual from '../../contracts/examples/manual-draft.json' with { type: 'json' };
 import tasksExample from '../../contracts/examples/tasks.json' with { type: 'json' };
@@ -55,8 +56,8 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     await tap('Добавить в черновики · 5');
     await expect(modal).toContainText('Черновики добавлены · 5');
     await selected.getByRole('button', { name: 'Изменить' }).tap();
-    await expect(field(page, 'Лимит')).toHaveValue('8');
-    await field(page, 'Лимит').fill('7');
+    await expect(field(page, 'Лимит мест')).toHaveValue('8');
+    await field(page, 'Лимит мест').fill('7');
     await field(page, 'За два часа').check();
     await tap('Сохранить черновик');
     await tap(/Создать вручную/);
@@ -182,6 +183,79 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     expect(await schedule()).toEqual(accepted);
     expect(bot.post(bridges.id)).toEqual(confirmed);
     await Promise.all([a.close(), b.close()]);
+  });
+
+  test('бронь из каталога с числом мест, без числа и набор без заявки', async ({ backend, page }) => {
+    const { a, b } = await week(backend, backend.startedAt);
+    try {
+      await backend.catalog('initial');
+      await page.clock.setFixedTime(backend.startedAt);
+      await openApp(page, backend.url, dima, a.key);
+      await page.getByRole('button', { name: 'Все игры', exact: true }).tap();
+      await page.getByRole('button', { name: 'Управление', exact: true }).tap();
+      await button(page, 'Найти игры').tap();
+
+      const card = (title: string) => dialog(page).getByRole('article').filter({ hasText: title });
+      const cases = [
+        { title: 'Открытая лига | Игра #5', confirmed: true, seats: 6, available: 6, joinCreator: false,
+          summary: 'Бронь подтверждена · мест 6' },
+        { title: 'Открытая лига | Игра #6', confirmed: true, seats: null, available: 7, joinCreator: true,
+          summary: 'Бронь подтверждена · без фиксированного числа мест' },
+        { title: 'Открытая лига | Игра #7', confirmed: false, seats: null, available: 8, joinCreator: false,
+          summary: 'Заявка не подана' },
+      ];
+      for (const row of cases) {
+        const event = card(row.title);
+        await event.getByRole('checkbox', { name: /^Выбрать/ }).check();
+        const booking = event.getByRole('checkbox', { name: 'Бронь подтверждена' });
+        await expect(booking).not.toBeChecked();
+        if (row.confirmed) await booking.check();
+        if (row.joinCreator) await event.getByRole('checkbox', { name: 'Я тоже играю' }).check();
+      }
+      const seats = card(cases[0].title).getByLabel('Подтверждено мест');
+      const add = button(page, 'Добавить в черновики · 3');
+      await seats.fill('0');
+      await expect(seats).toHaveAttribute('aria-invalid', 'true');
+      await expect(add).toBeDisabled();
+      await seats.fill('6');
+      const writes: Schema['CreateDraft'][] = [];
+      page.on('request', request => {
+        if (request.method() === 'POST' && request.url() === backend.url + '/api/v1' + a.path + '/games') {
+          writes.push(request.postDataJSON());
+        }
+      });
+      await add.tap();
+      await expect(dialog(page)).toContainText('Черновики добавлены · 3');
+      expect(writes.map(({ fields, joinCreator }) => ({ fields, joinCreator }))).toEqual([
+        { fields: { ...prebookedImport.fields, confirmedSeats: 6 }, joinCreator: false },
+        { fields: prebookedImport.fields, joinCreator: prebookedImport.joinCreator },
+        { fields: {}, joinCreator: false },
+      ]);
+
+      const imported = (await a.api<Schema['ManagedGames']>(a.path + '/manage/games')).items;
+      for (const row of cases) {
+        const game = imported.find(game => game.conditions.title === row.title)!;
+        expect(game).toMatchObject({ bookingStatus: row.confirmed ? 'CONFIRMED' : 'NOT_REQUESTED', confirmedSeats: row.seats,
+          minToBook: 4, roster: { capacity: row.seats ?? 8 } });
+        const detail = await a.api<Schema['GameDetail']>(a.path + '/games/' + game.gameId);
+        expect(detail.management).toMatchObject({ capacity: 8, prebooked: row.confirmed });
+        await card(row.title).getByRole('button', { name: 'Изменить' }).tap();
+        await expect(field(page, 'Бронь подтверждена')).toBeChecked({ checked: row.confirmed });
+        await expect(field(page, 'Минимум для брони')).toHaveValue('4');
+        await expect(field(page, 'Лимит мест')).toHaveValue('8');
+        if (row.confirmed) await expect(field(page, 'Подтверждено мест')).toHaveValue(String(row.seats ?? ''));
+        else await expect(field(page, 'Подтверждено мест')).toHaveCount(0);
+        await field(page, 'Заметка').fill('Уточнили время сбора');
+        await button(page, 'Сохранить черновик').tap();
+      }
+      await button(page, 'Предпросмотр · 3').tap();
+      for (const row of cases) {
+        await expect(card(row.title)).toContainText(row.summary);
+        await expect(card(row.title)).toContainText('Доступно мест · ' + row.available);
+      }
+    } finally {
+      await Promise.all([a.close(), b.close()]);
+    }
   });
 });
 
