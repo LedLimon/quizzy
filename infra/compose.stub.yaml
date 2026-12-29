@@ -3,6 +3,8 @@ services:
   app:
     environment:
       SSL_CERT_FILE: /tls/stub.crt
+      TELEGRAM_API_ID: ""
+      TELEGRAM_API_HASH: ""
     volumes:
       - ${TLS_DIR:?}/stub.crt:/tls/stub.crt:ro
     depends_on:

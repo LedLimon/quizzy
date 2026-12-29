@@ -71,11 +71,19 @@ func deactivateMember(ctx context.Context, tx pgx.Tx, chatID int64, memberID str
 // A return also proves a departure, even if "left" arrives later.
 func MembershipChange(ctx context.Context, tx pgx.Tx, chatID, userID, date, updateID int64, joined bool) error {
 	return membershipTransaction(ctx, tx, func(sub pgx.Tx) error {
-		return membershipChange(ctx, sub, chatID, userID, date, updateID, joined)
+		return membershipChange(ctx, sub, chatID, userID, date, updateID, joined, "")
 	})
 }
 
-func membershipChange(ctx context.Context, tx pgx.Tx, chatID, userID, date, updateID int64, joined bool) error {
+// A named chat_member join can establish membership before a first login.
+// Historical transitions replayed on migration only revoke old authority.
+func MemberJoined(ctx context.Context, tx pgx.Tx, chatID, date, updateID int64, user Participant) error {
+	return membershipTransaction(ctx, tx, func(sub pgx.Tx) error {
+		return membershipChange(ctx, sub, chatID, user.ID, date, updateID, true, user.Name)
+	})
+}
+
+func membershipChange(ctx context.Context, tx pgx.Tx, chatID, userID, date, updateID int64, joined bool, name string) error {
 	// Serialize with first setup, which may not have inserted a member yet.
 	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", chatID); err != nil {
 		return err
@@ -91,6 +99,9 @@ func membershipChange(ctx context.Context, tx pgx.Tx, chatID, userID, date, upda
 		FOR UPDATE OF m`, chatID, userID).Scan(&memberID, &previous, &previousID, &previousJoin, &revokedBefore)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if _, err = advanceUnbound(ctx, tx, chatID); err != nil {
+			return err
+		}
+		if err := unrecognizedMember(ctx, tx, chatID, userID, date, updateID, joined, name); err != nil {
 			return err
 		}
 		// In the interval before the migration message, a supergroup can
@@ -126,7 +137,21 @@ func membershipChange(ctx context.Context, tx pgx.Tx, chatID, userID, date, upda
 	cutoff := at.Add(time.Second)
 	paired := joined && previous != nil && previous.Equal(at) && previousJoin != nil && !*previousJoin &&
 		previousID != nil && *previousID == updateID-1
-	if paired || revokedBefore != nil && revokedBefore.After(cutoff) {
+	if revokedBefore != nil && revokedBefore.After(cutoff) {
+		return nil
+	}
+	if joined && name != "" {
+		// A later negative membership check wins over a delayed re-entry.
+		// Never reactivate on the alias of a retired group.
+		_, err = tx.Exec(ctx, `UPDATE team_member m SET active=true, role='PLAYER',
+			role_granted_at=NULL, joined_at=$2, verified_at=$2, revoked_version=m.version
+			FROM team t WHERE t.id=m.team_id AND t.chat_id=$3 AND t.status='ACTIVE'
+			AND m.id=$1 AND NOT m.active AND m.verified_at<=$2`, memberID, at, chatID)
+		if err != nil {
+			return err
+		}
+	}
+	if paired {
 		return nil
 	}
 	presence := cutoff

@@ -54,7 +54,7 @@ func (c CallbackMember) Apply(ctx context.Context, tx pgx.Tx, teamID string, pre
 	}
 	if c.candidate.memberID != nil {
 		err := tx.QueryRow(ctx, `
-			UPDATE team_member m SET verified_at=greatest(verified_at,$4), updated_at=now()
+			UPDATE team_member m SET discovered=false, verified_at=greatest(verified_at,$4), updated_at=now()
 			FROM app_user u WHERE m.id=$1 AND m.team_id=$2 AND m.version=$3 AND m.active
 				AND u.id=m.user_id AND u.telegram_user_id=$5 RETURNING m.id,m.user_id`,
 			*c.candidate.memberID, teamID, c.candidate.version, c.checked, c.telegramID).Scan(&m.MemberID, &userID)

@@ -81,7 +81,10 @@ func (s Updates) prepare(ctx context.Context, id int64, kind string, e event) (o
 		}, nil
 	case "depart", "join":
 		return func(ctx context.Context, tx pgx.Tx) error {
-			return teams.MembershipChange(ctx, tx, e.ChatID, e.UserID, e.Date, id, kind == "join")
+			if kind == "join" {
+				return teams.MemberJoined(ctx, tx, e.ChatID, e.Date, id, teams.Participant{ID: e.UserID, Name: e.MemberName})
+			}
+			return teams.MembershipChange(ctx, tx, e.ChatID, e.UserID, e.Date, id, false)
 		}, nil
 	case "bot":
 		return s.prepareBotChange(ctx, id, e)

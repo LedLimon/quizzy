@@ -33,6 +33,8 @@ type SetupChecker interface {
 }
 
 type Connector struct {
+	// ImportBotID is set only for a verified bot with MTProto enabled.
+	ImportBotID     int64
 	Pool            *pgxpool.Pool
 	Telegram        SetupChecker
 	Now             func() time.Time
@@ -58,6 +60,7 @@ func (c Connector) Setup(ctx context.Context, chatID, actorID int64) (Team, erro
 }
 
 type SetupPlan struct {
+	importBotID     int64
 	chatID, actorID int64
 	origin          int64
 	firstOnly       bool
@@ -141,7 +144,7 @@ func (c Connector) prepareSetup(ctx context.Context, chatID, actorID int64, firs
 	if err != nil {
 		return SetupPlan{}, err
 	}
-	p := SetupPlan{chatID: chatID, actorID: actorID, origin: origin,
+	p := SetupPlan{chatID: chatID, actorID: actorID, origin: origin, importBotID: c.ImportBotID,
 		firstOnly: firstOnly, botUpdate: botUpdate,
 		info: info, checked: checked, candidate: candidate,
 		timeZone: "Europe/Moscow"}
@@ -181,6 +184,19 @@ func (c Connector) prepareSetup(ctx context.Context, chatID, actorID int64, firs
 }
 
 func (p SetupPlan) Apply(ctx context.Context, tx pgx.Tx) (Team, error) {
+	t, err := p.bind(ctx, tx)
+	if err != nil || p.importBotID == 0 {
+		return t, err
+	}
+	_, err = tx.Exec(ctx, `
+		INSERT INTO telegram_participant_import(team_id,bot_id,chat_id,origin) VALUES ($1,$2,$3,$4)
+		ON CONFLICT (team_id) DO UPDATE SET request_id=excluded.request_id,bot_id=excluded.bot_id,
+			chat_id=excluded.chat_id,origin=excluded.origin,run_at=excluded.run_at`,
+		t.ID, p.importBotID, t.ChatID, p.origin)
+	return t, err
+}
+
+func (p SetupPlan) bind(ctx context.Context, tx pgx.Tx) (Team, error) {
 	// Serialize with migration and concurrent first setups even when there
 	// is no team row yet. Never create a second team for a retired chat ID.
 	if err := p.lockChat(ctx, tx); err != nil {
@@ -279,7 +295,7 @@ func (p SetupPlan) grant(ctx context.Context, tx pgx.Tx, teamID string, create b
 		INSERT INTO team_member AS m(team_id, user_id, role, display_name, verified_at, joined_at, role_granted_at)
 		SELECT $1,$2,'ADMIN',$3,$4,$4,$4
 		WHERE $5::uuid IS NULL OR EXISTS (SELECT FROM team_member WHERE id = $5 AND team_id = $1 AND user_id = $2)
-		ON CONFLICT (team_id, user_id) DO UPDATE SET active = true, role = 'ADMIN',
+		ON CONFLICT (team_id, user_id) DO UPDATE SET active = true, role = 'ADMIN', discovered = false,
 			verified_at = greatest(m.verified_at, excluded.verified_at),
 			joined_at = CASE WHEN m.active THEN m.joined_at ELSE excluded.joined_at END,
 			revoked_version = CASE WHEN m.active THEN m.revoked_version ELSE m.version + 1 END,

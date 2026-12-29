@@ -39,7 +39,8 @@ func (m Manager) Members(ctx context.Context, teamID, gameID string) ([]Member, 
 		}
 		rows, err := tx.Query(ctx, `
 			SELECT id, display_name, role, version FROM team_member
-			WHERE team_id = $1 AND active ORDER BY display_name, id`, actor.TeamID)
+			WHERE team_id = $1 AND active AND ($2 OR NOT discovered)
+			ORDER BY display_name, id`, actor.TeamID, actor.CanChangeRoles)
 		if err != nil {
 			return err
 		}
@@ -55,46 +56,132 @@ func (m Manager) Members(ctx context.Context, teamID, gameID string) ([]Member, 
 	return list, err
 }
 
+type roleChange struct {
+	id, role string
+	version  int64
+}
+
 func (m Manager) SetRole(ctx context.Context, teamID, memberID string, cmd Command) (Member, error) {
-	return change(ctx, m, teamID, ChangeRoles, "setMemberRole", cmd, func(tx pgx.Tx, actor Membership, version int64, input fields) (Member, error) {
-		var role string
-		if version == 0 || !input.take("role", &role) || len(input) != 0 || (role != "PLAYER" && role != "CAPTAIN" && role != "ADMIN") {
-			return Member{}, ErrInvalid
+	return roleCommand(ctx, m, teamID, "setMemberRole", cmd, func(input fields) ([]roleChange, error) {
+		edit := roleChange{id: memberID}
+		if !input.take("expectedVersion", &edit.version) || edit.version < 1 || edit.version > maxVersion ||
+			!input.take("role", &edit.role) || len(input) != 0 || (edit.role != "PLAYER" && edit.role != "CAPTAIN" && edit.role != "ADMIN") {
+			return nil, ErrInvalid
 		}
 		if !validID(memberID) {
-			return Member{}, ErrNotFound
+			return nil, ErrNotFound
 		}
-		return m.setRole(ctx, tx, actor.TeamID, memberID, role, version, false)
-	})
+		return []roleChange{edit}, nil
+	}, func(items []Member) Member { return items[0] })
 }
 
 // SetCaptains applies only the explicitly reviewed changes. Joining the chat
 // after "select all" never grants somebody rights in an outstanding request.
 func (m Manager) SetCaptains(ctx context.Context, teamID string, cmd Command) ([]Member, error) {
-	return changeCommand(ctx, m, teamID, ChangeRoles, "setCaptains", cmd, func(tx pgx.Tx, actor Membership, input fields) ([]Member, error) {
+	return roleCommand(ctx, m, teamID, "setCaptains", cmd, func(input fields) ([]roleChange, error) {
 		var changes []fields
 		if !input.take("changes", &changes) || len(changes) == 0 || len(input) != 0 {
 			return nil, ErrInvalid
 		}
-		members := make([]Member, 0, len(changes))
+		edits := make([]roleChange, len(changes))
 		seen := make(map[string]bool)
-		for _, item := range changes {
-			var id, role string
-			var version int64
-			if !item.take("memberId", &id) || !validID(id) || seen[strings.ToLower(id)] ||
-				!item.take("expectedVersion", &version) || version < 1 || version > maxVersion ||
-				!item.take("role", &role) || (role != "PLAYER" && role != "CAPTAIN") || len(item) != 0 {
+		for i, item := range changes {
+			e := &edits[i]
+			if !item.take("memberId", &e.id) || !validID(e.id) || seen[strings.ToLower(e.id)] ||
+				!item.take("expectedVersion", &e.version) || e.version < 1 || e.version > maxVersion ||
+				!item.take("role", &e.role) || (e.role != "PLAYER" && e.role != "CAPTAIN") || len(item) != 0 {
 				return nil, ErrInvalid
 			}
-			seen[strings.ToLower(id)] = true
-			member, err := m.setRole(ctx, tx, actor.TeamID, id, role, version, true)
-			if err != nil {
-				return nil, err
-			}
-			members = append(members, member)
+			seen[strings.ToLower(e.id)] = true
 		}
-		return members, nil
-	})
+		return edits, nil
+	}, func(items []Member) []Member { return items })
+}
+
+// The first authorized pass resolves only this team's targets. Release all
+// locks before calling Telegram. A replay returns the stored result without
+// probing anyone. The committing pass rechecks the session, admin, binding
+// and every expected version, including changes earlier in the batch.
+func roleCommand[T any](ctx context.Context, m Manager, teamID, operation string, cmd Command,
+	parse func(fields) ([]roleChange, error), result func([]Member) T) (T, error) {
+	var zero T
+	var chatID int64
+	var targets []admin
+	check := errors.New("check role recipients")
+	batch := operation == "setCaptains"
+	run := func() (T, error) {
+		return changeCommand(ctx, m, teamID, ChangeRoles, operation, cmd, func(tx pgx.Tx, actor Membership, input fields) (T, error) {
+			edits, err := parse(input)
+			if err != nil {
+				return zero, err
+			}
+			if _, err := chatOrigin(ctx, tx, actor.chatID); err != nil {
+				return zero, ErrUnavailable
+			}
+			if chatID == 0 {
+				for _, e := range edits {
+					if e.role == "PLAYER" {
+						continue
+					}
+					var target admin
+					var role string
+					err := tx.QueryRow(ctx, `SELECT m.id,u.telegram_user_id,m.version,m.role
+						FROM team_member m JOIN app_user u ON u.id=m.user_id
+						WHERE m.team_id=$1 AND m.id=$2 AND m.active`, actor.TeamID, e.id).
+						Scan(&target.ID, &target.TelegramID, &target.Version, &role)
+					if batch && errors.Is(err, pgx.ErrNoRows) {
+						return zero, ErrVersion
+					}
+					if err != nil {
+						return zero, lookupError(err)
+					}
+					if target.Version != e.version || batch && role == "ADMIN" {
+						return zero, ErrVersion
+					}
+					if role != e.role {
+						targets = append(targets, target)
+					}
+				}
+				if len(targets) > 0 {
+					chatID = actor.chatID
+					return zero, check
+				}
+			} else if !actor.VerifiedForChat(chatID) {
+				return zero, ErrVersion
+			}
+			items := make([]Member, 0, len(edits))
+			for _, e := range edits {
+				member, err := m.setRole(ctx, tx, actor.TeamID, e.id, e.role, e.version, batch)
+				if err != nil {
+					return zero, err
+				}
+				items = append(items, member)
+			}
+			return result(items), nil
+		})
+	}
+	value, err := run()
+	if !errors.Is(err, check) {
+		return value, err
+	}
+	for _, target := range targets {
+		checked := m.Access.Now()
+		present, err := m.Access.Members.IsMember(ctx, chatID, target.TelegramID)
+		if err != nil {
+			return zero, ErrUnavailable
+		}
+		if !present {
+			// A definitive departure is independent of the rejected role command.
+			err := membershipTransaction(ctx, m.Access.Pool, func(tx pgx.Tx) error {
+				return deactivateMember(ctx, tx, chatID, target.ID, target.Version, checked, true)
+			})
+			if err != nil {
+				return zero, err
+			}
+			return zero, ErrVersion
+		}
+	}
+	return run()
 }
 
 func (m Manager) setRole(ctx context.Context, tx pgx.Tx, teamID, memberID, role string, version int64, captainsOnly bool) (Member, error) {

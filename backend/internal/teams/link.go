@@ -68,13 +68,13 @@ func (l Link) Apply(ctx context.Context, tx pgx.Tx) (*string, error) {
 		SELECT t.id, u.id, u.name, $4, $4 FROM team t CROSS JOIN app_user u
 		WHERE t.id = $1 AND t.chat_id = $2 AND t.status = 'ACTIVE' AND u.telegram_user_id = $3
 		ON CONFLICT (team_id, user_id) DO UPDATE
-		SET active = true, verified_at = greatest(m.verified_at, $4), updated_at = now(),
+		SET active = true, discovered = false, verified_at = greatest(m.verified_at, $4), updated_at = now(),
 			joined_at = CASE WHEN m.active THEN m.joined_at ELSE $4 END,
 			revoked_version = CASE WHEN m.active THEN m.revoked_version ELSE m.version + 1 END,
 			role_granted_at = CASE WHEN m.active THEN m.role_granted_at END,
 			role = CASE WHEN m.active THEN m.role ELSE 'PLAYER' END,
 			version = CASE WHEN m.active THEN m.version ELSE m.version + 1 END
-		WHERE m.version = $5`,
+		WHERE m.version = $5 OR ($5 = 0 AND m.discovered AND m.active AND m.revoked_version = 0)`,
 		l.teamID, l.chatID, l.telegramID, l.verified, l.version)
 	if err != nil {
 		return nil, ErrUnavailable

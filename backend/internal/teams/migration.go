@@ -194,6 +194,12 @@ func discardEmptySetup(ctx context.Context, tx pgx.Tx, chatID int64) error {
 		if err != nil {
 			return err
 		}
+		// An automatic snapshot is also a setup artifact. A login, role
+		// change, registration or any other reference still vetoes cleanup.
+		if _, err := sub.Exec(ctx, `DELETE FROM team_member WHERE team_id=$1
+			AND discovered AND role='PLAYER' AND version=1 AND member_event_at IS NULL`, team); err != nil {
+			return err
+		}
 		if _, err := sub.Exec(ctx, "DELETE FROM team_member WHERE id=$1", member); err != nil {
 			return err
 		}

@@ -73,6 +73,7 @@ type event struct {
 	Data         string `json:",omitempty"`
 	Answer       string `json:",omitempty"`
 	FirstName    string `json:",omitempty"`
+	MemberName   string `json:",omitempty"`
 }
 
 func (c Client) classify(u update) (string, event) {
@@ -135,6 +136,10 @@ func (c Client) classify(u update) (string, event) {
 			}
 			// A promotion or change of restrictions is not a new membership.
 			if wasPresent, err := m.Old.present(); err == nil && !wasPresent && m.Old.User.ID == m.New.User.ID {
+				e.MemberName = strings.TrimSpace(m.New.User.FirstName + " " + m.New.User.LastName)
+				if strings.ContainsRune(e.MemberName, 0) {
+					e.MemberName = ""
+				}
 				return "join", e
 			}
 		}

@@ -23,6 +23,26 @@ func TestLocalDefaults(t *testing.T) {
 	}
 }
 
+func TestParticipantCredentials(t *testing.T) {
+	hash := strings.Repeat("a", 32)
+	for _, tc := range []struct {
+		id, hash string
+		valid    bool
+	}{
+		{"", "", true}, {"123", hash, true}, {"0", hash, false}, {"2147483648", hash, false},
+		{"", hash, false}, {"123", "", false}, {"123", "sensitive", false},
+	} {
+		env := map[string]string{"DATABASE_URL": "postgres://localhost/test", "TELEGRAM_API_ID": tc.id, "TELEGRAM_API_HASH": tc.hash}
+		cfg, err := Load(func(key string) string { return env[key] })
+		if (err == nil) != tc.valid || err != nil && tc.hash != "" && strings.Contains(err.Error(), tc.hash) {
+			t.Fatal("invalid credential handling or secret in diagnostic")
+		}
+		if tc.valid && (cfg.ExternalDeliveryEnabled || cfg.TelegramAPIHash != tc.hash || tc.id != "" && cfg.TelegramAPIID != 123) {
+			t.Fatal("credentials must not enable delivery")
+		}
+	}
+}
+
 func TestConfig(t *testing.T) {
 	for _, tc := range []struct {
 		name, key, value string

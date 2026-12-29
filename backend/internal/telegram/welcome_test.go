@@ -114,7 +114,7 @@ func TestWelcome(t *testing.T) {
 	// No worker state survives between deliveries.
 	worker := func() Updates {
 		return Updates{Pool: pool, Client: client, MiniAppURL: app, Teams: teams.Connector{
-			Pool: pool, Telegram: client, Now: func() time.Time { return time.Unix(100, 0) },
+			Pool: pool, Telegram: client, ImportBotID: client.BotID, Now: func() time.Time { return time.Unix(100, 0) },
 		}}
 	}
 	check := func(sql string, args ...any) {
@@ -249,6 +249,8 @@ func TestWelcome(t *testing.T) {
 	}
 	expect(winner, setupHints["CONNECTED"])
 	expect(29-winner, staleWelcome)
+	check(`SELECT count(*)=1 AND bool_and(i.bot_id=42 AND i.chat_id=-1 AND t.chat_id=i.chat_id)
+		FROM telegram_participant_import i JOIN team t ON t.id=i.team_id`)
 	process(press(winner, -1, 71, winner-13, a))
 	if got := answers[fmt.Sprintf("q%d", winner)]; len(got) != 2 || got[0] != got[1] {
 		t.Fatalf("duplicate callback: %q", got)
