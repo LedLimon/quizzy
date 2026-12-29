@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
+import type { Schema } from '../src/api/client';
 import { csrfToken, me, mockTelegram } from './telegram';
 import example from '../../contracts/examples/legacy-preview.json' with { type: 'json' };
 import selectedPreview from '../../contracts/examples/preview.json' with { type: 'json' };
@@ -31,6 +32,7 @@ async function setup(page: Page) {
   const existing = structuredClone(example.games[0]);
   const earlier = structuredClone(publications.items[1]);
   const schedule = [existing];
+  let archived: Schema['GameDetail'] | undefined;
   const delivery = structuredClone(published.delivery);
   const settings = {
     city: 'Санкт-Петербург', timeZone: team.timeZone, defaults, providers: [], favoriteOrganizers: [],
@@ -38,6 +40,8 @@ async function setup(page: Page) {
   };
   const writes: { path: string; key: string; body: unknown; method: string }[] = [];
   const ranges: URLSearchParams[] = [];
+  await page.route('**/api/v1/games?view=archive*', route =>
+    route.fulfill({ json: { items: archived ? [archived.game] : [], nextCursor: null } }));
   await page.route('**' + root + '/**', async route => {
     const req = route.request();
     const url = new URL(req.url());
@@ -57,7 +61,7 @@ async function setup(page: Page) {
       }] });
       case '/manage/games':
         ranges.push(url.searchParams);
-        return ok({ items: [...schedule, ...preview.games] });
+        return ok({ items: [...schedule.filter(game => game.gameId !== archived?.game.gameId), ...preview.games] });
       case '/publications':
         return ok({ items: draft.status === 'PUBLISHED' ? [{ ...published, delivery }, earlier] : [earlier] });
       case '/games': {
@@ -69,9 +73,17 @@ async function setup(page: Page) {
       }
       case '/games/' + existing.gameId:
         if (method === 'PATCH') Object.assign(existing.conditions, req.postDataJSON().fields);
-        return ok({ ...detail, game: existing });
-      case '/games/' + existing.gameId + '/cancel':
-        return ok({ ...cancelled, game: { ...cancelled.game, gameId: existing.gameId } });
+        return ok(archived ?? { ...detail, game: existing });
+      case '/games/' + existing.gameId + '/cancel': {
+        const { reason } = req.postDataJSON() as Schema['Cancel'];
+        const archivedDetail = structuredClone(cancelled) as Schema['GameDetail'];
+        archived = { ...archivedDetail, game: {
+          ...archivedDetail.game, gameId: existing.gameId, teamId: team.teamId, teamName: team.teamName,
+          conditions: existing.conditions as Schema['Game']['conditions'], version: existing.version + 1,
+          cancellationReason: reason,
+        } };
+        return ok(archived);
+      }
       case '/schedule/preview': return ok(preview);
       case '/schedule/publish':
         draft.status = 'PUBLISHED';
@@ -569,6 +581,20 @@ test('конфликт двух редакторов требует нового
   });
 });
 
+async function expectArchivedCancellation(page: Page, title: string, reason: string | null) {
+  await button(page, '‹ Все игры').tap();
+  await page.getByRole('button', { name: 'Архив', exact: true }).tap();
+  const card = page.getByRole('article', { name: title, exact: true });
+  await card.getByRole('button', { name: title, exact: true }).tap();
+  await expect(card).toContainText('Игра отменена');
+  await expect(card.getByRole('region', { name: 'Запись на момент отмены' })).toBeVisible();
+  if (reason === null) {
+    await expect(card.locator('.archive-cancellation')).toHaveCount(0);
+  } else {
+    await expect(card.getByText(reason, { exact: true })).toBeVisible();
+  }
+}
+
 test('перенос с уведомлением, отмена только выбранной игры в тот же день', async ({ page }) => {
   const { existing, draft, writes } = await setup(page);
   draft.conditions.startsAt = existing.conditions.startsAt;
@@ -587,13 +613,37 @@ test('перенос с уведомлением, отмена только вы
   expect(writes[0].body).toEqual({ expectedVersion: 4, confirmedStartsAt: '2026-12-22T16:30:00Z', fields: { startsAt: '2026-12-22T17:30:00.000Z' } });
   await button(page, 'Отменить игру').tap();
   await expect(dialog(page)).toContainText('Отменить «60 секунд» в «Север»?');
-  await expect(button(page, 'Подтвердить отмену')).toBeDisabled();
-  await field(page, 'Причина отмены').fill('Площадка закрыта');
+  const reason = '  Площадка закрыта  ';
+  await field(page, 'Причина отмены (необязательно)').fill(reason);
+  expect(writes).toHaveLength(1);
   await button(page, 'Подтвердить отмену').tap();
   await expect(dialog(page)).toContainText('Игра отменена');
   await expect(dialog(page)).toContainText('60 секунд №6');
-  expect(writes[1]).toMatchObject({ path: '/games/' + existing.gameId + '/cancel', body: { expectedVersion: 4, reason: 'Площадка закрыта' } });
+  expect(writes.slice(1)).toEqual([{
+    method: 'POST', path: '/games/' + existing.gameId + '/cancel', key: expect.any(String),
+    body: { expectedVersion: 4, reason },
+  }]);
+  await expectArchivedCancellation(page, existing.conditions.title, reason);
 });
+
+for (const [label, reason] of [['пустое поле', ''], ['только пробелы', '   ']]) {
+  test('отмена без причины · ' + label, async ({ page }) => {
+    const { existing, writes } = await setup(page);
+    await open(page);
+    await button(page, 'Отменить игру').tap();
+    await expect(dialog(page)).toContainText('Отменить «60 секунд» в «Север»?');
+    await field(page, 'Причина отмены (необязательно)').fill(reason);
+    expect(writes).toHaveLength(0);
+    await expect(button(page, 'Подтвердить отмену')).toBeEnabled();
+    await button(page, 'Подтвердить отмену').tap();
+    await expect(dialog(page)).toContainText('Игра отменена');
+    expect(writes).toEqual([{
+      method: 'POST', path: '/games/' + existing.gameId + '/cancel', key: expect.any(String),
+      body: { expectedVersion: 4, reason: null },
+    }]);
+    await expectArchivedCancellation(page, existing.conditions.title, null);
+  });
+}
 
 test('лимит меняется только после подтверждения выбранной даты', async ({ page }) => {
   const { existing, writes } = await setup(page);

@@ -391,12 +391,12 @@ test('после старта назначенный капитан может �
   await expect(dialog(page)).toContainText('Отменить «' + game.conditions.title);
   await expect(button(page, 'Состав')).toHaveCount(0);
   await expect(button(page, 'Условия, лимиты и капитан')).toHaveCount(0);
-  await expect(button(page, 'Подтвердить отмену')).toBeDisabled();
-  await dialog(page).getByLabel('Причина отмены').fill('Площадка закрылась');
+  await expect(button(page, 'Подтвердить отмену')).toBeEnabled();
+  expect(writes).toHaveLength(0);
   await button(page, 'Подтвердить отмену').tap();
   await expect(dialog(page)).toHaveCount(0);
   expect(writes).toMatchObject([{ method: 'POST', path: path + '/cancel',
-    body: { expectedVersion: game.version, reason: 'Площадка закрылась' } }]);
+    body: { expectedVersion: game.version, reason: null } }]);
 });
 
 test('назначение на одну игру и передача без прав на команду', async ({ page }) => {
@@ -718,7 +718,7 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
     const join = old.buttons.find(b => b.callback_data === 'j:' + id.replaceAll('-', ''));
     expect(join).toBeDefined();
     await button(page, 'Отменить игру').tap();
-    await field('Причина отмены').fill('Закрыта площадка');
+    await field('Причина отмены (необязательно)').fill('Закрыта площадка');
     await button(page, 'Подтвердить отмену').tap();
     await expect(dialog(page)).toContainText('Игра отменена');
     await idle();
