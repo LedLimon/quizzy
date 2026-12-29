@@ -3,6 +3,7 @@ import me from '../../../contracts/examples/me.json';
 import { initialForm, readForm } from './form';
 import type { EditorData } from './form';
 import { schedulePeriod, toInstant } from './time';
+import { editionTitle, seriesChoices } from './series';
 
 const data: EditorData = {
   team: { ...me.teams[0], role: 'CAPTAIN' },
@@ -16,6 +17,56 @@ const online = {
   ...initialForm(data), title: 'Кино', startsAt: '2099-12-29T20:00', season: 'Зима 2100',
   format: 'ONLINE' as const, instructions: 'Смотрите ссылку в чате', address: 'Не показывать',
 };
+
+test('заготовки Петербурга не попадают в другие города, а избранное не зависит от регистра', () => {
+  const defaults = { ...data.defaults, showPrice: false, showAddress: false };
+  expect(seriesChoices('Москва', defaults).choices).toHaveLength(0);
+  const starters = seriesChoices('Санкт-Петербург', defaults);
+  const classic = starters.choices.find(c => c.label === 'Квиз, плиз! · Классика')!.game;
+  const game = { ...classic, series: 'КЛАССИКА', captainId: 'бывший-участник', startTime: '15:00' };
+  const { choices } = seriesChoices('СПб', defaults, [game]);
+  expect(choices).toHaveLength(starters.choices.length);
+  expect(choices[0]).toMatchObject({ fromHistory: true, game });
+  const form = initialForm(data, undefined, choices[0].game);
+  expect(form).toMatchObject({
+    clock: '15:00', day: '', captainId: data.team.memberId, joinCreator: false, showPrice: false, showAddress: false,
+  });
+  expect(editionTitle('Игра', '#12.1')).toBe('Игра №12.1');
+});
+
+test('все серии «Квиз, плиз!» дают разные очные черновики после выбора даты', () => {
+  const defaults = { ...data.defaults, minToBook: 2, capacity: 6, showPrice: true, showAddress: true };
+  const { choices, places } = seriesChoices('СПб', defaults);
+  const games = choices.filter(c => c.game.organizer === 'Квиз, плиз!');
+  expect(new Set(games.map(c => c.group)).size).toBe(6);
+  expect(games).toHaveLength(37);
+  expect(new Set(games.map(c => c.label)).size).toBe(games.length);
+  expect(places.filter(v => v.name === 'Токио-City').map(v => v.address)).toEqual([
+    'Невский проспект, 71/1', 'Большой проспект Петроградской стороны, 30',
+  ]);
+  for (const { game, label } of games) {
+    const form = initialForm(data, undefined, game);
+    expect(form).toMatchObject({ title: label, day: '', number: '', organizerUrl: '', organizerLimit: '' });
+    const { fields, errors } = readForm({ ...form, startsAt: '2099-12-29T' + form.clock }, data);
+    expect(errors, label).toEqual({});
+    expect(fields).toMatchObject({
+      series: game.series, league: game.league || null, format: 'OFFLINE', minToBook: 2, capacity: 6,
+      venue: game.venue.name, address: game.venue.address, price: game.price,
+    });
+  }
+});
+
+test('избранное заменяет только совпадающие серию и лигу «Квиз, плиз!»', () => {
+  const defaults = { ...data.defaults, showPrice: true, showAddress: true };
+  const starters = seriesChoices('СПб', defaults).choices;
+  const top = starters.find(c => c.game.series === 'Азарт')!.game;
+  const regular = { ...top, league: '', title: 'Открытый турнир' };
+  const recent = { ...top, league: 'топ-лига', title: 'Финал', startTime: '20:00' };
+  const selected = seriesChoices('СПб', defaults, [regular, recent]).choices.filter(c => c.game.series === 'Азарт');
+  expect(selected.map(c => c.game)).toEqual([regular, recent]);
+  const other = seriesChoices('СПб', defaults, [regular]).choices.filter(c => c.game.series === 'Азарт');
+  expect(other.map(c => c.game)).toEqual([regular, top]);
+});
 
 test('командное время и календарный год не зависят от сезона или зоны браузера', () => {
   const { fields, errors } = readForm(online, data);

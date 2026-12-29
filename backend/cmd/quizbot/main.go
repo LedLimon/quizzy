@@ -11,6 +11,7 @@ import (
 
 	"github.com/LedLimon/quizzy/backend/internal/app"
 	"github.com/LedLimon/quizzy/backend/internal/catalog"
+	"github.com/LedLimon/quizzy/backend/internal/catalog/providers"
 	"github.com/LedLimon/quizzy/backend/internal/config"
 	"github.com/LedLimon/quizzy/backend/internal/diagnostics"
 	"github.com/LedLimon/quizzy/backend/internal/storage"
@@ -28,7 +29,6 @@ func main() {
 }
 
 func run(ctx context.Context, args []string) error {
-	// Register only feeds cleared for scheduled access (docs/providers.md).
 	return runWithCatalog(ctx, args, time.Now)
 }
 
@@ -48,6 +48,12 @@ func runWithCatalog(ctx context.Context, args []string, now func() time.Time, fe
 
 	if args[0] == "migrate" {
 		return storage.Migrate(ctx, pool)
+	}
+	if cfg.ImportSPBEnabled && feeds == nil {
+		feeds, err = providers.SaintPetersburg()
+		if err != nil {
+			return err
+		}
 	}
 	stopMonitor := diagnostics.Start(ctx, pool, cfg.ImportInterval, feeds...)
 	defer stopMonitor()

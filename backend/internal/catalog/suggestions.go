@@ -87,6 +87,50 @@ const similarCards = `ARRAY(
 		to_char(other.starts_at AT TIME ZONE other.time_zone, 'DD.MM.YYYY HH24:MI'), other.time_zone)
 	FROM catalog_event other WHERE other.id=ANY(c.ambiguous_with) ORDER BY other.id)`
 
+type seriesKey struct {
+	organizer, series, league, title string
+}
+
+type publicationHistory struct {
+	events map[string]bool
+	series map[seriesKey]bool
+}
+
+// Different editions share a series or league, even when the title includes
+// the game number. Without either field, only match the same title.
+func seriesOf(organizer, series, league, title string) seriesKey {
+	k := seriesKey{organizer: normalized(organizer), series: normalized(series), league: normalized(league)}
+	if k.series == "" && k.league == "" {
+		k.title = normalized(title)
+	}
+	return k
+}
+
+func publishedFavorites(ctx context.Context, tx pgx.Tx, team string) (publicationHistory, error) {
+	// Both terminal states can only be reached from PUBLISHED. Booking and
+	// attendance are independent of the team's decision to publish a game.
+	rows, err := tx.Query(ctx, `SELECT catalog_event_id, coalesce(details->>'organizer',''),
+ coalesce(details->>'series',''), coalesce(details->>'league',''), title FROM game
+ WHERE team_id=$1 AND status IN ('PUBLISHED','FINISHED','CANCELLED')`, team)
+	if err != nil {
+		return publicationHistory{}, err
+	}
+	history := publicationHistory{events: make(map[string]bool), series: make(map[seriesKey]bool)}
+	var eventID *string
+	var organizer, series, league, title string
+	_, err = pgx.ForEachRow(rows, []any{&eventID, &organizer, &series, &league, &title}, func() error {
+		if eventID != nil {
+			history.events[*eventID] = true
+		}
+		key := seriesOf(organizer, series, league, title)
+		if key.organizer != "" {
+			history.series[key] = true
+		}
+		return nil
+	})
+	return history, err
+}
+
 func List(ctx context.Context, tx pgx.Tx, team string, f Filters, now time.Time) (Suggestions, error) {
 	var result Suggestions
 	var city string
@@ -125,6 +169,10 @@ func List(ctx context.Context, tx pgx.Tx, team string, f Filters, now time.Time)
 	if err != nil {
 		return result, err
 	}
+	published, err := publishedFavorites(ctx, tx, team)
+	if err != nil {
+		return result, err
+	}
 	rows, err = tx.Query(ctx, `SELECT c.id,c.version,c.time_zone,c.data,c.status,c.missing,c.conflicting,
  `+similarCards+`,c.stale OR (SELECT stale_at<=$7 FROM source_event WHERE catalog_event_id=c.id ORDER BY direct DESC,provider LIMIT 1),
  g.id, ARRAY(SELECT DISTINCT u FROM source_event s CROSS JOIN LATERAL
@@ -160,7 +208,9 @@ func List(ctx context.Context, tx pgx.Tx, team string, f Filters, now time.Time)
 				item.SourceURLs = append(item.SourceURLs, u)
 			}
 		}
-		item.Favorite = item.Favorite || matches(organizers, e.Organizer) || matches(leagues, e.League)
+		item.Favorite = item.Favorite || published.events[item.ID] ||
+			published.series[seriesOf(e.Organizer, e.Series, e.League, e.Title)] ||
+			matches(organizers, e.Organizer) || matches(leagues, e.League)
 		item.Conditions = e.conditions()
 		item.Warnings = []string{}
 		if stale {

@@ -28,6 +28,7 @@ type Config struct {
 	MiniAppShortName        string
 	PublicBaseURL           string
 	DefaultTimeZone         *time.Location
+	ImportSPBEnabled        bool
 	ImportInterval          time.Duration
 	ImportHorizonDays       int
 	PinFormat               string
@@ -59,6 +60,10 @@ func Load(getenv func(string) string) (Config, error) {
 	cfg.DefaultTimeZone, err = time.LoadLocation(value("DEFAULT_TIME_ZONE", "Europe/Moscow"))
 	if err != nil || cfg.DefaultTimeZone == time.Local {
 		return Config{}, errors.New("invalid DEFAULT_TIME_ZONE")
+	}
+	cfg.ImportSPBEnabled, err = strconv.ParseBool(value("IMPORT_SPB_ENABLED", strconv.FormatBool(cfg.Env == "production")))
+	if err != nil {
+		return Config{}, errors.New("IMPORT_SPB_ENABLED must be a boolean")
 	}
 	cfg.ImportInterval, err = time.ParseDuration(value("IMPORT_INTERVAL", "3h"))
 	if err != nil || cfg.ImportInterval <= 0 {

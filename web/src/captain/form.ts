@@ -6,6 +6,9 @@ export type EditorData = {
   defaults: Pick<Schema['Defaults'], 'minToBook' | 'capacity' | 'waitlistEnabled' | 'reminders' | 'deadlineMinutesBeforeStart'>;
   members: Schema['Member'][];
   templates: Schema['Template'][];
+  city?: string;
+  history?: Schema['SeriesGame'][];
+  venues?: Schema['TeamVenue'][];
   detail?: Schema['GameDetail'];
 };
 
@@ -13,28 +16,31 @@ function rubles(value?: number | null) {
   return value == null ? '' : String(value / 100);
 }
 
-export function initialForm({ team, defaults, detail }: EditorData, template?: Schema['Template']) {
-  const d = template?.defaults ?? defaults;
+export function initialForm({ team, defaults, detail, members }: EditorData, template?: Schema['Template'], previous?: Schema['SeriesGame']) {
+  const d = previous?.defaults ?? template?.defaults ?? defaults;
   const game = detail?.game;
   const c = game?.conditions;
   const m = detail?.management;
   const reminders = m?.reminders ?? d.reminders;
-  const price = c?.price;
+  const price = c?.price ?? previous?.price;
+  const captain = previous?.captainId && members.some(m => m.memberId === previous.captainId) ? previous.captainId : team.memberId;
   const extra = price?.extra;
   const local = (time?: string | null) => time ? localTime(time, team.timeZone) : '';
   return {
-    templateKey: template?.key ?? '', title: c?.title ?? '',
-    organizer: c?.organizer ?? template?.organizer ?? '', series: c?.series ?? template?.series ?? '',
-    league: c?.league ?? template?.league ?? '', number: c?.number ?? '', season: c?.season ?? '',
+    templateKey: template?.key ?? '', title: c?.title ?? previous?.title ?? '',
+    organizer: c?.organizer ?? previous?.organizer ?? template?.organizer ?? '', series: c?.series ?? previous?.series ?? template?.series ?? '',
+    league: c?.league ?? previous?.league ?? template?.league ?? '', number: c?.number ?? '', season: c?.season ?? previous?.season ?? '',
+    day: '', clock: previous?.startTime ?? '',
     startsAt: local(c?.startsAt), endsAt: local(c?.endsAt), bookingDeadlineAt: local(m?.bookingDeadlineAt),
-    format: c?.format ?? 'OFFLINE', venue: c?.venue ?? '', address: c?.address ?? '',
+    format: c?.format ?? 'OFFLINE', venue: c?.venue ?? previous?.venue.name ?? '', address: c?.address ?? previous?.venue.address ?? '',
     instructions: c?.instructions ?? '', organizerUrl: c?.organizerUrl ?? '',
     unit: price?.unit ?? 'UNKNOWN', amount: rubles(price?.amountKopecks), sourceText: price?.sourceText ?? '',
     kind: extra?.kind ?? '' as const, extraUnit: extra?.unit ?? 'PER_PERSON',
     extraAmount: rubles(extra?.amountKopecks), description: extra?.description ?? '',
     minToBook: String(game?.minToBook ?? d.minToBook), capacity: String(m?.capacity ?? d.capacity),
-    organizerLimit: String(c?.organizerLimit ?? ''), limitCorrectionReason: '',
-    captainId: game ? game.captain?.memberId ?? '' : template?.captainId ?? team.memberId,
+    organizerLimit: String(c?.organizerLimit ?? previous?.organizerLimit ?? ''), limitCorrectionReason: '',
+    captainId: game ? game.captain?.memberId ?? '' : template?.captainId ?? captain,
+    showPrice: previous?.defaults.showPrice, showAddress: previous?.defaults.showAddress,
     joinCreator: false, waitlistEnabled: game?.waitlistEnabled ?? d.waitlistEnabled,
     localTime: reminders.localTime ?? '', dayBefore: reminders.dayBefore,
     twoHoursBefore: reminders.twoHoursBefore, note: game?.note ?? '',
@@ -117,6 +123,7 @@ export function readForm(f: Form, data: EditorData) {
     organizerUrl: text(f.organizerUrl), price, captainId: f.captainId, minToBook, capacity, organizerLimit,
     ...(correction && { limitCorrectionReason: f.limitCorrectionReason.trim() }),
     bookingDeadlineAt, waitlistEnabled: f.waitlistEnabled, note: text(f.note),
+    ...(f.showPrice !== undefined && { showPrice: f.showPrice, showAddress: f.showAddress }),
     reminders: { localTime: text(f.localTime), dayBefore: f.dayBefore, twoHoursBefore: f.twoHoursBefore },
   };
   return { fields, errors };
