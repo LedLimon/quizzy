@@ -28,7 +28,7 @@ type Change struct {
 // cancel registrations. Reopening claims vacancies before releasing the lock.
 func Set(ctx context.Context, tx pgx.Tx, a Actor, gameID string, c Change, now time.Time) error {
 	_, err := tx.Exec(ctx, `
-		UPDATE game SET booking_status=$3, confirmed_seats=$4, booking_updated_by=$5,
+		UPDATE game SET booking_status=$3, confirmed_seats=$4, prebooked=false, booking_updated_by=$5,
 			booking_updated_at=$6, updated_at=$6, version=version+1
 		WHERE team_id=$1 AND id=$2`, a.TeamID, gameID, c.Status, c.Seats, a.MemberID, now)
 	if err != nil {

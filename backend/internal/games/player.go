@@ -187,7 +187,7 @@ func readPlayerGames(ctx context.Context, tx pgx.Tx, actors map[string]actor, f 
 	entries, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (entry, error) {
 		var e entry
 		var name *string
-		if err := row.Scan(append(e.scanFields(), &e.TeamID, &name, &e.confirmedSeats, &e.conflicts)...); err != nil {
+		if err := row.Scan(append(e.scanFields(), &e.TeamID, &name, &e.ConfirmedSeats, &e.conflicts)...); err != nil {
 			return entry{}, err
 		}
 		if name != nil {

@@ -17,6 +17,15 @@ if (post.delivery.review) {
 type Card = operations["getGame"]["responses"][200]["content"]["application/json"];
 type Save = operations["saveResult"]["requestBody"]["content"]["application/json"];
 type Leave = operations["leaveGame"]["parameters"]["query"];
+type Draft = operations["createDraft"]["requestBody"]["content"]["application/json"];
+
+const prebooked: Draft = {
+  fields: {
+    title: "Кино", startsAt: "2026-12-24T17:00:00Z", minToBook: 4, capacity: 8,
+    bookingStatus: "CONFIRMED", confirmedSeats: 6,
+  },
+  joinCreator: false,
+};
 
 declare const card: Card;
 const result = card.game.result;

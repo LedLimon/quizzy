@@ -204,12 +204,6 @@ func (s Service) createDraft(ctx context.Context, tx pgx.Tx, a actor, body []byt
 	if err != nil {
 		return Detail{}, err
 	}
-	if _, supplied := updates["capacity"]; !supplied && d.OrganizerLimit != nil && *d.OrganizerLimit < d.Capacity {
-		d.Capacity = *d.OrganizerLimit
-		if _, supplied := updates["minToBook"]; !supplied {
-			d.MinToBook = min(d.MinToBook, d.Capacity)
-		}
-	}
 	if _, supplied := updates["bookingDeadlineAt"]; !supplied && fallback.DeadlineMinutesBeforeStart != nil {
 		if *fallback.DeadlineMinutesBeforeStart < 1 || *fallback.DeadlineMinutesBeforeStart > int((1<<63-1)/time.Minute) {
 			return Detail{}, invalidField("fields.bookingDeadlineAt", "Проверь срок подачи заявки в шаблоне")
@@ -233,11 +227,17 @@ func (s Service) createDraft(ctx context.Context, tx pgx.Tx, a actor, body []byt
 	if input.JoinCreator {
 		d.JoinCreatorID = &a.memberID
 	}
-	if err := d.insert(ctx, tx, s.Access.Now()); err != nil {
+	now := s.Access.Now()
+	if err := d.insert(ctx, tx, now); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Detail{}, ErrState
 		}
 		return Detail{}, err
+	}
+	if d.BookingStatus == "CONFIRMED" {
+		if err := d.saveDraftBooking(ctx, tx, a, now); err != nil {
+			return Detail{}, err
+		}
 	}
 	if hasEvent {
 		if _, err := tx.Exec(ctx, `INSERT INTO game_source_snapshot(game_id,original_version,accepted_version,accepted_data,overrides)
@@ -248,7 +248,7 @@ func (s Service) createDraft(ctx context.Context, tx pgx.Tx, a actor, body []byt
 	if err := audit(ctx, tx, a, d, "GAME_DRAFT_CREATED", map[string]any{"version": d.Version}); err != nil {
 		return Detail{}, err
 	}
-	return d.detail(a), nil
+	return d.managedDetail(ctx, tx, a, now)
 }
 
 func (s Service) GetManagedGame(ctx context.Context, teamID, gameID string, caller identity.Actor) (Detail, error) {
@@ -403,6 +403,11 @@ func (s Service) applyEdit(ctx context.Context, tx pgx.Tx, a actor, d draft, fie
 	}
 	if err := d.update(ctx, tx, timingChanged, assignedAt); err != nil {
 		return Detail{}, err
+	}
+	if slices.Contains(changed, "bookingStatus") || slices.Contains(changed, "confirmedSeats") {
+		if err := d.saveDraftBooking(ctx, tx, a, now); err != nil {
+			return Detail{}, err
+		}
 	}
 	if assignedAt != nil {
 		// Open tasks may have been routed to an administrator during a

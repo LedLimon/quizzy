@@ -161,7 +161,6 @@ func parseBatch(body []byte, publish bool) (draftBatch, error) {
 type scheduledGame struct {
 	draft
 	catalogVersion int64
-	confirmedSeats *int
 	creatorSeat    *roster.CreatorSeat
 }
 
@@ -186,7 +185,7 @@ func readSchedule(ctx context.Context, tx pgx.Tx, teamID string, ids []string, p
 		var g scheduledGame
 		var name *string
 		g.TeamID = teamID
-		err := row.Scan(append(g.scanFields(), &g.confirmedSeats, &g.ShowPrice, &g.ShowAddress, &g.JoinCreatorID, &name)...)
+		err := row.Scan(append(g.scanFields(), &g.ConfirmedSeats, &g.ShowPrice, &g.ShowAddress, &g.JoinCreatorID, &name)...)
 		if name != nil && g.CaptainID != nil {
 			g.Captain = &Person{MemberID: *g.CaptainID, DisplayName: *name}
 		}
@@ -262,7 +261,7 @@ func (s Service) prepareSchedule(ctx context.Context, tx pgx.Tx, a actor, batch 
 		return Preview{}, ErrVersion
 	}
 	for _, g := range games {
-		if g.BookingStatus == "DECLINED" {
+		if g.BookingStatus != "NOT_REQUESTED" && g.BookingStatus != "CONFIRMED" {
 			return Preview{}, invalidField("drafts", "Проверь статус брони перед публикацией")
 		}
 		if err := g.validate(g.TimeZone); err != nil {
@@ -316,7 +315,7 @@ func scheduleVersion(a actor, start time.Time, format telegram.PinFormat, games 
 	}
 	for _, g := range games {
 		if err := encode.Encode([]any{g.ID, g.Status, g.Version, g.TimeZone, g.draftFields,
-			g.BookingStatus, g.confirmedSeats, g.JoinCreatorID, g.Captain != nil, g.catalogVersion}); err != nil {
+			g.JoinCreatorID, g.Captain != nil, g.catalogVersion}); err != nil {
 			return "", err
 		}
 	}

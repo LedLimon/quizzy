@@ -29,6 +29,7 @@ func newDraft(ctx context.Context, tx pgx.Tx, a actor, templateKey *string) (dra
 		return draft{}, defaults{}, err
 	}
 	d := draft{TeamID: a.teamID, TimeZone: a.timeZone}
+	d.BookingStatus = "NOT_REQUESTED"
 	d.CaptainID = &a.memberID
 	d.Format = "UNKNOWN"
 	d.Price.Unit = "UNKNOWN"
@@ -110,7 +111,7 @@ func listManagedGames(ctx context.Context, tx pgx.Tx, a actor, from, to *time.Ti
 	entries, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (scheduledGame, error) {
 		d := scheduledGame{draft: draft{TeamID: a.teamID}}
 		var name *string
-		if err := row.Scan(append(d.scanFields(), &name, &d.confirmedSeats)...); err != nil {
+		if err := row.Scan(append(d.scanFields(), &name, &d.ConfirmedSeats)...); err != nil {
 			return scheduledGame{}, err
 		}
 		d.normalizeInstants()
@@ -165,11 +166,20 @@ func (d *draft) insert(ctx context.Context, tx pgx.Tx, assignedAt time.Time) err
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
 			coalesce($21,(SELECT city FROM team WHERE id = $1)), $19, $20,$22)
 		ON CONFLICT (team_id,catalog_event_id) WHERE catalog_event_id IS NOT NULL AND status IN ('DRAFT','PUBLISHED') DO NOTHING
-		RETURNING id, status, booking_status, version, roster_version, timing_version, city`,
+		RETURNING id, status, version, roster_version, timing_version, city`,
 		d.TeamID, d.CaptainID, d.JoinCreatorID, d.Title, d.StartsAt, d.EndsAt, d.TimeZone,
 		d.Description, d.OrganizerLimit, d.LimitCorrectionReason, d.Note, d.MinToBook, d.Capacity,
 		d.WaitlistEnabled, d.Reminders, d.BookingDeadlineAt, d.ShowPrice, d.ShowAddress, d.captainMemberVersion, assignedAt, d.City, d.CatalogEventID).
-		Scan(&d.ID, &d.Status, &d.BookingStatus, &d.Version, &d.RosterVersion, &d.TimingVersion, &d.City)
+		Scan(&d.ID, &d.Status, &d.Version, &d.RosterVersion, &d.TimingVersion, &d.City)
+}
+
+// Draft changes share the game's transaction and version. Do not reconcile
+// the roster or open captain tasks before the first publication.
+func (d draft) saveDraftBooking(ctx context.Context, tx pgx.Tx, a actor, now time.Time) error {
+	_, err := tx.Exec(ctx, `UPDATE game SET booking_status=$3, confirmed_seats=$4,
+		prebooked=($3='CONFIRMED'), booking_updated_by=$5, booking_updated_at=$6
+		WHERE team_id=$1 AND id=$2 AND status='DRAFT'`, d.TeamID, d.ID, d.BookingStatus, d.ConfirmedSeats, a.memberID, now)
+	return err
 }
 
 func (d *draft) update(ctx context.Context, tx pgx.Tx, timingChanged bool, assignedAt *time.Time) error {

@@ -1,0 +1,15 @@
+{
+  "fields": {
+    "title": "Кино",
+    "startsAt": "2026-12-24T17:00:00Z",
+    "format": "OFFLINE",
+    "venue": "Кафе",
+    "address": "Санкт-Петербург, улица Примерная, 1",
+    "minToBook": 4,
+    "capacity": 8,
+    "bookingStatus": "CONFIRMED",
+    "confirmedSeats": 6,
+    "waitlistEnabled": true
+  },
+  "joinCreator": false
+}
