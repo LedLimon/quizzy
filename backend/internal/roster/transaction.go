@@ -16,8 +16,9 @@ import (
 
 type game struct {
 	queue.Game
-	memberID string
-	chatID   int64
+	memberID  string
+	chatID    int64
+	canManage bool
 }
 
 func lookup(err error) error {
@@ -60,7 +61,8 @@ func (s Service) lock(ctx context.Context, tx pgx.Tx, cmd Command, m teams.Membe
 			return nil, err
 		}
 	}
-	if manual && !assigned && !manager {
+	g.canManage = assigned || manager
+	if manual && !g.canManage {
 		return nil, teams.ErrRoleRequired
 	}
 	return g, nil

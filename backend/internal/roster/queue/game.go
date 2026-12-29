@@ -41,7 +41,8 @@ type Game struct {
 	OrganizerLimit    *int
 	NextSeq, Version  int64
 	Action, Reason    string
-	held              int // subset of WAITLIST, never part of MainCount
+	OfferID           string // invitation resolved by this command
+	held              int    // subset of WAITLIST, never part of MainCount
 	offered           []offer
 	promoted          []promotion
 }

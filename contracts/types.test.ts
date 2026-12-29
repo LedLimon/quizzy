@@ -28,6 +28,16 @@ const prebooked: Draft = {
 };
 
 declare const card: Card;
+type Offer = operations["listSeatOffers"]["responses"][200]["content"]["application/json"]["items"][number];
+type Answer = operations["answerSeatOffer"]["requestBody"]["content"]["application/json"];
+declare const offer: Offer;
+const offerPath: operations["passSeatOffer"]["parameters"]["path"] = {
+  teamId: card.game.teamId, gameId: card.game.gameId, offerId: offer.offerId,
+};
+const accept: Answer = { answer: "ACCEPT" };
+// @ts-expect-error Passing requires a separate captain operation.
+const passAsPlayer: Answer = { answer: "PASS" };
+
 const result = card.game.result;
 const save: Save = {
   expectedVersion: result?.version ?? 0,

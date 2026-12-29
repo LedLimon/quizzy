@@ -264,7 +264,8 @@ paths:
       description: >-
         Общий сервис с ботом под блокировкой игры. Повторный вход возвращает активную запись. Версия
         состава не требуется. При полном составе и выключенном резерве 409 GAME_FULL, иначе очередь
-        FIFO с автоматическим продвижением до старта.
+        FIFO. За сутки и раньше переход автоматический, в последние сутки место удерживается до
+        ответа или решения капитана. Обычная и ручная запись не занимают предложенные места.
       parameters:
         - {$ref: '#/components/parameters/IdempotencyKey'}
         - {$ref: '#/components/parameters/CsrfToken'}
@@ -298,7 +299,8 @@ paths:
         а также изменение предупреждения при доступном выходе дают 409 STALE_REGISTRATION.
         Чужой ID даёт 404. После обрыва связи перечитать карточку. Повтор с исходным ключом допустим
         только при тех же ожиданиях. При изменениях нужно новое действие игрока с новым ключом,
-        при warnBeforeLeave также явное подтверждение выхода.
+        при warnBeforeLeave также явное подтверждение выхода. Выход из WAITLIST закрывает
+        приглашение этой регистрации и распределяет место так же, как отказ.
       parameters:
         - {$ref: '#/components/parameters/IdempotencyKey'}
         - {$ref: '#/components/parameters/CsrfToken'}
@@ -321,6 +323,111 @@ paths:
               schema: {$ref: '#/components/schemas/RegistrationChange'}
               examples:
                 left: {externalValue: './examples/left.json'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /teams/{teamId}/games/{gameId}/seat-offers:
+    parameters:
+      - {$ref: '#/components/parameters/teamId'}
+      - {$ref: '#/components/parameters/gameId'}
+    get:
+      operationId: listSeatOffers
+      summary: Посмотреть, кому предложены места из резерва
+      description: >-
+        Капитан игры, CAPTAIN и ADMIN видят все действующие приглашения в порядке очереди.
+        Остальные участники видят только те, на которые могут ответить. Адресат остаётся
+        в WAITLIST. Таймера нет, для продолжения ожидания ничего делать не нужно.
+        При старте или отмене список пуст, состав и очередь сохраняются.
+      responses:
+        '200':
+          description: Приглашения и текущие права пользователя
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SeatOffers'}
+              examples:
+                seat-offers: {externalValue: './examples/seat-offers.json'}
+                no-offers: {externalValue: './examples/no-offers.json'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /teams/{teamId}/games/{gameId}/seat-offers/{offerId}/answer:
+    parameters:
+      - {$ref: '#/components/parameters/teamId'}
+      - {$ref: '#/components/parameters/gameId'}
+      - {$ref: '#/components/parameters/offerId'}
+    post:
+      operationId: answerSeatOffer
+      summary: Принять или отклонить конкретное приглашение
+      description: >-
+        Игрок отвечает за себя. За легионера отвечает пригласивший, а если он не указан —
+        действующий капитан игры. Права проверяются под блокировкой игры. Чужой ответ даёт
+        403 ROLE_REQUIRED. ACCEPT переводит только предложенную регистрацию в MAIN, сохраняя ID.
+        DECLINE переводит её в LEFT и распределяет место как при passSeatOffer.
+        При отказе площадки или нехватке подтверждённых мест для этого номера очереди
+        доступен отказ, согласие возвращает 409 SIGNUP_CLOSED без потери приглашения.
+        После старта или отмены новый ответ даёт 409 SIGNUP_CLOSED, после решения по тому же
+        приглашению — 409 STALE_OFFER. Повтор с исходным ключом и тем же ответом идемпотентен.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CsrfToken'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SeatOfferAnswer'}
+            examples:
+              accept-offer: {externalValue: './examples/accept-offer.json'}
+              decline-offer: {externalValue: './examples/decline-offer.json'}
+      responses:
+        '200':
+          description: Регистрация после ответа и актуальные счётчики
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RegistrationChange'}
+              examples:
+                offer-accepted: {externalValue: './examples/offer-accepted.json'}
+                offer-declined: {externalValue: './examples/offer-declined.json'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /teams/{teamId}/games/{gameId}/seat-offers/{offerId}/pass:
+    parameters:
+      - {$ref: '#/components/parameters/teamId'}
+      - {$ref: '#/components/parameters/gameId'}
+      - {$ref: '#/components/parameters/offerId'}
+    post:
+      operationId: passSeatOffer
+      summary: Закрыть приглашение и передать место дальше
+      description: >-
+        Капитан игры, CAPTAIN или ADMIN. Запрос без тела. Приглашённый выходит из резерва
+        (LEFT). При открытом наборе сервер сразу выбирает первого ожидающего без приглашения.
+        В последние сутки ему предлагается место, за сутки и раньше он переходит в состав.
+        При пустой очереди доступна обычная запись. Другие приглашения сохраняются.
+        При одновременном ответе успешно только первое решение под блокировкой игры.
+        Второе получает 409 STALE_OFFER. При старте или отмене — 409 SIGNUP_CLOSED.
+        После изменения перечитайте listSeatOffers.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CsrfToken'}
+      responses:
+        '200':
+          description: Закрытая регистрация и счётчики после распределения
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RegistrationChange'}
+              examples:
+                offer-passed: {externalValue: './examples/offer-passed.json'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
@@ -995,6 +1102,12 @@ components:
       required: true
       description: Токен текущей сессии из ответа на вход
       schema: {type: string, minLength: 1}
+    offerId:
+      in: path
+      name: offerId
+      required: true
+      description: UUID предложения места из listSeatOffers. При повторной записи приглашение всегда новое.
+      schema: {$ref: '#/components/schemas/Id'}
     RegistrationId:
       name: registrationId
       in: query
@@ -1112,10 +1225,11 @@ components:
               - {$ref: '#/components/schemas/Error'}
               - type: object
                 properties:
-                  code: {type: string, enum: [GAME_FULL, SIGNUP_CLOSED, LEAVE_REQUIRES_CAPTAIN, VERSION_CONFLICT, CAPACITY_BELOW_ROSTER, WAITLIST_NOT_EMPTY, STALE_REGISTRATION, IDEMPOTENCY_CONFLICT, PIN_TOO_LARGE, LAST_ADMIN, INVALID_STATE]}
+                  code: {type: string, enum: [GAME_FULL, SIGNUP_CLOSED, LEAVE_REQUIRES_CAPTAIN, VERSION_CONFLICT, CAPACITY_BELOW_ROSTER, WAITLIST_NOT_EMPTY, STALE_REGISTRATION, STALE_OFFER, IDEMPOTENCY_CONFLICT, PIN_TOO_LARGE, LAST_ADMIN, INVALID_STATE]}
           examples:
             conflict: {externalValue: './examples/conflict.json'}
             stale-leave: {externalValue: './examples/stale-leave.json'}
+            stale-offer: {externalValue: './examples/stale-offer.json'}
             leave-requires-captain: {externalValue: './examples/leave-requires-captain.json'}
     Invalid:
       description: Исправить указанные поля
@@ -1338,6 +1452,36 @@ components:
             registrationId: {$ref: '#/components/schemas/Id'}
             status: {type: string, enum: [MAIN, LEFT]}
             position: {type: 'null'}
+    SeatOffer:
+      description: >-
+        Имя легионера передаётся текстом, у игрока guestName равен null. responsibleId — ID
+        участника команды. Если капитан не назначен и пригласившего нет или пригласивший
+        выбыл из чата, оба поля ответственного равны null. Капитан может передать место.
+      type: object
+      additionalProperties: false
+      required: [offerId, registrationId, offeredAt, guestName, responsibleId, responsibleName, canRespond, canAccept, canPass]
+      properties:
+        offerId: {$ref: '#/components/schemas/Id'}
+        registrationId: {$ref: '#/components/schemas/Id'}
+        offeredAt: {$ref: '#/components/schemas/Instant'}
+        guestName: {type: [string, 'null'], minLength: 1}
+        responsibleId: {anyOf: [{$ref: '#/components/schemas/Id'}, {type: 'null'}]}
+        responsibleName: {type: [string, 'null']}
+        canRespond: {type: boolean, description: Текущий пользователь отвечает за эту запись и может отказаться}
+        canAccept: {type: boolean, description: Пользователь может подтвердить место с учётом брони и очереди}
+        canPass: {type: boolean, description: Пользователь может передать место следующему}
+    SeatOffers:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/SeatOffer'}}
+    SeatOfferAnswer:
+      type: object
+      additionalProperties: false
+      required: [answer]
+      properties:
+        answer: {type: string, enum: [ACCEPT, DECLINE]}
     RegistrationChange:
       description: >-
         При выходе вернуть снятую запись LEFT и счётчики после всех продвижений.
