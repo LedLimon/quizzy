@@ -55,7 +55,7 @@ func TestPinCoverBudgetAndLabels(t *testing.T) {
 		}
 	}
 	first := &schedule.Games[0]
-	first.Main, first.Reserve = nil, nil
+	first.Main, first.Reserve, first.AvailableSeats = nil, nil, first.Capacity
 	schedule.Games[50].Icon = ""
 	schedule.Games[50].Organizer = "Squiz"
 	payload := mustRenderPin(t, schedule, PinRich)

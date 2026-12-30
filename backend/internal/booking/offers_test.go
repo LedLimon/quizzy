@@ -25,7 +25,7 @@ func TestThresholdLateReopening(t *testing.T) {
 	// Only the confirmed fourth seat is available. The offer must not
 	// satisfy the minimum or change the price for the three players.
 	d := f.set(t, id, 5, "CONFIRMED", "4")
-	if d.Game.Roster != (games.Roster{MainCount: 3, Capacity: 4, WaitingCount: 3}) ||
+	if d.Game.Roster != (games.Roster{MainCount: 3, Capacity: 4, WaitingCount: 3, CanWaitlist: true}) ||
 		d.Game.RosterVersion != 9 || d.Game.Estimate == nil || d.Game.Estimate.GamePerPersonKopecks == nil ||
 		*d.Game.Estimate.GamePerPersonKopecks != 70000 {
 		t.Fatalf("reopened roster: %+v", d.Game)
