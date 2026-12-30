@@ -192,12 +192,13 @@ func TestTeamSuggestions(t *testing.T) {
 	if len(list.Items) != 1 || list.Items[0].Favorite {
 		t.Fatalf("another team's publication: %+v", list.Items)
 	}
-	tasks := func() []booking.Task {
+	sourceTasks := func(session identity.Session, team string) []booking.Task {
 		t.Helper()
 		var response struct{ Items []booking.Task }
-		call(dima, "GET", north+"/tasks", "", 200, &response)
+		call(session, "GET", team+"/tasks", "", 200, &response)
 		return slices.DeleteFunc(response.Items, func(t booking.Task) bool { return t.SourceChange == nil })
 	}
+	tasks := func() []booking.Task { return sourceTasks(dima, north) }
 	task := func(kind string) booking.Task {
 		t.Helper()
 		items := tasks()
@@ -279,11 +280,37 @@ func TestTeamSuggestions(t *testing.T) {
 	if len(tasks()) != 0 {
 		t.Fatal("missing after recovery")
 	}
+	call(eva, "POST", bridges+"/schedule/preview", "{"+foreignBatch+"}", 200, &foreignPreview)
+	call(eva, "POST", bridges+"/schedule/publish", "{"+foreignBatch+`,"expectedPreviewVersion":"`+foreignPreview.PreviewVersion+`"}`, 200, nil)
 	feed.code = "other"
 	similar := event
 	similar.StartsAt = similar.StartsAt.Add(time.Hour)
 	run(similar)
 	task("POSSIBLE_DUPLICATE")
+	feed.code = "club60"
+	event.Venue = "Третий зал"
+	run(event, other)
+	duplicate := task("POSSIBLE_DUPLICATE")
+	feed.code = "other"
+	similar.Organizer, similar.League = "Другой клуб", "Музыка"
+	run(similar)
+	// Only the other card changed in this run. Both captains must see the
+	// pending move against their own baseline, with the old decision expired.
+	for _, items := range [][]booking.Task{tasks(), sourceTasks(eva, bridges)} {
+		if len(items) != 1 || items[0].Kind != "SOURCE_CHANGED" || !slices.Contains(items[0].Decisions, "ACCEPT_SOURCE") ||
+			!strings.Contains(string(items[0].SourceChange), "Третий зал") {
+			t.Fatalf("after clarification: %+v", items)
+		}
+	}
+	call(dima, "POST", north+path, decision(duplicate, "REJECT"), 409, nil)
+	check(`SELECT count(*)=2 AND bool_and(g.catalog_event_id=$1 AND g.status='PUBLISHED' AND
+		(SELECT count(*) FROM registration WHERE game_id=g.id AND status='MAIN')=1 AND
+		CASE WHEN g.team_id=$2 THEN g.details->>'venue'='Новый зал' AND g.capacity=5 AND b.overrides ? 'price'
+		ELSE g.details->>'venue'='Кафе' AND g.title='Своя игра' AND g.capacity=4 AND b.overrides ? 'title' END)
+		FROM game g JOIN game_source_snapshot b ON b.game_id=g.id`, id, testutil.North)
+	run(event)
+	task("POSSIBLE_DUPLICATE")
+	check(`SELECT count(DISTINCT catalog_event_id)=2 FROM source_event WHERE external_key='7'`)
 	feed.code = "club60"
 	event.Cancelled = true
 	run(event, other)
@@ -297,6 +324,9 @@ func TestTeamSuggestions(t *testing.T) {
 	event.Cancelled = false
 	event.Venue = "Закрыто"
 	run(event, other)
+	feed.code = "other"
+	run(similar)
+	feed.code = "club60"
 	if len(tasks()) != 0 {
 		t.Fatal("reopened archived game")
 	}

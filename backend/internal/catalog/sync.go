@@ -206,7 +206,7 @@ func (r importRun) apply(ctx context.Context, tx pgx.Tx, b ImportBatch, now time
 		}
 		problems += int(tag.RowsAffected())
 	}
-	if err := r.refresh(ctx, tx, now); err != nil {
+	if err := r.refresh(ctx, tx, now, status == "OK"); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `UPDATE import_run SET status=$2,finished_at=$3,found=$4,changed=$5,
