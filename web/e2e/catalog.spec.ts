@@ -383,7 +383,7 @@ async function setup(page: Page) {
     source(52, 'Кино', { address: null }),
     { ...source(53, 'Музыка', { organizer: 'Синтетика' }), favorite: true },
     source(54, 'Наука'),
-    { ...source(55, 'Пропавшая игра'), status: 'CHECK_REQUIRED' },
+    { ...source(55, 'Пропавшая игра'), status: 'CHECK_REQUIRED', warnings: ['Игра пропала из афиши.'] },
     { ...already, conditions: { ...already.conditions, title: 'Уже выбранная игра', startsAt: base.conditions.startsAt } },
   ];
   catalog.sources[1].status = 'FAILED';
@@ -549,12 +549,31 @@ test('границы поиска и выбор другой лиги после
   await expect(field(page, 'Лига')).toHaveValue('Вечерняя лига');
 });
 
+test('частичная афиша позволяет выбрать проверенную игру и объясняет ошибку другой', async ({ page }) => {
+  const { catalog, writes } = await setup(page);
+  catalog.sources[0].status = 'PARTIAL';
+  catalog.sources[0].warnings = ['missing start time'];
+  const warning = 'Не удалось подтвердить цену игры.';
+  catalog.items = [catalog.items[0], { ...catalog.items[1], status: 'CHECK_REQUIRED', warnings: [warning] }];
+  await button(page, '＋ Игра').tap();
+  await button(page, 'Найти игры').tap();
+  const blocked = dialog(page).getByRole('article').filter({ hasText: 'Музыка' });
+  await expect(blocked).toContainText(warning);
+  await expect(blocked).not.toContainText('пропала');
+  await expect(blocked).toContainText('вручную');
+  await expect(blocked.getByRole('checkbox')).toHaveCount(0);
+  await expect(dialog(page)).not.toContainText('missing start time');
+  await field(page, 'Выбрать «Кино»').check();
+  await button(page, /Добавить в черновики/).tap();
+  await expect.poll(() => writes.map(w => w.body.catalogEventId)).toEqual([id(52)]);
+});
+
 test('фильтры, три игры из каталога, дубль, правка и общий выпуск с ручной игрой', async ({ page }) => {
   const { queries, writes, games } = await setup(page);
   await button(page, '＋ Игра').tap();
   await button(page, 'Найти игры').tap();
   await expect(dialog(page).getByRole('heading', { name: 'Найти игры' })).toBeVisible();
-  await expect(dialog(page)).toContainText('Карточка пропала из афиши');
+  await expect(dialog(page)).toContainText('Игра пропала из афиши.');
   await expect(dialog(page).getByRole('link', { name: /Афиша Петербурга на FindQuiz/ })).toHaveCount(0);
   await expect(dialog(page).getByRole('article').first().getByRole('link')).toHaveAttribute('href', 'https://example.org/quiz/6');
   await expect(dialog(page)).toContainText('Заполните поля · адрес');

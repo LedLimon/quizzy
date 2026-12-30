@@ -143,6 +143,31 @@ func TestTeamSuggestions(t *testing.T) {
 	if len(list.Items) != 1 || list.Items[0].ID != id {
 		t.Fatal(list)
 	}
+	// A broken second row must not invalidate a captain's earlier selection.
+	broken := other
+	broken.StartsAt = time.Time{}
+	run(event, broken)
+	check(`SELECT status='PARTIAL' AND found=1 AND changed=0 AND problems=1
+		AND warnings='["missing start time"]' FROM import_run ORDER BY started_at DESC LIMIT 1`)
+	check(`SELECT count(*)=2 AND bool_and(NOT missing AND status<>'CANCELLED') FROM catalog_event`)
+	call(dima, "GET", north+"/catalog", "", 200, &list)
+	if len(list.Items) != 2 || list.Items[0].ID != id || list.Items[0].Status != "ACTIVE" ||
+		list.Items[0].Version != 1 || len(list.Items[0].Warnings) != 0 || list.Sources[0].Status != "PARTIAL" {
+		t.Fatalf("valid game in partial schedule: %+v", list)
+	}
+	checkBlocked := func(item catalog.Suggestion, warning string) {
+		t.Helper()
+		if item.Status != "CHECK_REQUIRED" || !slices.Equal(item.Warnings, []string{warning}) {
+			t.Fatalf("review: %+v", item)
+		}
+		var problem struct{ Code, Message string }
+		body := fmt.Sprintf(`{"catalogEventId":%q,"catalogVersion":%d,"fields":{},"joinCreator":false}`, item.ID, item.Version)
+		call(dima, "POST", north+"/games", body, 409, &problem)
+		if problem.Code != "INVALID_STATE" || problem.Message != warning {
+			t.Fatalf("selection: %+v", problem)
+		}
+	}
+	checkBlocked(list.Items[1], "Не удалось подтвердить условия этой игры в афише.")
 	body := fmt.Sprintf(`{"catalogEventId":%q,"catalogVersion":1,"fields":{},"joinCreator":true}`, id)
 	call(dima, "POST", north+"/games", strings.Replace(body, "Version\":1", "Version\":2", 1), 409, nil)
 	call(dima, "POST", north+"/games", strings.Replace(body, "{}", `{"organizerLimit":8}`, 1), 422, nil)
@@ -157,6 +182,20 @@ func TestTeamSuggestions(t *testing.T) {
 		t.Fatal(again.Body)
 	}
 	call(dima, "POST", north+"/games", body, 409, nil)
+	run(event, other)
+	check(`SELECT status='OK' AND found=2 AND changed=0 AND problems=0 FROM import_run ORDER BY started_at DESC LIMIT 1`)
+	check(`SELECT count(*)=2 AND bool_and(status='ACTIVE') FROM catalog_event`)
+	check(`SELECT count(*)=2 FROM source_event_version`)
+	call(dima, "GET", north+"/catalog", "", 200, &list)
+	if len(list.Items) != 2 || len(list.Items[1].Warnings) != 0 || list.Items[0].Version != 1 {
+		t.Fatalf("recovered schedule: %+v", list)
+	}
+	broken = other
+	broken.Price = catalog.Price{Unit: "PER_PERSON", AmountKopecks: new(int64(-1))}
+	run(event, broken)
+	call(dima, "GET", north+"/catalog", "", 200, &list)
+	checkBlocked(list.Items[1], "Не удалось подтвердить цену игры.")
+	run(event, other)
 	game := north + "/games/" + d.Game.ID
 	call(dima, "GET", north+"/catalog", "", 200, &list)
 	if list.Items[0].SelectedGameID == nil || *list.Items[0].SelectedGameID != d.Game.ID {

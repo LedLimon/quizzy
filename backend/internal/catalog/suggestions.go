@@ -87,6 +87,54 @@ const similarCards = `ARRAY(
 		to_char(other.starts_at AT TIME ZONE other.time_zone, 'DD.MM.YYYY HH24:MI'), other.time_zone)
 	FROM catalog_event other WHERE other.id=ANY(c.ambiguous_with) ORDER BY other.id)`
 
+// Use the same source as refresh, even when a team filtered by an aggregator.
+const preferredSource = ` CROSS JOIN LATERAL (
+	SELECT stale_at,review_reason FROM source_event WHERE catalog_event_id=c.id
+	ORDER BY direct DESC,provider LIMIT 1) preferred `
+
+const reviewColumns = `c.status,c.missing,c.conflicting,` + similarCards + `,
+	c.stale,preferred.stale_at,preferred.review_reason`
+
+type cardReview struct {
+	status, reason              string
+	missing, conflicting, stale bool
+	ambiguous                   []string
+	staleAt                     time.Time
+}
+
+func (r cardReview) availability(start, now time.Time) (string, []string) {
+	warnings := []string{}
+	if !start.After(now) {
+		warnings = append(warnings, "Время начала игры уже прошло.")
+	}
+	switch r.reason {
+	case "SCHEDULE":
+		warnings = append(warnings, "Не удалось распознать афишу. Показаны сохранённые данные.")
+	case "PRICE":
+		warnings = append(warnings, "Не удалось подтвердить цену игры.")
+	case "DETAILS":
+		warnings = append(warnings, "Не удалось подтвердить условия этой игры в афише.")
+	case "UNVERIFIED":
+		warnings = append(warnings, "Игра сохранена из неполной афиши. Условия не проверены.")
+	}
+	if r.stale || !r.staleAt.After(now) {
+		warnings = append(warnings, "Данные устарели.")
+	}
+	if r.missing {
+		warnings = append(warnings, "Игра пропала из афиши.")
+	}
+	for _, other := range r.ambiguous {
+		warnings = append(warnings, "Возможное совпадение с другой игрой: "+other)
+	}
+	if r.conflicting {
+		warnings = append(warnings, "Источники расходятся в условиях игры.")
+	}
+	if r.status == "ACTIVE" && len(warnings) > 0 {
+		r.status = "CHECK_REQUIRED"
+	}
+	return r.status, warnings
+}
+
 type seriesKey struct {
 	organizer, series, league, title string
 }
@@ -173,16 +221,15 @@ func List(ctx context.Context, tx pgx.Tx, team string, f Filters, now time.Time)
 	if err != nil {
 		return result, err
 	}
-	rows, err = tx.Query(ctx, `SELECT c.id,c.version,c.time_zone,c.data,c.status,c.missing,c.conflicting,
- `+similarCards+`,c.stale OR (SELECT stale_at<=$7 FROM source_event WHERE catalog_event_id=c.id ORDER BY direct DESC,provider LIMIT 1),
+	rows, err = tx.Query(ctx, `SELECT c.id,c.version,c.time_zone,c.data,`+reviewColumns+`,
  g.id, ARRAY(SELECT DISTINCT u FROM source_event s CROSS JOIN LATERAL
  (SELECT s.data->>'EventURL' u UNION ALL SELECT s.data->>'RegistrationURL'
  UNION ALL SELECT src->>'URL' FROM jsonb_array_elements(s.sources) src) urls
  WHERE s.catalog_event_id=c.id AND u IS NOT NULL ORDER BY u),
  EXISTS(SELECT FROM quiz_template q WHERE q.team_id=$1 AND q.favorite AND `+templateMatch+`)
- FROM catalog_event c LEFT JOIN game g ON g.catalog_event_id=c.id AND g.team_id=$1 AND g.status IN ('DRAFT','PUBLISHED')
+ FROM catalog_event c `+preferredSource+` LEFT JOIN game g ON g.catalog_event_id=c.id AND g.team_id=$1 AND g.status IN ('DRAFT','PUBLISHED')
  WHERE c.city=$4 AND c.starts_at >= $5 AND c.starts_at < $6 AND `+visible+`
- ORDER BY c.starts_at,c.id`, team, providers, f.Provider, city, f.From, f.To, now)
+ ORDER BY c.starts_at,c.id`, team, providers, f.Provider, city, f.From, f.To)
 	if err != nil {
 		return result, err
 	}
@@ -194,9 +241,11 @@ func List(ctx context.Context, tx pgx.Tx, team string, f Filters, now time.Time)
 	for rows.Next() {
 		var item Suggestion
 		var e ExternalQuizEvent
-		var missing, conflict, stale bool
-		var urls, ambiguous []string
-		if err := rows.Scan(&item.ID, &item.Version, &item.TimeZone, &e, &item.Status, &missing, &conflict, &ambiguous, &stale, &item.SelectedGameID, &urls, &item.Favorite); err != nil {
+		var r cardReview
+		var urls []string
+		if err := rows.Scan(&item.ID, &item.Version, &item.TimeZone, &e,
+			&r.status, &r.missing, &r.conflicting, &r.ambiguous, &r.stale, &r.staleAt, &r.reason,
+			&item.SelectedGameID, &urls, &item.Favorite); err != nil {
 			return result, err
 		}
 		if f.League != "" && normalized(e.League) != normalized(f.League) || f.Format != "" && e.Format != f.Format {
@@ -212,22 +261,7 @@ func List(ctx context.Context, tx pgx.Tx, team string, f Filters, now time.Time)
 			published.series[seriesOf(e.Organizer, e.Series, e.League, e.Title)] ||
 			matches(organizers, e.Organizer) || matches(leagues, e.League)
 		item.Conditions = e.conditions()
-		item.Warnings = []string{}
-		if stale {
-			if item.Status == "ACTIVE" {
-				item.Status = "CHECK_REQUIRED"
-			}
-			item.Warnings = append(item.Warnings, "Данные устарели.")
-		}
-		if missing {
-			item.Warnings = append(item.Warnings, "Игра пропала из афиши.")
-		}
-		for _, other := range ambiguous {
-			item.Warnings = append(item.Warnings, "Возможное совпадение с другой игрой: "+other)
-		}
-		if conflict {
-			item.Warnings = append(item.Warnings, "Источники расходятся в условиях игры.")
-		}
+		item.Status, item.Warnings = r.availability(e.StartsAt, now)
 		result.Items = append(result.Items, item)
 	}
 	slices.SortStableFunc(result.Items, func(a, b Suggestion) int {
@@ -247,6 +281,7 @@ const templateMatch = `q.organizer=c.data->>'Organizer' AND q.series=c.data->>'S
 
 type Selection struct {
 	ID, City, Zone, Status string
+	Warnings               []string
 	Version                int64
 	Data                   ExternalQuizEvent
 	TemplateKey            *string
@@ -254,16 +289,20 @@ type Selection struct {
 
 func Select(ctx context.Context, tx pgx.Tx, team, id string, now time.Time) (Selection, error) {
 	var s Selection
-	err := tx.QueryRow(ctx, `SELECT c.id,c.city,c.time_zone,c.version,c.data,
- CASE WHEN c.starts_at<=$3 OR (SELECT stale_at<=$3 FROM source_event WHERE catalog_event_id=c.id
- ORDER BY direct DESC,provider LIMIT 1) THEN 'CHECK_REQUIRED' ELSE c.status END,
+	var r cardReview
+	err := tx.QueryRow(ctx, `SELECT c.id,c.city,c.time_zone,c.version,c.data,`+reviewColumns+`,
  (SELECT q.key FROM quiz_template q WHERE q.team_id=$1 AND `+templateMatch+`
  ORDER BY q.league NULLS LAST,q.key LIMIT 1)
- FROM catalog_event c WHERE c.id=$2 AND EXISTS(SELECT FROM source_event se
+ FROM catalog_event c `+preferredSource+` WHERE c.id=$2 AND EXISTS(SELECT FROM source_event se
  LEFT JOIN team_settings ts ON ts.team_id=$1 WHERE se.catalog_event_id=c.id
  AND (coalesce(cardinality(ts.providers),0)=0 OR se.provider=ANY(ts.providers)))
- FOR SHARE OF c`, team, id, now).Scan(&s.ID, &s.City, &s.Zone, &s.Version, &s.Data, &s.Status, &s.TemplateKey)
-	return s, err
+ FOR SHARE OF c`, team, id).Scan(&s.ID, &s.City, &s.Zone, &s.Version, &s.Data,
+		&r.status, &r.missing, &r.conflicting, &r.ambiguous, &r.stale, &r.staleAt, &r.reason, &s.TemplateKey)
+	if err != nil {
+		return Selection{}, err
+	}
+	s.Status, s.Warnings = r.availability(s.Data.StartsAt, now)
+	return s, nil
 }
 
 func (s Selection) Fields() (json.RawMessage, error) { return json.Marshal(s.Data.conditions()) }

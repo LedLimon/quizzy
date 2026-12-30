@@ -183,7 +183,13 @@ func (s Service) createDraft(ctx context.Context, tx pgx.Tx, a actor, body []byt
 			return Detail{}, ErrVersion
 		}
 		if event.Status != "ACTIVE" {
-			return Detail{}, ErrState
+			reason := "Проверьте условия игры у организатора."
+			if event.Status == "CANCELLED" {
+				reason = "В афише указана отмена."
+			} else if len(event.Warnings) > 0 {
+				reason = strings.Join(event.Warnings, " ")
+			}
+			return Detail{}, &CatalogUnavailable{Reason: reason}
 		}
 		facts, err := event.Fields()
 		if err != nil {

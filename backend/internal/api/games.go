@@ -178,6 +178,7 @@ func gameCommand(w http.ResponseWriter, r *http.Request) (games.Command, error) 
 
 func writeGameError(w http.ResponseWriter, err error) {
 	var validation *games.ValidationError
+	var unavailable *games.CatalogUnavailable
 	fieldErrors := []map[string]string{}
 	var status int
 	var code, message string
@@ -200,6 +201,8 @@ func writeGameError(w http.ResponseWriter, err error) {
 		fieldErrors = append(fieldErrors, map[string]string{"field": "fields.minToBook", "message": message})
 	case errors.Is(err, roster.ErrWaitlistNotEmpty):
 		status, code, message = 409, "WAITLIST_NOT_EMPTY", "Сначала освободи резерв"
+	case errors.As(err, &unavailable):
+		status, code, message = 409, "INVALID_STATE", unavailable.Reason
 	case errors.Is(err, games.ErrState):
 		status, code, message = 409, "INVALID_STATE", "Эту игру уже нельзя изменить"
 	default:

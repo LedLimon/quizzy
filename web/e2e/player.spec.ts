@@ -75,6 +75,117 @@ async function serveSchedule(page: Page, options: { northJoined?: boolean; other
   return { north, other, items, detail };
 }
 
+for (const failure of ['HTTP 500', 'disconnect']) {
+  test(`opens a card and retries the profile after ${failure} on focus`, async ({ page }) => {
+    await page.clock.setFixedTime(monday);
+    const { detail } = await serveSchedule(page, { northJoined: true });
+    let profiles = 0;
+    let cards = 0;
+    await page.route('**/api/v1/me', route => {
+      if (++profiles !== 2) return route.fulfill({ json: me });
+      return failure === 'disconnect' ? route.abort('internetdisconnected') : route.fulfill({ status: 500 });
+    });
+    await page.route('**' + northPath, route => {
+      cards++;
+      return route.fulfill({ json: detail });
+    });
+    await page.goto('/');
+    const open = card(page, 'Север').getByRole('button', { name: '60 секунд' });
+    await expect(open).toBeVisible();
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(page.getByRole('alert')).toHaveText('Не удалось обновить профиль');
+    await open.tap();
+    await expect.poll(() => cards).toBe(1);
+    await expect(page.getByRole('heading', { name: 'Состав · 6/6' })).toBeVisible();
+    await expect(page.getByText('Загружаем карточку…')).toHaveCount(0);
+    expect(profiles).toBe(2);
+    await page.getByRole('button', { name: 'Повторить' }).tap();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await expect.poll(() => [profiles, cards]).toEqual([3, 2]);
+  });
+}
+
+test('keeps a pending card across a poll and discards a late profile after access denial', async ({ page }) => {
+  await page.clock.install({ time: monday });
+  await page.clock.pauseAt(new Date(monday.getTime() + 1000));
+  await serveSchedule(page, { northJoined: true });
+  let deny!: () => void;
+  const heldCard = new Promise<void>(resolve => { deny = resolve; });
+  let cards = 0;
+  await page.route('**' + northPath, async route => {
+    cards++;
+    await heldCard;
+    await route.fulfill({ status: 403, json: { code: 'FORBIDDEN' } });
+  });
+  await page.goto('/');
+  await expect(card(page, 'Север')).toBeVisible();
+  await page.clock.runFor(14000);
+  await card(page, 'Север').getByRole('button', { name: '60 секунд' }).tap();
+  await expect.poll(() => cards).toBe(1);
+  const refreshed = page.waitForRequest('**/api/v1/me/games');
+  await page.clock.runFor(1000);
+  await refreshed;
+  let release!: () => void;
+  const heldProfile = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/v1/me', async route => {
+    await heldProfile;
+    await route.fulfill({ json: me });
+  });
+  const pending = page.waitForRequest('**/api/v1/me');
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('blur'));
+    window.dispatchEvent(new Event('focus'));
+  });
+  const request = await pending;
+  const aborted = page.waitForEvent('requestfailed', failed => failed === request);
+  deny();
+  await expect(page.getByRole('alert')).toContainText('Нет доступа');
+  release();
+  await aborted;
+  expect(cards).toBe(1);
+  await expect(page.getByRole('navigation')).toHaveCount(0);
+  await expect(page.getByRole('article')).toHaveCount(0);
+});
+
+test('finishes two slow schedule pages across repeated profile polls', async ({ page }) => {
+  await page.clock.install({ time: monday });
+  await page.clock.pauseAt(new Date(monday.getTime() + 1000));
+  const { north, other } = await serveSchedule(page, { northJoined: true, otherJoined: true });
+  const cursors: (string | null)[] = [];
+  let profiles = 0;
+  await page.route('**/api/v1/me', route => {
+    profiles++;
+    return route.fulfill({ json: { ...me, teams: profiles % 2 ? me.teams : [...me.teams].reverse() } });
+  });
+  let release!: () => void;
+  await page.route(/\/api\/v1\/me\/games(?:\?|$)/, async route => {
+    const cursor = new URL(route.request().url()).searchParams.get('cursor');
+    cursors.push(cursor);
+    await new Promise<void>(resolve => { release = resolve; });
+    await route.fulfill({ json: {
+      items: [{ game: cursor ? other : north, overlaps: [] }], nextCursor: cursor ? null : 'second',
+    } });
+  });
+  await page.goto('/');
+  for (let cycle = 0; cycle < 2; cycle++) {
+    await expect.poll(() => cursors.length).toBe(2 * cycle + 1);
+    await page.clock.runFor(8000);
+    release();
+    await expect.poll(() => cursors.length).toBe(2 * cycle + 2);
+    await page.clock.runFor(7000);
+    await expect.poll(() => profiles).toBe(2 * cycle + 2);
+    await page.clock.runFor(1000);
+    other.conditions.title = 'Последняя игра ' + cycle;
+    release();
+    await expect(page.getByText(other.conditions.title)).toBeVisible();
+    await expect(page.getByRole('article')).toHaveCount(2);
+    await expect(page.getByText('Загружаем игры…')).toHaveCount(0);
+    if (!cycle) await page.clock.runFor(14000);
+  }
+  expect(cursors).toEqual([null, 'second', null, 'second']);
+});
+
 test('takes the last seat once, confirms a booked exit and refreshes the open card and both tabs', async ({ page }) => {
   await page.clock.setFixedTime(monday);
   const { north, detail } = await serveSchedule(page);

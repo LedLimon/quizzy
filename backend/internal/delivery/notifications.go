@@ -12,6 +12,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/LedLimon/quizzy/backend/internal/roster/availability"
 )
 
 // The original unnumbered key is always promotion 1, including on replay.
@@ -47,6 +49,7 @@ type notification struct {
 	text      string
 	dmVersion int64
 	offer     OfferMessage
+	earlier   int
 	declined  bool
 }
 
@@ -104,6 +107,14 @@ func (s NotificationSender) prepare(_ context.Context, j Job) (Request, error) {
 // made under a lock. A rejected DM gets its own attempt and fresh resolution.
 func (n *notification) bind(ctx context.Context, tx pgx.Tx, l lease) (string, error) {
 	err := n.render(ctx, tx, l.Job)
+	if errors.Is(err, errOfferPaused) {
+		// Keep the same version out of the ready queue until the next
+		// allocation. At kickoff render will retire it even without a change.
+		_, err = tx.Exec(ctx, `UPDATE delivery_job j SET status='PENDING', lease_until=NULL,
+			run_at=g.starts_at, last_error=$2 FROM game g
+			WHERE j.id=$1 AND g.team_id=j.team_id AND g.id=j.game_id`, l.id, errOfferPaused.Error())
+		return "PENDING", err
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		_, err = tx.Exec(ctx, `UPDATE delivery_job SET status='SUPERSEDED',lease_until=NULL WHERE id=$1`, l.id)
 		return "SUPERSEDED", err
@@ -162,7 +173,8 @@ func (n *notification) render(ctx context.Context, tx pgx.Tx, j Job) error {
 			FROM captain_task c
 			JOIN game g ON g.team_id=c.team_id AND g.id=c.game_id
 			JOIN team_member m ON m.team_id=c.team_id AND m.id=c.assignee_id AND (current_captain(g,m)
-				OR (c.kind IN ('CHECK_BOOKING','BOOKING_DEADLINE') AND g.captain_id IS NULL AND m.active AND m.role='ADMIN'))
+				OR (g.captain_id IS NULL AND m.active AND m.role='ADMIN'
+					AND c.kind IN ('CHECK_BOOKING','BOOKING_DEADLINE','BOOKING_DECLINED','LOW_ROSTER')))
 			JOIN app_user u ON u.id=m.user_id
 			WHERE c.team_id=$1 AND c.game_id=$2 AND c.id=$3 AND c.kind=$4 AND c.reason_key=$5
 			  AND c.status='OPEN' AND (c.kind<>'CHECK_BOOKING' OR c.due_at=g.starts_at)
@@ -205,6 +217,9 @@ func (n *notification) render(ctx context.Context, tx pgx.Tx, j Job) error {
 			body = fmt.Sprintf("легионер «%s» перешёл из резерва в основной состав.", visible(guest))
 		}
 	case j.Kind == "SEAT_OFFER":
+		if n.earlier >= availability.OfferSlots(booking, capacity, count) {
+			return errOfferPaused
+		}
 		body = "освободилось место! Подтверди своё участие."
 		if guest != "" {
 			body = fmt.Sprintf("освободилось место! Подтверди участие легионера «%s».", visible(guest))
