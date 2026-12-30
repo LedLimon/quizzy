@@ -27,6 +27,8 @@ func TestAvailability(t *testing.T) {
 	path := f.publish(f.clock.Add(4*time.Hour).Format(time.RFC3339),
 		`,"minToBook":2,"capacity":2,"price":{"unit":"PER_TEAM","amountKopecks":60000,"extra":null,"sourceText":null},
 		"reminders":{"localTime":null,"dayBefore":false,"twoHoursBefore":false}`)
+	// Drain the late-publication check before measuring manual reminders.
+	expectText(t, f.tick(f.clock.Format(time.RFC3339), 1), "Проверь бронь")
 	join := func(user int, want string) roster.RosterResult {
 		t.Helper()
 		body := f.request(user, "PUT", path+"/registrations/me", "", uuid.NewString(), 200)
