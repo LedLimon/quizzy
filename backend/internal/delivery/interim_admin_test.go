@@ -26,6 +26,25 @@ func (f *reminderClock) depart(user, update int64) {
 	}
 }
 
+// Change state after claiming the job, before the transaction that binds
+// the recipient and commits SENDING.
+func (f *reminderClock) sendDeclinedAfter(change func(gameID string)) {
+	f.t.Helper()
+	worker := f.sender.Worker(f.pool)
+	worker.Kind = "BOOKING_DECLINED"
+	prepare := worker.Prepare
+	worker.Prepare = func(ctx context.Context, j delivery.Job) (delivery.Request, error) {
+		r, err := prepare(ctx, j)
+		if err == nil {
+			change(*j.GameID)
+		}
+		return r, err
+	}
+	if ok, err := worker.RunOnce(f.t.Context()); err != nil || !ok {
+		f.t.Fatal(ok, err)
+	}
+}
+
 func TestInterimAdminWarnings(t *testing.T) {
 	f := newReminderClock(t)
 	declined := f.publish("2032-01-07T14:00:00Z", "")
@@ -70,25 +89,17 @@ func TestInterimAdminTransferBeforeSend(t *testing.T) {
 	if err := f.pool.QueryRow(t.Context(), "SELECT id FROM team_member WHERE team_id=$1 AND display_name='Юля'", testutil.North).Scan(&captain); err != nil {
 		t.Fatal(err)
 	}
-	worker := f.sender.Worker(f.pool)
-	worker.Kind = "BOOKING_DECLINED"
-	prepare := worker.Prepare
-	worker.Prepare = func(ctx context.Context, j delivery.Job) (delivery.Request, error) {
-		r, err := prepare(ctx, j)
+	f.sendDeclinedAfter(func(string) {
 		f.request(5, "PATCH", path, `{"expectedVersion":4,"confirmedStartsAt":"2032-01-07T14:00:00Z",
 			"fields":{"captainId":"`+captain+`"}}`, uuid.NewString(), 200)
-		return r, err
-	}
-	if ok, err := worker.RunOnce(t.Context()); err != nil || !ok {
-		t.Fatal(ok, err)
-	}
+	})
 	if len(f.posts) != 1 || !strings.HasPrefix(f.posts[0], "5000000007 Юля,") {
 		t.Fatal(f.posts)
 	}
 
 	// A refused DM must not pin the old assignee to the group retry.
 	f.rejectDM = true
-	worker = f.sender.Worker(f.pool)
+	worker := f.sender.Worker(f.pool)
 	if ok, err := worker.RunOnce(t.Context()); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
@@ -107,34 +118,41 @@ func TestInterimAdminTransferBeforeSend(t *testing.T) {
 
 func TestInterimAdminStaleWarning(t *testing.T) {
 	f := newReminderClock(t)
-	for range 4 {
+	changes := []struct {
+		name  string
+		apply func(string)
+	}{
+		{"closed task", func(id string) {
+			f.exec("UPDATE captain_task SET status='DONE' WHERE game_id=$1 AND kind='BOOKING_DECLINED'", id)
+		}},
+		{"booking changed", func(id string) {
+			f.exec("UPDATE game SET booking_status='REQUESTED' WHERE id=$1", id)
+		}},
+		{"admin only in another team", func(string) {
+			f.exec("UPDATE team_member SET role='PLAYER' WHERE team_id=$1 AND role='ADMIN'", testutil.North)
+		}},
+		{"inactive admin", func(string) {
+			f.exec("UPDATE team_member SET active=false WHERE team_id=$1 AND role='ADMIN'", testutil.North)
+		}},
+		{"last admin left", func(string) { f.depart(5000000005, 102) }},
+	}
+	for range changes {
 		path := f.publish("2032-01-07T14:00:00Z", "")
 		f.call("PUT", path+"/booking", `{"expectedVersion":2,"status":"DECLINED","confirmedSeats":null}`, 200)
 	}
 	f.depart(testutil.DimaTelegram, 101)
 	f.exec("UPDATE app_user SET can_dm=true")
-	for _, change := range []func(string){
-		func(id string) {
-			f.exec("UPDATE captain_task SET status='DONE' WHERE game_id=$1 AND kind='BOOKING_DECLINED'", id)
-		},
-		func(id string) { f.exec("UPDATE game SET booking_status='REQUESTED' WHERE id=$1", id) },
-		func(id string) {
-			f.exec(`UPDATE captain_task SET assignee_id=(SELECT id FROM team_member WHERE team_id=$1 AND display_name='Юля')
-				WHERE game_id=$2 AND kind='BOOKING_DECLINED'`, testutil.North, id)
-		},
-		func(string) { f.depart(5000000005, 102) },
-	} {
-		worker := f.sender.Worker(f.pool)
-		prepare := worker.Prepare
-		worker.Prepare = func(ctx context.Context, j delivery.Job) (delivery.Request, error) {
-			r, err := prepare(ctx, j)
-			change(*j.GameID)
-			return r, err
-		}
-		if ok, err := worker.RunOnce(t.Context()); err != nil || !ok || len(f.posts) != 0 {
-			t.Fatal(ok, err, f.posts)
+	f.exec(`INSERT INTO team_member(team_id,user_id,display_name,role,verified_at)
+		SELECT $1,user_id,display_name,'ADMIN',now() FROM team_member WHERE team_id=$2 AND role='ADMIN'`,
+		testutil.Bridges, testutil.North)
+	for _, change := range changes {
+		f.exec("UPDATE team_member SET active=true,role='ADMIN' WHERE team_id=$1 AND display_name='Гера'", testutil.North)
+		f.sendDeclinedAfter(change.apply)
+		if len(f.posts) != 0 {
+			t.Fatal(change.name, f.posts)
 		}
 	}
-	f.check("SELECT count(*)=4 FROM delivery_job WHERE kind='BOOKING_DECLINED' AND status='SUPERSEDED'")
+	f.check("SELECT count(*)=$1 FROM delivery_job WHERE kind='BOOKING_DECLINED' AND status='SUPERSEDED'", len(changes))
 	f.check("SELECT count(*)=0 FROM captain_task WHERE status='OPEN' AND assignee_id IS NOT NULL")
+	f.check("SELECT active AND role='ADMIN' FROM team_member WHERE team_id=$1 AND display_name='Гера'", testutil.Bridges)
 }

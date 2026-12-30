@@ -162,7 +162,8 @@ func (n *notification) render(ctx context.Context, tx pgx.Tx, j Job) error {
 			FROM captain_task c
 			JOIN game g ON g.team_id=c.team_id AND g.id=c.game_id
 			JOIN team_member m ON m.team_id=c.team_id AND m.id=c.assignee_id AND (current_captain(g,m)
-				OR (c.kind IN ('CHECK_BOOKING','BOOKING_DEADLINE') AND g.captain_id IS NULL AND m.active AND m.role='ADMIN'))
+				OR (g.captain_id IS NULL AND m.active AND m.role='ADMIN'
+					AND c.kind IN ('CHECK_BOOKING','BOOKING_DEADLINE','BOOKING_DECLINED','LOW_ROSTER')))
 			JOIN app_user u ON u.id=m.user_id
 			WHERE c.team_id=$1 AND c.game_id=$2 AND c.id=$3 AND c.kind=$4 AND c.reason_key=$5
 			  AND c.status='OPEN' AND (c.kind<>'CHECK_BOOKING' OR c.due_at=g.starts_at)
