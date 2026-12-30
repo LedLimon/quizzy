@@ -69,6 +69,57 @@ func TestCancellationCause(t *testing.T) {
 	}
 }
 
+func TestSignalsBookingCheck(t *testing.T) {
+	ctx := t.Context()
+	db, game := testutil.RegistrationGame(t)
+	out := capture(t)
+	m := monitor{db: db}
+	_, err := db.Exec(ctx, `
+		INSERT INTO delivery_job(team_id,game_id,kind,dedupe_key,attempts,created_at,run_at,payload)
+		SELECT team_id,id,'BOOKING_CHECK','retry',3,now()-interval '1 day',now()+interval '1 min',
+			jsonb_build_object('scheduledAt',now()-interval '150 sec','private','private') FROM game
+		UNION ALL SELECT team_id,id,'BOOKING_CHECK','legacy',0,now(),now()-interval '1 sec',NULL FROM game
+		UNION ALL SELECT team_id,id,'BOOKING_CHECK','future',0,now(),now()+interval '1 day',NULL FROM game`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.sample(ctx)
+	checkPrivate(t, out.String())
+	if strings.Contains(out.String(), "NOTIFICATION_LAG") {
+		t.Fatal("internal work counted as external delivery")
+	}
+	var alerted bool
+	dec := json.NewDecoder(out)
+	for dec.More() {
+		var event struct {
+			Msg, Code, TeamID, GameID string
+			Items                     int
+			Seconds                   float64
+		}
+		if err := dec.Decode(&event); err != nil {
+			t.Fatal(err)
+		}
+		if event.Msg == "alert" && event.Code == "BOOKING_CHECK_LAG" {
+			alerted = true
+			if event.TeamID != testutil.North || event.GameID != game || event.Items != 2 || event.Seconds < 150 || event.Seconds > 300 {
+				t.Fatalf("wrong booking lag: %+v", event)
+			}
+		}
+	}
+	if !alerted {
+		t.Fatal("retry hid overdue booking check")
+	}
+	if _, err := db.Exec(ctx, `UPDATE delivery_job SET status='SENT' WHERE dedupe_key='retry';
+		UPDATE delivery_job SET status='SUPERSEDED' WHERE dedupe_key='legacy'`); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	m.sample(ctx)
+	if strings.Contains(out.String(), "BOOKING_CHECK_LAG") || strings.Contains(out.String(), "FAILED") {
+		t.Fatal("booking check lag did not clear")
+	}
+}
+
 func TestSignals(t *testing.T) {
 	ctx := t.Context()
 	db, game := testutil.RegistrationGame(t)
