@@ -110,7 +110,8 @@ func (s Service) Publish(ctx context.Context, teamID string, caller identity.Act
 			if err != nil {
 				return Publication{}, err
 			}
-			if err := d.planNotifications(ctx, tx, s.Access.Now()); err != nil {
+			now := s.Access.Now()
+			if err := d.planNotifications(ctx, tx, now, d.dueBookingRule(now)); err != nil {
 				return Publication{}, err
 			}
 		}

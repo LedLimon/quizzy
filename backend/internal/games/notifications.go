@@ -133,9 +133,63 @@ func (d draft) revokeNotifications(ctx context.Context, tx pgx.Tx, closed bool) 
 	return err
 }
 
+// The worker reads the final lineup. Even a full prebooked game needs its
+// first check so a later departure can trigger a shortfall warning.
+func (d draft) dueBookingRule(now time.Time) string {
+	if rule := delivery.BookingDeadlineRule(d.BookingStatus, d.BookingDeadlineAt, now); rule != "" {
+		return rule
+	}
+	if d.BookingStatus != "DECLINED" && !now.Before(d.StartsAt.Add(-24*time.Hour)) {
+		return "dayBefore"
+	}
+	return ""
+}
+
+// Keep the identity of a warning that still applies. Its pending notification
+// will render the new time, and an already delivered one must not be repeated.
+func (d draft) rescheduleNotifications(ctx context.Context, tx pgx.Tx, now time.Time, bookingTimeChanged bool) error {
+	rule := d.dueBookingRule(now)
+	if _, err := tx.Exec(ctx, `UPDATE captain_task SET status='DISMISSED', version=version+1, updated_at=clock_timestamp()
+		WHERE team_id=$1 AND game_id=$2 AND status='OPEN' AND
+		((kind IN ('CHECK_BOOKING','BOOKING_DEADLINE') AND data->>'ruleId' IS DISTINCT FROM $3)
+		OR (kind='LOW_ROSTER' AND $4))`, d.TeamID, d.ID, rule, d.awaitingPrebookingCheck); err != nil {
+		return err
+	}
+	if rule != "" {
+		due := d.BookingDeadlineAt
+		if rule == "dayBefore" {
+			due = &d.StartsAt
+		}
+		if _, err := tx.Exec(ctx, `UPDATE captain_task SET due_at=$3,version=version+1,updated_at=clock_timestamp()
+			WHERE team_id=$1 AND game_id=$2 AND status='OPEN' AND kind IN ('CHECK_BOOKING','BOOKING_DEADLINE')
+			AND due_at IS DISTINCT FROM $3`, d.TeamID, d.ID, due); err != nil {
+			return err
+		}
+	}
+	// A reminder or venue edit must not reopen an acknowledged check.
+	// A moved prebooking still needs to record its new check, even if warned.
+	if rule != "" && !d.awaitingPrebookingCheck {
+		var covered bool
+		if err := tx.QueryRow(ctx, `SELECT (prebooked AND prebooking_checked) OR EXISTS (
+			SELECT FROM captain_task WHERE team_id=$1 AND game_id=$2 AND (
+				(status='OPEN' AND kind IN ('CHECK_BOOKING','BOOKING_DEADLINE','LOW_ROSTER'))
+				OR (NOT $3 AND $4='dayBefore' AND kind='CHECK_BOOKING' AND due_at=game.starts_at)))
+			FROM game WHERE team_id=$1 AND id=$2`, d.TeamID, d.ID, bookingTimeChanged, rule).Scan(&covered); err != nil {
+			return err
+		}
+		if covered {
+			rule = ""
+		}
+	}
+	if err := d.revokeNotifications(ctx, tx, false); err != nil {
+		return err
+	}
+	return d.planNotifications(ctx, tx, now, rule)
+}
+
 // Plan against the game's saved zone and settings. Jobs carry rule identity,
 // never a precomputed recipient list. Delivery rechecks the timing version.
-func (d draft) planNotifications(ctx context.Context, tx pgx.Tx, now time.Time) error {
+func (d draft) planNotifications(ctx context.Context, tx pgx.Tx, now time.Time, catchUp string) error {
 	type slot struct {
 		kind, rule string
 		at         time.Time
@@ -167,10 +221,9 @@ func (d draft) planNotifications(ctx context.Context, tx pgx.Tx, now time.Time) 
 	}
 	planned := make(map[time.Time]bool)
 	for _, slot := range slots {
-		// A late publication or a move inside the last day still needs
-		// its first check. Never replay a missed player reminder.
-		catchUp := d.awaitingPrebookingCheck && slot.kind == "BOOKING_CHECK" && slot.rule == "dayBefore"
-		if !slot.at.Before(d.StartsAt) || !slot.at.After(now) && !catchUp {
+		// Only the current booking rule can run late. Keep its original
+		// scheduledAt for retries and diagnostics. Never replay reminders.
+		if !slot.at.Before(d.StartsAt) || !slot.at.After(now) && (slot.kind != "BOOKING_CHECK" || slot.rule != catchUp) {
 			continue
 		}
 		if slot.kind == "REMINDER" {

@@ -15,6 +15,8 @@ func TestSeatOfferTransfer(t *testing.T) {
 	f.clock = time.Now().UTC().Truncate(time.Second)
 	start := f.clock.Add(4 * time.Hour).Format(time.RFC3339)
 	game := f.publish(start, `,"minToBook":1,"capacity":1`)
+	// Account for the captain's booking check before any offers exist.
+	expectText(t, f.tick(f.clock.Format(time.RFC3339), 1), "Проверь бронь")
 	f.call("PUT", game+"/registrations/me", "", 200)
 	f.call("POST", game+"/registrations", `{"guestName":"Саша"}`, 200)
 	edit := func(version int, field string) {

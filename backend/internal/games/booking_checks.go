@@ -121,8 +121,15 @@ func checkBooking(ctx context.Context, tx pgx.Tx, team, game, key, rule string, 
 		if prebooked {
 			// A later departure can now trigger LOW_ROSTER even if today's
 			// check found a full team. Commit this with the check job.
-			if _, err := tx.Exec(ctx, "UPDATE game SET prebooking_checked=true WHERE team_id=$1 AND id=$2", team, game); err != nil {
+			// A move within the last day can carry an open warning forward.
+			var warned bool
+			if err := tx.QueryRow(ctx, `UPDATE game SET prebooking_checked=true WHERE team_id=$1 AND id=$2
+				RETURNING EXISTS (SELECT FROM captain_task WHERE team_id=$1 AND game_id=$2
+					AND kind='CHECK_BOOKING' AND status='OPEN')`, team, game).Scan(&warned); err != nil {
 				return err
+			}
+			if warned {
+				return nil
 			}
 		}
 	}
