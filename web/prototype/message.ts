@@ -1,5 +1,6 @@
 import type { Schema } from '../src/api/client';
 import { organizerKey } from '../src/captain/options';
+import { editionTitle } from '../src/captain/series';
 import { localTime } from '../src/captain/time';
 import type { Match } from './model';
 
@@ -34,8 +35,7 @@ export function message(batch: Match[]) {
   for (const { game: g, lineup, showAddress, showPrice } of batch) {
     const { conditions: c, timeZone, roster: r } = g;
     const cover = coverFor(g);
-    let title = c.title;
-    if (c.number && !title.replace(/[#№] */g, '№').includes('№' + c.number)) title += ' №' + c.number;
+    let title = editionTitle(c.title, c.number);
     if (c.organizer && !title.toLowerCase().includes(c.organizer.toLowerCase())) {
       title = c.organizer + ' · ' + title;
     }
