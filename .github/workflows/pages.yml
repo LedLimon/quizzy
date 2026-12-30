@@ -5,6 +5,12 @@ on:
     branches: [main]
     paths:
       - 'prototype/**'
+      - 'web/prototype/**'
+      - 'web/src/**'
+      - 'web/package*.json'
+      - 'web/.nvmrc'
+      - 'contracts/examples/**'
+      - 'backend/internal/telegram/covers/**'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -28,6 +34,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: web/.nvmrc
+      - name: Build the standalone demo
+        working-directory: web
+        run: |
+          npm ci
+          npm run prototype
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: prototype

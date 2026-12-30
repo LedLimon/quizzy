@@ -957,7 +957,8 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
     await button(page, 'Подтвердить бронь').tap();
     await seats.fill('6');
     await button(page, 'Бронь подтверждена').tap();
-    await expect(dialog(page)).toContainText('5/6');
+    // The other game already shows 5/6 before this booking is saved.
+    await expect(gameRow(page, 'Свояк')).toContainText('5/6');
     await add(5);
     await add(6);
     const full = await detail();
