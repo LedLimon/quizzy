@@ -30,6 +30,10 @@ func invalidField(field, message string) error {
 	return &ValidationError{Field: field, Message: message}
 }
 
+func invalidNULField(field string) error {
+	return invalidField(field, "Удали недопустимый символ из поля")
+}
+
 // Description is stored with the game. It is independent of the catalog and
 // keeps the season label separate from the local calendar date of StartsAt.
 type Description struct {
@@ -211,6 +215,9 @@ func (d *draft) apply(data json.RawMessage, creating bool) (map[string]json.RawM
 	if _, err := decodeObject(data, &input); err != nil {
 		return nil, err
 	}
+	if err := f.validateText(); err != nil {
+		return nil, err
+	}
 	// Apply the organizer's limit to inherited defaults before comparing
 	// the offered seats with the actual minimum for this draft.
 	if creating && !present(updates["capacity"]) && f.OrganizerLimit != nil && *f.OrganizerLimit < f.Capacity {
@@ -228,6 +235,37 @@ func (d *draft) apply(data json.RawMessage, creating bool) (map[string]json.RawM
 		return nil, invalidField("fields.format", "Выбери очную или онлайн-игру")
 	}
 	return updates, nil
+}
+
+// PostgreSQL rejects U+0000 in both text columns and JSONB strings. The
+// other string fields are restricted by their format, enum or ID checks.
+func (f *draftFields) validateText() error {
+	for _, field := range []struct {
+		path  string
+		value *string
+	}{
+		{"title", &f.Title},
+		{"organizer", f.Organizer},
+		{"series", f.Series},
+		{"league", f.League},
+		{"number", f.Number},
+		{"season", f.Season},
+		{"venue", f.Venue},
+		{"address", f.Address},
+		{"instructions", f.Instructions},
+		{"limitCorrectionReason", f.LimitCorrectionReason},
+		{"note", f.Note},
+		{"price.unit", &f.Price.Unit},
+		{"price.sourceText", f.Price.SourceText},
+	} {
+		if field.value != nil && strings.ContainsRune(*field.value, 0) {
+			return invalidNULField("fields." + field.path)
+		}
+	}
+	if extra := f.Price.Extra; extra != nil && strings.ContainsRune(extra.Description, 0) {
+		return invalidNULField("fields.price.extra.description")
+	}
+	return nil
 }
 
 func (f *draftFields) validateBooking(updates map[string]json.RawMessage, acceptBelowMinimum bool) error {
