@@ -113,7 +113,7 @@ go test -count=1 -v ./internal/telegram
 
 ## Проверки pull request
 
-Для PR в `main` [PR checks](../.github/workflows/ci.yml) запускает три задания независимо друг от друга на Linux. Публикация `prototype/` выполняется отдельным [процессом Pages](../.github/workflows/pages.yml).
+Для PR в `main` [PR checks](../.github/workflows/ci.yml) запускает три задания независимо друг от друга на Linux. Отдельный [процесс Pages](../.github/workflows/pages.yml) выполняет `npm ci` и `npm run prototype` в `web/`, затем публикует только `prototype/`. [Интерактивный прототип](../web/README.md#интерактивный-прототип) собирается из тех же компонентов, что и Mini App.
 
 ### Go и PostgreSQL
 
