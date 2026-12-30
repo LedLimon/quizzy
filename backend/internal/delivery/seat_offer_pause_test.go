@@ -123,14 +123,14 @@ func TestSeatOfferPauseEndsWithGame(t *testing.T) {
 			prepare := worker.Prepare
 			worker.Prepare = func(ctx context.Context, j delivery.Job) (delivery.Request, error) {
 				// The booking changes after claim, before committing SENDING.
-				f.call("PUT", game+"/booking", `{"expectedVersion":4,"status":"DECLINED","confirmedSeats":null}`, 200)
+				f.call("PUT", game+"/booking", `{"expectedVersion":3,"status":"DECLINED","confirmedSeats":null}`, 200)
 				return prepare(ctx, j)
 			}
 			if worked, err := worker.RunOnce(t.Context()); !worked || err != nil {
 				t.Fatal(worked, err)
 			}
 			if end == "cancel" {
-				f.call("POST", game+"/cancel", `{"expectedVersion":5,"reason":null}`, 200)
+				f.call("POST", game+"/cancel", `{"expectedVersion":4,"reason":null}`, 200)
 			}
 			f.clock = start
 			worker.Prepare = prepare
