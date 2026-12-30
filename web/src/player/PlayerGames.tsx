@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { isArchivedGame } from '../api/archive';
 import type { Schema } from '../api/client';
@@ -74,7 +74,7 @@ export function PlayerGames(props: PlayerGamesProps) {
   const [archived, setArchived] = useState(false);
   const scheduleButton = useRef<HTMLButtonElement>(null);
   const membership = JSON.stringify(profile.me.teams.map(team =>
-    [team.teamId, team.memberId, team.role, team.canManageTeam]));
+    [team.teamId, team.memberId, team.role, team.canManageTeam, team.canChangeRoles, team.canDisconnect]).sort());
 
   function showArchive(next: boolean) {
     if (next === archived) return;
@@ -96,6 +96,27 @@ export function PlayerGames(props: PlayerGamesProps) {
       <PlayerSchedule key={membership} {...props} archived={archived} />
     </div>
   );
+}
+
+// A profile poll refreshes idle reads. Only a different view, an explicit
+// refresh or a membership change (remount) supersedes a pending read.
+function usePlayerRead<T>(profile: Profile, target: T | undefined, revision: number,
+  read: (signal: AbortSignal, target: T) => Promise<void>) {
+  const pending = useRef<AbortController>(null);
+  const start = useEffectEvent(read);
+  useLayoutEffect(() => () => {
+    pending.current?.abort();
+    pending.current = null;
+  }, [target, revision]);
+
+  useEffect(() => {
+    if (target === undefined || pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    void start(controller.signal, target).finally(() => {
+      if (pending.current === controller) pending.current = null;
+    });
+  }, [profile, target, revision]);
 }
 
 function PlayerSchedule({ session, profile, tab, filter, opened, open, close, accessError, showAll, resetTeam,
@@ -125,11 +146,7 @@ function PlayerSchedule({ session, profile, tab, filter, opened, open, close, ac
   const registration = useRegistration(session.api, accessError, update, refresh);
   const { observe } = registration;
 
-  useEffect(() => {
-    if (archived) return;
-    const controller = new AbortController();
-    const signal = AbortSignal.any([profile.signal, controller.signal]);
-    if (signal.aborted) return;
+  usePlayerRead(profile, archived ? undefined : viewKey, revision, signal =>
     loadGames(session.api, tab, filter, signal).then(
       games => {
         if (signal.aborted || revision !== latest.current) return;
@@ -153,16 +170,10 @@ function PlayerSchedule({ session, profile, tab, filter, opened, open, close, ac
       error => {
         if (!signal.aborted && revision === latest.current && !accessError(error)) setFailed(viewKey);
       },
-    );
-    return () => controller.abort();
-  }, [session, profile, tab, filter, viewKey, revision, accessError, observe, archived]);
+    ));
 
-  useEffect(() => {
-    if (!opened) return;
-    const controller = new AbortController();
-    const signal = AbortSignal.any([profile.signal, controller.signal]);
-    if (signal.aborted) return;
-    loadGame(session.api, opened, signal).then(
+  usePlayerRead(profile, opened, revision, (signal, target) =>
+    loadGame(session.api, target, signal).then(
       value => {
         if (signal.aborted || revision !== latest.current) return;
         if (!value.game.actions.canManage || !value.management) setManaging(undefined);
@@ -186,9 +197,7 @@ function PlayerSchedule({ session, profile, tab, filter, opened, open, close, ac
           }));
         }
       },
-    );
-    return () => controller.abort();
-  }, [session, profile, opened, requestKey, revision, accessError, observe]);
+    ));
 
   function openCard(game: Game, manage = false) {
     setDetail(undefined);

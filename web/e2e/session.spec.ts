@@ -147,6 +147,73 @@ test('refreshes both membership and schedule every 15s, pauses in background and
   await expect(page.getByText('Север')).toHaveCount(0);
 });
 
+for (const change of ['tab', 'team', 'logout', '401', '403', 'membership check', 'account', 'membership', 'role'] as const) {
+  test(`cancels the second schedule page: ${change}`, async ({ page }) => {
+    await page.clock.install();
+    await page.clock.pauseAt(new Date(Date.now() + 5000));
+    await mockTelegram(page);
+    const [north, other] = me.teams;
+    const player = { ...me, teams: [{ ...north, role: 'PLAYER', canManageTeam: false }, other] };
+    if (change === 'logout') await page.route('**/api/v1/me', route => route.fulfill({ json: player }));
+    const old = structuredClone(games.items[0]);
+    old.conditions.title = 'Прежнее расписание';
+    const first = '**/api/v1/games?teamId=' + north.teamId;
+    const second = first + '&cursor=late';
+    await page.route(first, route => route.fulfill({ json: { items: [], nextCursor: 'late' } }), { times: 1 });
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route(second, async route => {
+      await held;
+      await route.fulfill({ json: { items: [old], nextCursor: null } });
+    });
+    await page.goto('/');
+    await expect(page.getByRole('article')).toHaveCount(2);
+    const loading = page.waitForRequest(second);
+    await page.getByRole('button', { name: 'Все игры' }).tap();
+    const pending = await loading;
+    const aborted = page.waitForEvent('requestfailed', request => request === pending);
+
+    if (change === 'tab') {
+      await page.getByRole('button', { name: 'Мои игры' }).tap();
+      await expect(page.getByRole('article')).toHaveCount(2);
+    } else if (change === 'team') {
+      await page.getByRole('combobox', { name: 'Команда' }).selectOption(other.teamId);
+      await expect(page.getByRole('article')).toContainText(other.teamName);
+    } else if (change === 'logout') {
+      await page.getByRole('button', { name: 'Выйти' }).tap();
+      await expect(page.getByText('Вы вышли из Quizzy')).toBeVisible();
+    } else {
+      const responses = {
+        '401': { status: 401, json: expired },
+        '403': { status: 403, json: { code: 'FORBIDDEN' } },
+        'membership check': { status: 503, json: { code: 'MEMBERSHIP_UNAVAILABLE' } },
+        account: { json: { ...me, userId: other.memberId } },
+        membership: { json: { ...me, teams: [other] } },
+        role: { json: player },
+      };
+      await page.route('**/api/v1/me', route => route.fulfill(responses[change]));
+      await page.clock.runFor(15000);
+      if (change === 'membership') {
+        await expect(page.getByRole('article')).toContainText(other.teamName);
+        await expect(page.getByText(north.teamName)).toHaveCount(0);
+      } else if (change === 'role') {
+        await expect(page.getByText('Игрок', { exact: true })).toBeVisible();
+        await expect(page.getByRole('article')).toContainText(north.teamName);
+        await expect(page.getByRole('button', { name: 'Настройки' })).toHaveCount(0);
+      } else {
+        const message = change === '403' ? 'Нет доступа'
+          : change === 'membership check' ? 'Не удалось проверить членство' : 'Сессия истекла';
+        await expect(page.getByRole('alert')).toContainText(message);
+        await expect(page.getByRole('navigation')).toHaveCount(0);
+      }
+    }
+    release();
+    await aborted;
+    await expect(page.getByText(old.conditions.title)).toHaveCount(0);
+    await expect(page.getByText('Загружаем игры…')).toHaveCount(0);
+  });
+}
+
 test('a browser query cannot trigger a demo or a login without the Telegram SDK', async ({ page }) => {
   const requests: string[] = [];
   page.on('request', r => { if (r.url().includes('/api/')) requests.push(r.url()); });

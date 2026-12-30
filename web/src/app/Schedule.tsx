@@ -32,34 +32,44 @@ export function Schedule({ session, expire, logout }: {
   const [problem, setProblem] = useState('');
   const [attempt, setAttempt] = useState(0);
   const userId = useRef<string | undefined>(undefined);
+  const request = useRef<AbortController>(null);
+  const confirmed = useRef<AbortController>(null);
   const nextProfileZone = useRef<{ teamId: string; memberId: string; previous: string; timeZone: string } | undefined>(undefined);
   const scroll = useRef<HTMLElement>(null);
   const allTab = useRef<HTMLButtonElement>(null);
+
+  const clearProfile = useCallback(() => {
+    // A pending /me must not restore access after another read was denied.
+    request.current?.abort();
+    confirmed.current?.abort();
+    setProfile(undefined);
+    setOpened(undefined);
+  }, []);
 
   const accessError = useCallback((error: unknown) => {
     if (!(error instanceof ApiError)) return false;
     if (error.status === 401 || error.detail?.code === 'INVALID_CSRF') {
       expire();
     } else if (error.status === 403 || isNotFound(error) || error.detail?.code === 'MEMBERSHIP_UNAVAILABLE') {
-      setProfile(undefined);
-      setOpened(undefined);
+      clearProfile();
       setProblem(error.status === 503 ? 'Не удалось проверить членство в чате' : 'Нет доступа. Откройте Quizzy из сообщения в чате своей команды.');
     } else {
       return false;
     }
     return true;
-  }, [expire]);
+  }, [expire, clearProfile]);
+
+  useEffect(() => () => confirmed.current?.abort(), []);
 
   useEffect(() => {
     let timer: number | undefined;
-    let request: AbortController | undefined;
     const expiry = window.setTimeout(expire, session.expiresAt - Date.now());
 
     async function refresh() {
       if (Date.now() >= session.expiresAt) return expire();
-      request?.abort();
-      request = new AbortController();
-      const { signal } = request;
+      request.current?.abort();
+      request.current = new AbortController();
+      const { signal } = request.current;
       // Only the read immediately following PATCH may return the pre-save zone.
       // Consume the override even on failure so later edits by other captains win.
       const saved = nextProfileZone.current;
@@ -78,7 +88,11 @@ export function Schedule({ session, expire, logout }: {
           const id = current ?? me.suggestedTeamId ?? '';
           return me.teams.some(team => team.teamId === id) ? id : '';
         });
-        setProfile({ me, signal });
+        setOpened(game => game && me.teams.some(t => t.teamId === game.teamId) ? game : undefined);
+        // A failed or interrupted poll leaves the last confirmed profile usable.
+        confirmed.current?.abort();
+        confirmed.current = new AbortController();
+        setProfile({ me, signal: confirmed.current.signal });
         setProblem('');
       } catch (error) {
         if (!signal.aborted && !accessError(error)) {
@@ -89,7 +103,7 @@ export function Schedule({ session, expire, logout }: {
 
     function stop() {
       window.clearInterval(timer);
-      request?.abort();
+      request.current?.abort();
     }
     const unwatch = watchActivity(session.telegram, active => {
       stop();
@@ -126,7 +140,7 @@ export function Schedule({ session, expire, logout }: {
   const retry = () => { setProblem(''); setAttempt(n => n + 1); };
 
   function refreshProfile(hide: boolean, timeZone?: string) {
-    if (hide) setProfile(undefined);
+    if (hide) clearProfile();
     else if (team && timeZone && timeZone !== team.timeZone) {
       const { teamId, memberId } = team;
       nextProfileZone.current = { teamId, memberId, previous: team.timeZone, timeZone };
