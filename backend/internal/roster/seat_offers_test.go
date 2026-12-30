@@ -27,6 +27,19 @@ func TestRosterConcurrencyOffer(t *testing.T) {
 	next := join(t, svc, roster.JoinCommand{Command: command(id, peter)}).Registration.ID
 	leave(t, svc, roster.LeaveCommand{Command: command(id, testutil.Dima), RegistrationID: main.Registration.ID, Reason: "OTHER"})
 	held := offers(t, pool, id)[head]
+	// Both Mini App commands refer to the original hold. Rotate the
+	// Telegram buttons while the first send is still pending.
+	for range 2 {
+		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			return teams.MigrateChat(ctx, tx, -1000000000001, -1000000009991)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	button := offers(t, pool, id)[head]
+	if button == "" || button == held {
+		t.Fatal("expected a new delivery key for the same hold")
+	}
 	accept := answer(id, julia, held, "ACCEPT")
 	pass := roster.OfferCommand{Command: command(id, testutil.Dima), OfferID: held}
 	start := make(chan struct{})
@@ -48,6 +61,7 @@ func TestRosterConcurrencyOffer(t *testing.T) {
 	}
 	// Replay both the winner and the loser. There must be a single decision,
 	// revision, publication refresh and (only on acceptance) booking task.
+	svc = roster.Service{DB: pool, Access: svc.Access}
 	if _, err := svc.AnswerOffer(ctx, accept); err != a {
 		t.Fatalf("replayed answer: %v", err)
 	}
@@ -61,9 +75,13 @@ func TestRosterConcurrencyOffer(t *testing.T) {
 			AND (SELECT count(*) FROM delivery_job WHERE game_id=g.id AND kind='REFRESH_PIN')=5
 			AND (SELECT count(*) FROM captain_task WHERE game_id=g.id AND status='OPEN' AND kind='BOOK_NOW')=$3::bool::int
 			AND (SELECT count(*) FROM delivery_job WHERE game_id=g.id AND kind='PROMOTED')=$3::bool::int
+			AND (SELECT count(*) FROM delivery_job WHERE kind='SEAT_OFFER' AND payload->>'registrationId'=$4::uuid::text)=2
+			AND (SELECT status='SUPERSEDED' AND attempts=0 FROM delivery_job WHERE dedupe_key='seat-offer:'||$2)
+			AND NOT EXISTS (SELECT FROM delivery_job WHERE team_id<>g.team_id)
+			AND NOT EXISTS (SELECT FROM delivery_job WHERE kind='PROMOTED' AND payload->>'offerId'<>$6)
 			AND (SELECT seat_offer_id IS NULL AND status=CASE WHEN $3 THEN 'MAIN' ELSE 'LEFT' END FROM registration WHERE id=$4)
 			AND (SELECT status='WAITLIST' AND (seat_offer_id IS NULL)=$3 AND seat_offer_id IS DISTINCT FROM $2::text::uuid FROM registration WHERE id=$5)
-		FROM game g JOIN team t ON t.id=g.team_id WHERE g.id=$1`, id, held, a == nil, head, next).Scan(&ok)
+		FROM game g JOIN team t ON t.id=g.team_id WHERE g.id=$1`, id, held, a == nil, head, next, button).Scan(&ok)
 	if err != nil || !ok {
 		t.Fatalf("inconsistent decision: accept=%v pass=%v err=%v", a, p, err)
 	}

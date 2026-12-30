@@ -6,6 +6,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/LedLimon/quizzy/backend/internal/delivery"
 )
 
 var ErrChatConflict = errors.New("conflicting Telegram chat migration")
@@ -122,7 +124,7 @@ func MigrateChat(ctx context.Context, tx pgx.Tx, oldID, newID int64) error {
 	}
 	// The first setup in the supergroup may have won the race. In that case
 	// attach the alias to that single team without changing its identity.
-	_, err = tx.Exec(ctx, `UPDATE team SET chat_id = $2, migrated_from_chat_id = $1,
+	updated, err := tx.Exec(ctx, `UPDATE team SET chat_id = $2, migrated_from_chat_id = $1,
 		version = version + 1, updated_at = now()
 		WHERE chat_id IN ($1,$2) AND migrated_from_chat_id IS NULL`, oldID, newID)
 	if err != nil {
@@ -136,7 +138,31 @@ func MigrateChat(ctx context.Context, tx pgx.Tx, oldID, newID int64) error {
 		AND NOT EXISTS (SELECT FROM telegram_setup_hint WHERE chat_id=$2 AND welcome_key IS NOT NULL AND status<>'FAILED')`, oldID, newID); err != nil {
 		return err
 	}
-	return replayMembership(ctx, tx, oldID, newID)
+	if err := replayMembership(ctx, tx, oldID, newID); err != nil || updated.RowsAffected() == 0 {
+		return err
+	}
+	// Roster writers take the game before the team. Never wait for them
+	// while holding the binding lock: the inbox retries the whole migration.
+	rows, err := tx.Query(ctx, `
+		SELECT g.team_id,g.id FROM team t JOIN game g ON g.team_id=t.id
+		WHERE t.chat_id=$1 AND t.status='ACTIVE' AND g.status='PUBLISHED'
+			AND g.roster_frozen_at IS NULL AND g.starts_at>clock_timestamp()
+			AND EXISTS (SELECT FROM registration r WHERE r.game_id=g.id AND r.seat_offer_id IS NOT NULL)
+		ORDER BY g.id FOR UPDATE OF g NOWAIT`, newID)
+	if err != nil {
+		return err
+	}
+	type target struct{ Team, Game string }
+	games, err := pgx.CollectRows(rows, pgx.RowToStructByPos[target])
+	if err != nil {
+		return err
+	}
+	for _, g := range games {
+		if err := delivery.ReconcileSeatOffers(ctx, tx, g.Team, g.Game); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Both chat locks are held. Consume early transitions atomically with the

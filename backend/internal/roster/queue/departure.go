@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/LedLimon/quizzy/backend/internal/delivery"
 )
 
 // A vacant game remains actionable even if the last admin also left. In
@@ -151,6 +153,11 @@ func (g *Game) replaceCaptain(ctx context.Context, tx pgx.Tx, userID, memberID s
 	if next != nil {
 		return AssignCaptainTasks(ctx, tx, g.TeamID, g.GameID, *next)
 	}
+	// Retire the former captain's buttons even during a vacancy. A later
+	// appointment must not revive them, even if the same person returns.
+	if err := delivery.ReconcileSeatOffers(ctx, tx, g.TeamID, g.GameID); err != nil {
+		return err
+	}
 	return g.openTask(ctx, tx, "NO_CAPTAIN", fmt.Sprintf("no-captain:%s:%d", g.GameID, g.Version),
 		map[string]any{"urgent": true, "message": "Капитан вышел из чата. Назначь нового капитана игры"})
 }
@@ -165,5 +172,8 @@ func AssignCaptainTasks(ctx context.Context, tx pgx.Tx, teamID, gameID, captainI
 			updated_at = clock_timestamp(), version = version + 1
 		WHERE team_id = $1 AND game_id = $2 AND status = 'OPEN'`,
 		teamID, gameID, captainID)
-	return err
+	if err != nil {
+		return err
+	}
+	return delivery.ReconcileSeatOffers(ctx, tx, teamID, gameID)
 }
