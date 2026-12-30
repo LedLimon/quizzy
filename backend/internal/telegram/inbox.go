@@ -19,6 +19,8 @@ type operation func(context.Context, pgx.Tx) error
 // holder can apply changes, in the same commit that marks the update done.
 func (s Updates) prepare(ctx context.Context, id int64, kind string, e event) (operation, error) {
 	switch kind {
+	case "offer_review":
+		return s.prepareOfferReview(ctx, e)
 	case "start":
 		return func(ctx context.Context, tx pgx.Tx) error {
 			// Start can precede the first Mini App visit. It never grants membership.
