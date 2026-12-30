@@ -38,12 +38,24 @@ func TestSeatOfferUpgradeAndLostReply(t *testing.T) {
 		INSERT INTO registration(team_id,game_id,member_id,added_by,status,queue_seq,seat_offer_id,seat_offered_at)
 		SELECT g.team_id,g.id,m.id,m.id,'WAITLIST',1,gen_random_uuid(),now()
 		FROM game g JOIN team_member m ON m.team_id=g.team_id WHERE m.display_name='Юля'`)
+	if _, err := provider.UpTo(ctx, 41); err != nil {
+		t.Fatal(err)
+	}
+	// A pre-upgrade send reached the old group. Only the live hold needs
+	// a replacement, preserving the original ID used by the Mini App.
+	f.exec(t, `WITH sent AS (
+		UPDATE delivery_job j SET status='SENT',attempts=1,message_id=71,
+			payload=payload||jsonb_build_object('memberId',m.member_id)
+		FROM registration_responsible m WHERE j.payload->>'registrationId'=m.registration_id::text
+		RETURNING j.id
+	) INSERT INTO delivery_attempt(job_id,attempt,chat_id) SELECT id,1,-100 FROM sent`)
 	if err := storage.Migrate(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
 	var key string
 	if err := pool.QueryRow(ctx, `SELECT 'seat-offer:'||r.seat_offer_id FROM registration r
-		JOIN game g ON g.id=r.game_id WHERE g.starts_at>now()`).Scan(&key); err != nil {
+		JOIN game g ON g.id=r.game_id JOIN seat_offer_message p ON p.dedupe_key='seat-offer:'||r.original_offer_id
+		WHERE g.starts_at>now() AND r.seat_offer_id<>r.original_offer_id AND p.chat_id=-100`).Scan(&key); err != nil {
 		t.Fatal(err)
 	}
 	f.check(t, key, "PENDING", 0)

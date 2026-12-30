@@ -74,12 +74,13 @@ func (g *Game) AcceptOffer(ctx context.Context, tx pgx.Tx, offerID string, now t
 	}
 	g.Registration = &Registration{ID: g.promoted[0].ID, Status: "MAIN"}
 	g.Action = "OFFER_ACCEPTED"
+	g.acceptedOffer = offerID
 	return nil
 }
 
 func (g *Game) promote(ctx context.Context, tx pgx.Tx, waiting string, selection any, now time.Time) error {
 	rows, err := tx.Query(ctx, waiting+`, promoted AS (
-			UPDATE registration r SET status='MAIN', promoted_at=$4, seat_offer_id=NULL, seat_offered_at=NULL,
+			UPDATE registration r SET status='MAIN', promoted_at=$4, seat_offer_id=NULL, original_offer_id=NULL, seat_offered_at=NULL,
 				promotion_number=r.promotion_number+1
 			FROM waiting w WHERE r.id=w.id
 			RETURNING r.id, coalesce(r.member_id, r.invited_by) AS recipient, r.promotion_number, r.queue_seq
@@ -173,8 +174,8 @@ func (g *Game) enqueue(ctx context.Context, tx pgx.Tx, kind, key string, payload
 }
 
 func (g *Game) EnqueueAllocations(ctx context.Context, tx pgx.Tx) error {
-	for _, o := range g.offered {
-		if err := g.enqueue(ctx, tx, "SEAT_OFFER", "seat-offer:"+o.ID, o); err != nil {
+	if len(g.offered) > 0 {
+		if err := delivery.ReconcileSeatOffers(ctx, tx, g.TeamID, g.GameID); err != nil {
 			return err
 		}
 	}
@@ -184,7 +185,7 @@ func (g *Game) EnqueueAllocations(ctx context.Context, tx pgx.Tx) error {
 			OfferID string `json:"offerId,omitempty"`
 		}{promotion: p}
 		if g.Action == "OFFER_ACCEPTED" {
-			event.OfferID = g.OfferID
+			event.OfferID = g.acceptedOffer
 		}
 		if err := g.enqueue(ctx, tx, "PROMOTED", delivery.PromotionKey(p.ID, p.Number), event); err != nil {
 			return err

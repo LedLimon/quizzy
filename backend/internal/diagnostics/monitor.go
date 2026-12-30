@@ -105,7 +105,8 @@ func (m monitor) delivery(ctx context.Context, log *slog.Logger) error {
 		}
 		signal := log.With("code", code, "teamId", team, "gameId", game, "items", count, "seconds", seconds)
 		signal.Info("metric")
-		if code == "PIN_LAG" && seconds <= 60 || code == "NOTIFICATION_LAG" && seconds <= 120 {
+		if code == "PIN_LAG" && seconds <= 60 ||
+			(code == "NOTIFICATION_LAG" || code == "BOOKING_CHECK_LAG") && seconds <= 120 {
 			continue
 		}
 		alerts++

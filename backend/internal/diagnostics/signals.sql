@@ -30,17 +30,18 @@ WITH pins AS (
     ORDER BY r.id,coalesce(p.created_at,r.updated_at)
 ), due AS (
     SELECT team_id, game_id,
-        CASE WHEN kind='REMINDER' AND pg_input_is_valid(payload->>'scheduledAt','timestamptz')
+        CASE WHEN kind='BOOKING_CHECK' THEN 'BOOKING_CHECK_LAG' ELSE 'NOTIFICATION_LAG' END AS signal,
+        CASE WHEN kind IN ('REMINDER','BOOKING_CHECK') AND pg_input_is_valid(payload->>'scheduledAt','timestamptz')
             THEN (payload->>'scheduledAt')::timestamptz
-            WHEN attempts>0 AND kind<>'REMINDER' THEN least(created_at,run_at)
+            WHEN attempts>0 AND kind NOT IN ('REMINDER','BOOKING_CHECK') THEN least(created_at,run_at)
             ELSE run_at END AS scheduled
-    FROM delivery_job WHERE kind NOT IN ('REFRESH_PIN','BOOKING_CHECK') AND status IN ('PENDING','LEASED','SENDING')
+    FROM delivery_job WHERE kind<>'REFRESH_PIN' AND status IN ('PENDING','LEASED','SENDING')
 )
 SELECT 'PIN_LAG' AS signal, id AS team_id, game_id, 1::bigint AS items,
     extract(epoch FROM now()-since)::float8 AS seconds FROM gaps
 UNION ALL
-SELECT 'NOTIFICATION_LAG', team_id, game_id, count(*),
-    extract(epoch FROM now()-min(scheduled)) FROM due WHERE scheduled<=now() GROUP BY team_id,game_id
+SELECT signal, team_id, game_id, count(*),
+    extract(epoch FROM now()-min(scheduled)) FROM due WHERE scheduled<=now() GROUP BY signal,team_id,game_id
 UNION ALL
 SELECT 'UNKNOWN', team_id, game_id, count(*), 0
     FROM delivery_job WHERE status='UNKNOWN' GROUP BY team_id,game_id

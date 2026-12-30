@@ -160,6 +160,9 @@ func (s Service) createDraft(ctx context.Context, tx pgx.Tx, a actor, body []byt
 		(input.TemplateKey == nil || strings.TrimSpace(*input.TemplateKey) == "") {
 		return Detail{}, invalidField("templateKey", "Выбери шаблон команды")
 	}
+	if input.TemplateKey != nil && strings.ContainsRune(*input.TemplateKey, 0) {
+		return Detail{}, invalidNULField("templateKey")
+	}
 	_, hasEvent := request["catalogEventId"]
 	_, hasVersion := request["catalogVersion"]
 	var event catalog.Selection
@@ -188,6 +191,13 @@ func (s Service) createDraft(ctx context.Context, tx pgx.Tx, a actor, body []byt
 		}
 		input.Fields, err = teams.EventFields(facts, manual)
 		if err != nil {
+			// A limit correction can be rejected during the merge, before draft validation.
+			var edit struct {
+				LimitCorrectionReason string `json:"limitCorrectionReason"`
+			}
+			if json.Unmarshal(manual, &edit) == nil && strings.ContainsRune(edit.LimitCorrectionReason, 0) {
+				return Detail{}, invalidNULField("fields.limitCorrectionReason")
+			}
 			return Detail{}, invalidField("fields", "Проверь правки и причину изменения лимита организатора")
 		}
 		if input.TemplateKey == nil {

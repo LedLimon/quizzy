@@ -42,7 +42,8 @@ type Game struct {
 	OrganizerLimit    *int
 	NextSeq, Version  int64
 	Action, Reason    string
-	OfferID           string // invitation resolved by this command
+	OfferID           string // stable hold resolved by this command
+	acceptedOffer     string // button version to edit after acceptance
 	held              int    // subset of WAITLIST, never part of MainCount
 	offered           []offer
 	promoted          []promotion
@@ -113,7 +114,7 @@ func (g *Game) Remove(ctx context.Context, tx pgx.Tx, id, status, reason string)
 	g.Registration = &Registration{Status: "LEFT"}
 	g.Action, g.Reason = "REGISTRATION_LEFT", reason
 	err := tx.QueryRow(ctx, `
-		UPDATE registration SET status='LEFT', left_at=clock_timestamp(), seat_offer_id=NULL, seat_offered_at=NULL
+		UPDATE registration SET status='LEFT', left_at=clock_timestamp(), seat_offer_id=NULL, original_offer_id=NULL, seat_offered_at=NULL
 		WHERE team_id=$1 AND game_id=$2 AND id=$3 AND status=$4 RETURNING id`,
 		g.TeamID, g.GameID, id, status).Scan(&g.Registration.ID)
 	if err != nil {

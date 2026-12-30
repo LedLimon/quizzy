@@ -224,6 +224,13 @@ func TestCatalogSyncConcurrentSources(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkDB(t, db, `SELECT conflicting AND data->>'Venue'='New hall' FROM catalog_event WHERE data->>'Title'='club'`)
+	now = now.Add(3 * time.Hour)
+	venue = "Hall"
+	if err := s.RunDue(ctx, feed("uncertain", "B", false)); err != nil {
+		t.Fatal(err)
+	}
+	checkDB(t, db, `SELECT conflicting AND status='CHECK_REQUIRED' AND cardinality(ambiguous_with)=0
+		FROM catalog_event WHERE data->>'Title'='club'`)
 }
 
 func TestCatalogSyncLateWorker(t *testing.T) {

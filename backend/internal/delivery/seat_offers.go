@@ -15,6 +15,13 @@ type OfferMessage struct {
 	Text      string
 }
 
+// ReconcileSeatOffers queues the initial invitation or replaces only the
+// versions whose address changed. The caller holds the game lock.
+func ReconcileSeatOffers(ctx context.Context, tx pgx.Tx, team, game string) error {
+	_, err := tx.Exec(ctx, "SELECT reconcile_seat_offers($1,$2)", team, game)
+	return err
+}
+
 // CloseSeatOffers runs under the game lock before clearing one hold on
 // removal, or all holds at kickoff/cancellation. A send already in flight
 // will release its team lease before this edit can read the message ID.
@@ -41,11 +48,17 @@ func (n *notification) reserveRecipient(ctx context.Context, tx pgx.Tx, j Job) (
 			OR (r.status='WAITLIST' AND r.seat_offer_id=nullif($5,'')::uuid))
 		FOR SHARE OF m`, j.TeamID, j.GameID, n.eventID, n.number, n.offer.OfferID).
 		Scan(&user, &member, &name, &guest)
-	if err == nil && j.Kind == "SEAT_OFFER" {
-		// Bind the actual addressee before the send. A later transfer cannot
-		// make the old captain's buttons valid for a different person.
-		_, err = tx.Exec(ctx, `UPDATE delivery_job SET payload=payload || jsonb_build_object('memberId',$2::text)
-			WHERE dedupe_key=$1`, j.DedupeKey, member)
+	if err != nil || j.Kind != "SEAT_OFFER" {
+		return user, name, guest, err
+	}
+	// Complete a legacy binding, but never redirect a version that was
+	// queued for a different member or chat.
+	tag, err := tx.Exec(ctx, `UPDATE delivery_job SET payload=payload ||
+			jsonb_build_object('memberId',$2::text,'chatId',$3::bigint)
+		WHERE dedupe_key=$1 AND (NOT payload ? 'memberId' OR payload->>'memberId'=$2)
+			AND (NOT payload ? 'chatId' OR payload->>'chatId'=$3::bigint::text)`, j.DedupeKey, member, j.ChatID)
+	if err == nil && tag.RowsAffected() == 0 {
+		return 0, "", "", pgx.ErrNoRows
 	}
 	return user, name, guest, err
 }
@@ -59,7 +72,7 @@ func (n *notification) renderOfferDecision(ctx context.Context, tx pgx.Tx, j Job
 		JOIN registration r ON r.game_id=g.id AND r.team_id=g.team_id AND r.id=$3
 		LEFT JOIN team_member m ON m.team_id=r.team_id AND m.id=r.member_id
 		WHERE p.team_id=$1 AND p.game_id=$2 AND p.registration_id=r.id::text
-			AND p.dedupe_key='seat-offer:'||$4 AND p.chat_id=$5 AND r.seat_offer_id IS NULL`,
+			AND p.dedupe_key='seat-offer:'||$4 AND p.chat_id=$5 AND r.seat_offer_id::text IS DISTINCT FROM $4`,
 		j.TeamID, j.GameID, n.eventID, n.offer.OfferID, j.ChatID).
 		Scan(&n.offer.MessageID, &name, &title, &when, &status)
 	if err != nil {
