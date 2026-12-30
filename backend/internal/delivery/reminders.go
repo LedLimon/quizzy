@@ -39,6 +39,9 @@ func (n *notification) renderGame(ctx context.Context, tx pgx.Tx, j Job) error {
 	}
 	var g gameNotice
 	cancel := j.Kind == "GAME_CANCELLED"
+	// A manual command keeps its original timing version in the dedupe key,
+	// but uses the game's current conditions and lineup at the send boundary.
+	manual := j.Kind == "REMINDER" && strings.HasPrefix(e.RuleID, "manual:")
 	now := n.now()
 	err := tx.QueryRow(ctx, `SELECT g.title,g.booking_status,t.public_key,g.time_zone,g.starts_at,g.booking_deadline_at,
 		`+availability.SeatsSQL+`,g.show_price,g.show_address,g.details,
@@ -49,8 +52,8 @@ func (n *notification) renderGame(ctx context.Context, tx pgx.Tx, j Job) error {
 			($4 AND g.status='CANCELLED' AND g.version=$5 AND g.roster_snapshot IS NOT NULL
 				AND coalesce(g.ends_at,g.starts_at+interval '3 hours')>$6)
 			OR (NOT $4 AND g.status='PUBLISHED' AND g.starts_at>$6 AND g.archived_at IS NULL
-				AND g.roster_frozen_at IS NULL AND g.timing_version=$7))`,
-		j.TeamID, j.GameID, e.CancelledBy, cancel, e.Version, now, e.TimingVersion).
+				AND g.roster_frozen_at IS NULL AND (g.timing_version=$7 OR $8)))`,
+		j.TeamID, j.GameID, e.CancelledBy, cancel, e.Version, now, e.TimingVersion, manual).
 		Scan(&g.title, &g.booking, &g.key, &g.zone, &g.start, &g.deadline, &g.availableSeats, &g.showPrice, &g.showAddress, &g.details, &g.reason, &g.cancelledBy)
 	if err != nil {
 		return err
@@ -70,7 +73,7 @@ func (n *notification) renderGame(ctx context.Context, tx pgx.Tx, j Job) error {
 			j.DedupeKey != fmt.Sprintf("REMINDER:%s:%d:%s", *j.GameID, e.TimingVersion, e.RuleID) {
 			return pgx.ErrNoRows
 		}
-		if !strings.HasPrefix(e.RuleID, "manual:") {
+		if !manual {
 			// After downtime or a delayed retry only the latest due reminder is useful.
 			var newer bool
 			err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM delivery_job WHERE team_id=$1 AND game_id=$2

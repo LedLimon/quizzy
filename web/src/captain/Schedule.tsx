@@ -236,7 +236,8 @@ function Workspace({ api, team, telegram, accessError, close, gameId }: DialogPr
         return;
       }
       if (result && 'acceptedAt' in result) {
-        show({ ...screen, detail: current }, 'Напоминание в очереди');
+        show({ ...screen, detail: current }, 'Напоминание в очереди. Бот уточнит условия и состав перед отправкой. ' +
+          'Если состав пуст, игра отменена, уже началась или площадка отказала, напоминание не уйдёт.');
         return;
       }
       if (result && (result.teamId !== teamId || result.gameId !== game.gameId)) throw new ApiError(403);

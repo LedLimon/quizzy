@@ -118,12 +118,13 @@ func (d draft) queueChanges(ctx context.Context, tx pgx.Tx, notice gameChanges, 
 	return d.enqueueEvent(ctx, tx, "GAME_CHANGED", now, notice)
 }
 
-// A leased job has not crossed the send boundary. Revoke its lease too,
-// without discarding evidence of an in-flight or uncertain external call.
+// Replanning replaces scheduled slots only. Keep a manual command and its
+// lease until the game closes. Never revoke an in-flight or uncertain send.
 func (d draft) revokeNotifications(ctx context.Context, tx pgx.Tx, closed bool) error {
 	_, err := tx.Exec(ctx, `UPDATE delivery_job SET status='SUPERSEDED', lease_until=NULL, updated_at=clock_timestamp()
 		WHERE team_id=$1 AND game_id=$2 AND status IN ('PENDING','LEASED')
-		  AND (kind IN ('REMINDER','BOOKING_CHECK') OR
+		  AND (kind='BOOKING_CHECK' OR
+			(kind='REMINDER' AND ($3 OR coalesce(payload->>'ruleId','') NOT LIKE 'manual:%')) OR
 			(kind IN ('CHECK_BOOKING','BOOKING_DEADLINE','LOW_ROSTER') AND NOT EXISTS (
 				SELECT FROM captain_task c WHERE c.team_id=$1 AND c.game_id=$2 AND c.status='OPEN'
 					AND c.reason_key=delivery_job.dedupe_key)) OR ($3 AND (
