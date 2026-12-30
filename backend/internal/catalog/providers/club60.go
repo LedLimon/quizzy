@@ -117,7 +117,7 @@ func club60ScheduleCards(batch *catalog.ImportBatch, rows *goquery.Selection) []
 		}
 		if i, duplicate := byKey[key[1]]; duplicate {
 			if cards[i].row != nil {
-				batch.Warn(fmt.Sprintf("club60 %s: повторная карточка в расписании", key[1]))
+				batch.WarnEvent(key[1], fmt.Sprintf("club60 %s: повторная карточка в расписании", key[1]))
 				cards[i].row = nil
 			}
 			continue
@@ -145,7 +145,7 @@ func club60Empty(doc *goquery.Document) bool {
 }
 
 func club60AddEvent(batch *catalog.ImportBatch, row *goquery.Selection, byTicket map[string][]*goquery.Selection, offers []string, key, title string, scheduleSource, citySource catalog.Source) {
-	warn := func(message string) { batch.Warn("club60 " + key + ": " + message) }
+	warn := func(message string) { batch.WarnEvent(key, "club60 "+key+": "+message) }
 	local, ok := club60ParseDate(club60Field(row, ".game_application_date"), club60Field(row, ".game_application_time"))
 	if !ok {
 		warn("нет распознаваемой даты или времени игры")
@@ -240,7 +240,9 @@ func club60AddEvent(batch *catalog.ImportBatch, row *goquery.Selection, byTicket
 	if event.Format == "" {
 		warn("нет площадки и явного формата игры")
 	}
-	event.Price, event.Surcharge = club60Prices(priceText, warn)
+	event.Price, event.Surcharge = club60Prices(priceText, func(message string) {
+		batch.WarnPrice(key, "club60 "+key+": "+message)
+	})
 	batch.AddEvent(event, scheduleSource, related...)
 }
 

@@ -446,7 +446,7 @@ function Workspace({ api, team, telegram, accessError, close, gameId }: DialogPr
           await afterChange(signal, 'games');
           signal.throwIfAborted();
           const problem = error.status === 404 ? 'Карточка больше недоступна.' : error.status === 409
-            ? 'Данные каталога изменились или игра уже добавлена.' :
+            ? error.detail?.message || 'Данные каталога изменились или игра уже добавлена.' :
               error.detail?.fieldErrors?.map(field => field.message).join(' ') || 'Проверьте условия игры или создайте её вручную.';
           setFailure('«' + selections[index].event.conditions.title + '». ' + problem +
             ' Проверьте обновлённый каталог. Черновики добавлены · ' + added);

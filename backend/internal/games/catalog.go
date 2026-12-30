@@ -14,6 +14,12 @@ import (
 	"github.com/LedLimon/quizzy/backend/internal/teams"
 )
 
+// CatalogUnavailable carries only the public explanation shown in the catalog.
+type CatalogUnavailable struct{ Reason string }
+
+func (e *CatalogUnavailable) Error() string { return e.Reason }
+func (e *CatalogUnavailable) Unwrap() error { return ErrState }
+
 func (s Service) ListCatalog(ctx context.Context, teamID string, caller identity.Actor, f catalog.Filters) (catalog.Suggestions, error) {
 	var result catalog.Suggestions
 	err := s.withActor(ctx, teamID, caller, teams.ManageTeam, gameTx{snapshot: true}, func(tx pgx.Tx, a actor) error {

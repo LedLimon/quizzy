@@ -23,6 +23,7 @@ type ImportBatch struct {
 	Events        []ExternalQuizEvent
 	Complete      bool
 	Warnings      []string
+	review        map[string]string // external key -> reason, independent of coverage
 }
 
 // ExternalQuizEvent is keyed by Provider and ExternalKey (ID or stable
@@ -71,9 +72,33 @@ func (b *ImportBatch) RecordSource(source Source) {
 	}
 }
 
+// Warn records incomplete coverage. It cannot discredit unrelated rows.
+// Reject an unrecognizable page with ErrSchedule instead.
 func (b *ImportBatch) Warn(message string) {
 	b.Complete = false
 	b.Warnings = append(b.Warnings, message)
+}
+
+// WarnEvent also marks this key for review, even if the row has to be
+// skipped and only the previous observation is available.
+func (b *ImportBatch) WarnEvent(key, message string) {
+	b.Warn(message)
+	if key == "" {
+		return
+	}
+	if b.review == nil {
+		b.review = make(map[string]string)
+	}
+	if b.review[key] == "" {
+		b.review[key] = "DETAILS"
+	}
+}
+
+func (b *ImportBatch) WarnPrice(key, message string) {
+	b.WarnEvent(key, message)
+	if key != "" {
+		b.review[key] = "PRICE"
+	}
 }
 
 // AddEvent filters by the start instant and preserves useful fields even
@@ -83,30 +108,30 @@ func (b *ImportBatch) AddEvent(event ExternalQuizEvent, source Source, others ..
 	for _, s := range event.Sources {
 		b.RecordSource(s)
 	}
+	if strings.TrimSpace(event.ExternalKey) == "" {
+		event.ExternalKey = event.EventURL
+	}
 	if event.StartsAt.IsZero() {
-		b.Warn("missing start time")
+		b.WarnEvent(event.ExternalKey, "missing start time")
 		return
 	}
 	if event.StartsAt.Before(b.FromInclusive) || !event.StartsAt.Before(b.ToExclusive) {
 		return
 	}
-	if strings.TrimSpace(event.ExternalKey) == "" {
-		event.ExternalKey = event.EventURL
-	}
 	if strings.TrimSpace(event.ExternalKey) == "" || strings.TrimSpace(event.Title) == "" {
-		b.Warn("missing event identity or title")
+		b.WarnEvent(event.ExternalKey, "missing event identity or title")
 		return
 	}
 	event.Provider = b.Provider
 	event.TimeZone = b.City.TimeZone
 	event.StartsAt = event.StartsAt.In(b.FromInclusive.Location())
 	if !event.Price.normalize(false) {
-		b.Warn(fmt.Sprintf("%s: invalid price", event.ExternalKey))
+		b.WarnPrice(event.ExternalKey, fmt.Sprintf("%s: invalid price", event.ExternalKey))
 	}
 	if event.Surcharge != nil {
 		extra := *event.Surcharge
 		if !extra.Price.normalize(true) {
-			b.Warn(fmt.Sprintf("%s: invalid surcharge", event.ExternalKey))
+			b.WarnPrice(event.ExternalKey, fmt.Sprintf("%s: invalid surcharge", event.ExternalKey))
 		}
 		event.Surcharge = &extra
 	}

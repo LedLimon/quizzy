@@ -383,7 +383,7 @@ async function setup(page: Page) {
     source(52, 'Кино', { address: null }),
     { ...source(53, 'Музыка', { organizer: 'Синтетика' }), favorite: true },
     source(54, 'Наука'),
-    { ...source(55, 'Пропавшая игра'), status: 'CHECK_REQUIRED' },
+    { ...source(55, 'Пропавшая игра'), status: 'CHECK_REQUIRED', warnings: ['Игра пропала из афиши.'] },
     { ...already, conditions: { ...already.conditions, title: 'Уже выбранная игра', startsAt: base.conditions.startsAt } },
   ];
   catalog.sources[1].status = 'FAILED';
@@ -573,7 +573,7 @@ test('фильтры, три игры из каталога, дубль, пра�
   await button(page, '＋ Игра').tap();
   await button(page, 'Найти игры').tap();
   await expect(dialog(page).getByRole('heading', { name: 'Найти игры' })).toBeVisible();
-  await expect(dialog(page)).toContainText('Карточка пропала из афиши');
+  await expect(dialog(page)).toContainText('Игра пропала из афиши.');
   await expect(dialog(page).getByRole('link', { name: /Афиша Петербурга на FindQuiz/ })).toHaveCount(0);
   await expect(dialog(page).getByRole('article').first().getByRole('link')).toHaveAttribute('href', 'https://example.org/quiz/6');
   await expect(dialog(page)).toContainText('Заполните поля · адрес');

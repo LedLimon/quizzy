@@ -194,9 +194,10 @@ export function Catalog({ api, team, settings, games, series, remember, weeks, a
           <p>{priceText(c.price)}{c.organizerLimit && ' · До ' + c.organizerLimit + ' игроков'}</p>
           {sources.length > 0 && <div className="cap-buttons">{sources.map(({ url, host }) =>
             <a key={url} href={url} target="_blank" rel="noreferrer">{host}</a>)}</div>}
-          {event.status === 'CHECK_REQUIRED' && <p className="cap-warning">Карточка пропала из афиши или требует проверки. Свяжитесь с организатором.</p>}
           {event.status === 'CANCELLED' && <p className="cap-warning">В афише указана отмена. Проверьте её у организатора.</p>}
           {event.warnings.map((message, index) => <p key={index} className="warning">{message}</p>)}
+          {event.status === 'CHECK_REQUIRED' && !event.selectedGameId &&
+            <p className="cap-warning">Уточните условия у организатора и создайте игру вручную.</p>}
           {game?.status !== 'PUBLISHED' && <MissingConditions conditions={game?.conditions ?? c} />}
           {game?.status === 'PUBLISHED' ? <button className="action" onClick={() => openPublished(game)}>Уже в расписании</button>
             : selectable(event) ? <>
