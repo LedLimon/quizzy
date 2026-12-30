@@ -119,6 +119,11 @@ func (f *reminderClock) publish(start, fields string) string {
 	f.t.Helper()
 	created := f.call("POST", "/games", `{"fields":{"title":"Кино <&>","startsAt":"`+start+`",
   "format":"OFFLINE","venue":"Бар","address":"Улица, 1","note":"секрет"`+fields+`},"joinCreator":false}`, 201)
+	return f.publishDraft(created)
+}
+
+func (f *reminderClock) publishDraft(created string) string {
+	f.t.Helper()
 	var d games.Detail
 	if err := json.Unmarshal([]byte(created), &d); err != nil {
 		f.t.Fatal(err)

@@ -468,17 +468,8 @@ func (s Service) applyEdit(ctx context.Context, tx pgx.Tx, a actor, d draft, fie
 			return Detail{}, err
 		}
 		if timingChanged {
-			if _, err := tx.Exec(ctx, `UPDATE captain_task SET status='DISMISSED', version=version+1, updated_at=clock_timestamp()
-				WHERE team_id=$1 AND game_id=$2 AND status='OPEN' AND
-				((kind='CHECK_BOOKING' AND due_at<>$3) OR (kind='BOOKING_DEADLINE' AND due_at IS DISTINCT FROM $4)
-				OR (kind='LOW_ROSTER' AND $5))`,
-				d.TeamID, d.ID, d.StartsAt, d.BookingDeadlineAt, d.awaitingPrebookingCheck); err != nil {
-				return Detail{}, err
-			}
-			if err := d.revokeNotifications(ctx, tx, false); err != nil {
-				return Detail{}, err
-			}
-			if err := d.planNotifications(ctx, tx, now); err != nil {
+			bookingTimeChanged := !beforeStart.Equal(d.StartsAt) || slices.Contains(changed, "bookingDeadlineAt")
+			if err := d.rescheduleNotifications(ctx, tx, now, bookingTimeChanged); err != nil {
 				return Detail{}, err
 			}
 			if err := d.queueChanges(ctx, tx, notice, now); err != nil {

@@ -228,20 +228,25 @@ func (n *notification) render(ctx context.Context, tx pgx.Tx, j Job) error {
 	return nil
 }
 
+// BookingDeadlineRule takes precedence over the day-before check, regardless
+// of the size of the lineup. Planning and delayed delivery use the same cutoffs.
+func BookingDeadlineRule(booking string, deadline *time.Time, now time.Time) string {
+	if booking != "NOT_REQUESTED" || deadline == nil || now.Before(deadline.Add(-2*time.Hour)) {
+		return ""
+	}
+	if now.Before(*deadline) {
+		return "beforeDeadline"
+	}
+	return "deadline"
+}
+
 // BookingWarningDue is checked both when opening a task and when binding
 // its recipient. Delayed warnings must not displace a more urgent one.
 func BookingWarningDue(rule, booking string, count, minimum int, deadline *time.Time, now time.Time) bool {
-	urgent := booking == "NOT_REQUESTED" && deadline != nil && !now.Before(deadline.Add(-2*time.Hour))
-	switch rule {
-	case "dayBefore":
-		return !urgent && booking != "DECLINED" && (booking != "CONFIRMED" || count < minimum)
-	case "beforeDeadline":
-		return urgent && now.Before(*deadline)
-	case "deadline":
-		return urgent && !now.Before(*deadline)
-	default:
-		return false
+	if urgent := BookingDeadlineRule(booking, deadline, now); urgent != "" {
+		return rule == urgent
 	}
+	return rule == "dayBefore" && booking != "DECLINED" && (booking != "CONFIRMED" || count < minimum)
 }
 
 func BookingWarning(rule string, count, minimum int) string {
