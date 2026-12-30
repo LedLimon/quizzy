@@ -2,9 +2,12 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/LedLimon/quizzy/backend/internal/roster/availability"
 )
 
 // A zero MessageID creates an invitation. All other calls must only edit
@@ -19,6 +22,22 @@ type OfferMessage struct {
 // versions whose address changed. The caller holds the game lock.
 func ReconcileSeatOffers(ctx context.Context, tx pgx.Tx, team, game string) error {
 	_, err := tx.Exec(ctx, "SELECT reconcile_seat_offers($1,$2)", team, game)
+	return err
+}
+
+var errOfferPaused = errors.New("seat unavailable")
+
+// ResumeSeatOffers runs under the game lock. Count all holds before
+// filtering jobs, so an earlier delivered offer keeps its priority.
+func ResumeSeatOffers(ctx context.Context, tx pgx.Tx, team, game string, slots int) error {
+	_, err := tx.Exec(ctx, `
+		UPDATE delivery_job SET run_at=now(), last_error=NULL, updated_at=now()
+		WHERE team_id=$1 AND game_id=$2 AND kind='SEAT_OFFER' AND status='PENDING'
+			AND last_error=$3 AND dedupe_key IN (
+				SELECT 'seat-offer:'||seat_offer_id FROM registration
+				WHERE team_id=$1 AND game_id=$2 AND seat_offer_id IS NOT NULL
+				ORDER BY queue_seq LIMIT $4
+			)`, team, game, errOfferPaused.Error(), slots)
 	return err
 }
 
@@ -41,13 +60,14 @@ func (n *notification) reserveRecipient(ctx context.Context, tx pgx.Tx, j Job) (
 	var user int64
 	var member, name, guest string
 	err := tx.QueryRow(ctx, `
-		SELECT m.telegram_user_id,m.member_id,m.display_name,coalesce(r.guest_name,'')
+		SELECT m.telegram_user_id,m.member_id,m.display_name,coalesce(r.guest_name,''),
+			CASE WHEN $5='' THEN 0 ELSE `+availability.EarlierHoldsSQL+` END
 		FROM registration r JOIN registration_responsible m ON m.registration_id=r.id
 		WHERE r.team_id=$1 AND r.game_id=$2 AND r.id=$3 AND (
 			($5='' AND r.status='MAIN' AND r.promoted_at IS NOT NULL AND r.promotion_number=$4)
 			OR (r.status='WAITLIST' AND r.seat_offer_id=nullif($5,'')::uuid))
 		FOR SHARE OF m`, j.TeamID, j.GameID, n.eventID, n.number, n.offer.OfferID).
-		Scan(&user, &member, &name, &guest)
+		Scan(&user, &member, &name, &guest, &n.earlier)
 	if err != nil || j.Kind != "SEAT_OFFER" {
 		return user, name, guest, err
 	}
