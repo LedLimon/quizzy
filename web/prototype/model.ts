@@ -71,7 +71,7 @@ export function newMatch(team: Team, c: Schema['Conditions'], defaults = setting
       status: 'DRAFT', conditions: { ...c }, captain: { memberId: team.memberId, displayName: team.displayName },
       bookingStatus: 'NOT_REQUESTED', confirmedSeats: null, bookingAtRisk: false,
       minToBook: Math.min(defaults.minToBook, capacity), waitlistEnabled: defaults.waitlistEnabled,
-      roster: { capacity, mainCount: 0, waitingCount: 0 }, rosterVersion: 0, version: 1,
+      roster: { capacity, mainCount: 0, waitingCount: 0, availableSeats: 0, canWaitlist: false }, rosterVersion: 0, version: 1,
       actions: { canJoin: false, canLeave: false, canManage: true, canCancel: false, canRemind: false, warnBeforeLeave: false },
       estimate: null, note: null, result: null, myRegistration: null, canEditResult: false,
       archivedAt: null, cancellationReason: null,

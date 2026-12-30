@@ -34,6 +34,9 @@ try {
   await button('В резерв', chat).click();
   await expect(chat).toContainText('Резерв · 1 · Дима');
   await page.getByLabel('Чат команды', { exact: true }).selectOption({ label: 'Мосты' });
+  const music = chat.locator('.post-game').filter({ hasText: 'Угадай мелодию' });
+  await expect(music).toContainText('Свободных мест · 0');
+  await expect(button('В резерв', music)).toBeVisible();
   await button('Подтверждаю', chat).click();
   await expect(chat).toContainText('Состав 4/4 · Таня, Ева, Рома, Дима');
   const league = chat.locator('.post-game').filter({ hasText: 'Первая лига' });
