@@ -7,46 +7,29 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The caller holds the game lock. Only the final lineup matters, including
-// everyone promoted by this change. A booking can have at most one of these
-// problems at a time. Other tasks (e.g. changes from the catalog) are unrelated.
-func (g *Game) BookingTasks(ctx context.Context, tx pgx.Tx, warnOnShortfall bool) error {
-	kind := ""
-	data := map[string]any{"mainCount": g.Roster.MainCount}
-	switch {
-	case g.BookingStatus == "DECLINED":
-		kind = "BOOKING_DECLINED"
-	case g.Prebooked && !g.PrebookingChecked:
-		// The day-before worker owns the first shortfall check.
-	case g.Roster.MainCount < min(g.Minimum, g.Roster.Capacity):
-		// A smaller confirmed team requires explicit acceptance at booking.
-		kind = "LOW_ROSTER"
-		data["minimum"] = min(g.Minimum, g.Roster.Capacity)
-	}
-
-	_, err := tx.Exec(ctx, `
-		UPDATE captain_task SET status='DONE', version=version+1, updated_at=clock_timestamp()
-		WHERE team_id=$1 AND game_id=$2 AND status='OPEN' AND kind<>$3
-			AND kind IN ('BOOK_NOW','LOW_ROSTER','BOOKING_DECLINED')`,
-		g.TeamID, g.GameID, kind)
-	if err != nil || kind == "" {
+// BookingTasks runs after the venue response and any automatic promotions.
+func (g *Game) BookingTasks(ctx context.Context, tx pgx.Tx) error {
+	if err := g.reconcileWarning(ctx, tx, bookingCheck{}, true); err != nil {
 		return err
 	}
-
-	// Update the same warning until the condition clears. A subsequent
-	// recurrence gets a new identity, so an old decision cannot hide it.
+	declined := g.BookingStatus == "DECLINED"
+	_, err := tx.Exec(ctx, `
+		UPDATE captain_task SET status='DONE', version=version+1, updated_at=clock_timestamp()
+		WHERE team_id=$1 AND game_id=$2 AND status='OPEN'
+			AND (kind='BOOK_NOW' OR (kind='BOOKING_DECLINED' AND NOT $3))`,
+		g.TeamID, g.GameID, declined)
+	if err != nil || !declined {
+		return err
+	}
+	data := map[string]any{"mainCount": g.Roster.MainCount}
 	tag, err := tx.Exec(ctx, `
-		UPDATE captain_task SET data=$4, version=version+1, updated_at=clock_timestamp()
-		WHERE team_id=$1 AND game_id=$2 AND status='OPEN' AND kind=$3`,
-		g.TeamID, g.GameID, kind, data)
+		UPDATE captain_task SET data=$3, version=version+1, updated_at=clock_timestamp()
+		WHERE team_id=$1 AND game_id=$2 AND status='OPEN' AND kind='BOOKING_DECLINED'`,
+		g.TeamID, g.GameID, data)
 	if err != nil || tag.RowsAffected() > 0 {
 		return err
 	}
-	// Once acknowledged, an improving headcount is not another warning.
-	if kind == "LOW_ROSTER" && !warnOnShortfall {
-		return nil
-	}
-	return g.openTask(ctx, tx, kind, kind+":"+g.GameID+":"+uuid.NewString(), data)
+	return g.openTask(ctx, tx, "BOOKING_DECLINED", "BOOKING_DECLINED:"+g.GameID+":"+uuid.NewString(), data)
 }
 
 func (g *Game) openTask(ctx context.Context, tx pgx.Tx, kind, key string, data map[string]any) error {

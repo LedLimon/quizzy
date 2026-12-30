@@ -137,6 +137,13 @@ func Resolve(ctx context.Context, tx pgx.Tx, a Actor, t Task, r Resolution) (Tas
 	if err != nil {
 		return Task{}, err
 	}
+	if t.Kind == "LOW_ROSTER" || t.Kind == "CHECK_BOOKING" {
+		if _, err := tx.Exec(ctx, `UPDATE delivery_job SET status='SUPERSEDED',lease_until=NULL,updated_at=clock_timestamp()
+			WHERE team_id=$1 AND game_id=$2 AND kind=$3 AND payload->>'taskId'=$4
+				AND status IN ('PENDING','LEASED')`, a.TeamID, t.GameID, t.Kind, t.ID); err != nil {
+			return Task{}, err
+		}
+	}
 	_, err = tx.Exec(ctx, `
 		INSERT INTO audit_log(team_id,actor_id,action,entity_type,entity_id,changes,created_at)
 		VALUES ($1,$2,'TASK_RESOLVED','CAPTAIN_TASK',$3,$4,clock_timestamp())`,

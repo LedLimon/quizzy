@@ -2,13 +2,13 @@ package games
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/LedLimon/quizzy/backend/internal/delivery"
+	"github.com/LedLimon/quizzy/backend/internal/roster/queue"
 )
 
 // ErrBookingCheck marks a failed check whose retry was durably scheduled.
@@ -96,76 +96,35 @@ func retryBookingCheck(ctx context.Context, tx pgx.Tx, id string, attempts int, 
 }
 
 func checkBooking(ctx context.Context, tx pgx.Tx, team, game, key, rule string, now time.Time) error {
-	var starts time.Time
-	var deadline *time.Time
-	var booking string
-	var prebooked, checked bool
-	var count, minimum int
-	var captain *string
-	err := tx.QueryRow(ctx, `SELECT g.starts_at,g.booking_deadline_at,g.booking_status,g.prebooked,g.prebooking_checked,
-		(SELECT count(*) FROM registration WHERE team_id=g.team_id AND game_id=g.id AND status='MAIN'),
-		least(g.min_to_book,g.confirmed_seats),
-		coalesce(m.id,(SELECT id FROM team_member WHERE team_id=g.team_id AND active AND role='ADMIN' ORDER BY id LIMIT 1))
-		FROM game g LEFT JOIN team_member m ON m.team_id=g.team_id AND m.id=g.captain_id AND current_captain(g,m)
-		WHERE g.team_id=$1 AND g.id=$2`, team, game).Scan(&starts, &deadline, &booking, &prebooked, &checked, &count, &minimum, &captain)
-	if err != nil {
+	g, err := queue.Lock(ctx, tx, team, game)
+	if err != nil || !g.StartsAt.After(now) {
 		return err
-	}
-	if !starts.After(now) {
-		return nil
 	}
 	if rule == "dayBefore" {
-		if now.Before(starts.Add(-24*time.Hour)) || prebooked && checked {
+		if now.Before(g.StartsAt.Add(-24*time.Hour)) || g.Prebooked && g.PrebookingChecked {
 			return nil
 		}
-		if prebooked {
+		if g.Prebooked {
 			// A later departure can now trigger LOW_ROSTER even if today's
 			// check found a full team. Commit this with the check job.
-			// A move within the last day can carry an open warning forward.
-			var warned bool
-			if err := tx.QueryRow(ctx, `UPDATE game SET prebooking_checked=true WHERE team_id=$1 AND id=$2
-				RETURNING EXISTS (SELECT FROM captain_task WHERE team_id=$1 AND game_id=$2
-					AND kind='CHECK_BOOKING' AND status='OPEN')`, team, game).Scan(&warned); err != nil {
+			if _, err := tx.Exec(ctx, `UPDATE game SET prebooking_checked=true WHERE team_id=$1 AND id=$2`, team, game); err != nil {
 				return err
 			}
-			if warned {
-				return nil
-			}
+			g.PrebookingChecked = true
 		}
 	}
-	if !delivery.BookingWarningDue(rule, booking, count, minimum, deadline, now) {
-		return nil
-	}
-	kind := "CHECK_BOOKING"
-	due := starts
-	if rule != "dayBefore" {
-		kind = "BOOKING_DEADLINE"
-		due = *deadline
-	}
-	// Escalate a pending warning instead of leaving multiple open tasks.
-	// Changing the reason key invalidates any queued, less urgent notification.
-	key = "alert:" + key
-	data := map[string]any{"ruleId": rule, "mainCount": count, "minimum": minimum}
-	var task string
-	err = tx.QueryRow(ctx, `UPDATE captain_task SET kind=$3,reason_key=$4,assignee_id=$5,data=$6,due_at=$7,
-		version=version+1,updated_at=clock_timestamp()
-		WHERE team_id=$1 AND game_id=$2 AND kind IN ('CHECK_BOOKING','BOOKING_DEADLINE') AND status='OPEN'
-		RETURNING id`, team, game, kind, key, captain, data, due).Scan(&task)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = tx.QueryRow(ctx, `INSERT INTO captain_task(team_id,game_id,kind,reason_key,assignee_id,data,due_at)
-				VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`, team, game, kind, key, captain, data, due).Scan(&task)
-	}
-	if err != nil {
+	if err := g.Counts(ctx, tx); err != nil {
 		return err
 	}
-	payload, err := json.Marshal(map[string]string{"taskId": task, "ruleId": rule})
-	if err != nil {
+	if !delivery.BookingWarningDue(rule, g.BookingStatus, g.Roster.MainCount, min(g.Minimum, g.Roster.Capacity), g.BookingDeadlineAt, now) {
+		return nil
+	}
+	key = "alert:" + key
+	if err := g.CheckBooking(ctx, tx, rule, key, now); err != nil {
 		return err
 	}
 	if rule == "deadline" {
-		if err := queueGameUpdate(ctx, tx, actor{teamID: team}, game, "deadline", key); err != nil {
-			return err
-		}
+		return queueGameUpdate(ctx, tx, actor{teamID: team}, game, "deadline", key)
 	}
-	return (delivery.Queue{}).Enqueue(ctx, tx, delivery.Job{TeamID: team, GameID: &game, Kind: kind, DedupeKey: key, Payload: payload, RunAt: now})
+	return nil
 }
