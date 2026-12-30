@@ -128,12 +128,12 @@ for (const format of ['rich', 'text'] as const) {
       const before = await otherTeam();
       const initial = await detail();
       const game = initial.game.gameId;
-      expect(initial.game.roster).toEqual({ mainCount: 5, capacity: 6, waitingCount: 0 });
+      expect(initial.game.roster).toEqual({ mainCount: 5, capacity: 6, waitingCount: 0, availableSeats: 1, canWaitlist: false });
       expect(initial.game.estimate).toEqual({ gamePerPersonKopecks: 42000, minimumPerPersonKopecks: 92000 });
       expect(before[0].game.gameId).not.toBe(game);
       expect(before[0]).toMatchObject({ game: {
         teamId: b.teamId, captain: { displayName: 'Таня' }, conditions: initial.game.conditions,
-        roster: { mainCount: 1, capacity: 8, waitingCount: 0 },
+        roster: { mainCount: 1, capacity: 8, waitingCount: 0, availableSeats: 7, canWaitlist: false },
       } });
       const post = bot.post(north.id);
       const otherPost = bot.post(bridges.id);
@@ -187,7 +187,7 @@ for (const format of ['rich', 'text'] as const) {
       const original = answers()[0];
       await test.step('Один победитель и первый в резерве, повтор callback', async () => {
         expect(joined).toMatchObject(appWon ? { position: null } : { status: 'WAITLIST', position: 1 });
-        expect(raceResult.game.roster).toEqual({ mainCount: 6, capacity: 6, waitingCount: 1 });
+        expect(raceResult.game.roster).toEqual({ mainCount: 6, capacity: 6, waitingCount: 1, availableSeats: 0, canWaitlist: true });
         expect(raceResult.game.estimate).toEqual({ gamePerPersonKopecks: 35000, minimumPerPersonKopecks: 85000 });
         expect(raceResult.game.rosterVersion).toBe(initial.game.rosterVersion + 2);
         expect(raceResult.lineup!.main.map(p => p.displayName)).toEqual([
@@ -236,7 +236,7 @@ for (const format of ['rich', 'text'] as const) {
         await backend.verifyPromotion(game);
         const result = await detail();
         expect(result.game.rosterVersion).toBe(raceResult.game.rosterVersion + 1);
-        expect(result.game.roster).toEqual({ mainCount: 6, capacity: 6, waitingCount: 0 });
+        expect(result.game.roster).toEqual({ mainCount: 6, capacity: 6, waitingCount: 0, availableSeats: 0, canWaitlist: true });
         expect(result.game.estimate).toEqual(raceResult.game.estimate);
         expect(result.lineup!.main.map(p => p.registrationId)).toEqual([
           ...initial.lineup!.main.map(p => p.registrationId), first.registrationId,
@@ -381,7 +381,7 @@ test('A07 · выход за 61, 60 и 59 минут, просроченное �
   await page.reload();
   await tap('Выписаться');
   const initial = await detail();
-  expect(initial.game.roster).toEqual({ mainCount: 6, capacity: 6, waitingCount: 2 });
+  expect(initial.game.roster).toEqual({ mainCount: 6, capacity: 6, waitingCount: 2, availableSeats: 0, canWaitlist: true });
   await backend.kickoff(game.gameId, 60);
   const [rejected] = await Promise.all([
     page.waitForResponse(r => r.request().method() === 'DELETE' && r.url().includes(a2 + '/registrations/me?')),
@@ -400,12 +400,23 @@ test('A07 · выход за 61, 60 и 59 минут, просроченное �
   await idle();
   const offers = await a.api<Schema['SeatOffers']>(a2 + '/seat-offers');
   expect(offers.items).toEqual([expect.objectContaining({ registrationId: initial.lineup!.waitlist[0].registrationId })]);
+  const joinLabel = () => bot.post(north.id).buttons.find(b => b.callback_data === 'j:' + game.gameId.replaceAll('-', ''))?.text;
+  expect((await detail()).game.roster).toEqual({ mainCount: 5, capacity: 6, waitingCount: 1, availableSeats: 0, canWaitlist: true });
+  expect(bot.post(north.id).text).toContain('Свободных мест · 0');
+  expect(joinLabel()).toBe('В резерв');
+  await page.reload();
+  await tab(page, 'Все игры');
+  await expect(card(page).getByRole('button', { name: 'Встать в резерв' })).toBeVisible();
+  await page.getByRole('button', { name: 'Фильтры' }).tap();
+  await page.getByRole('button', { name: 'Есть места', exact: true }).tap();
+  await expect(card(page)).toHaveCount(0);
   const offer = offers.items[0].offerId;
   const invitation = bot.invitation(north.id, offer);
   await webhook(callbackUpdate(89, invitation, yulia, 'a:' + offer.replaceAll('-', '')));
   await idle();
   expect(await press(90, yulia, 'l')).toContain('напиши капитану');
   expect((await detail()).lineup!.main.at(-1)).toEqual(initial.lineup!.waitlist[0]);
+  expect(joinLabel()).toBe('В резерв');
   await page.reload();
   await expect(card(page)).toHaveCount(0);
   await tab(page, 'Все игры');
@@ -572,7 +583,7 @@ test('Расширение состава, два архива и поздняя
   }
   await idle();
   const initial = await detail();
-  expect(initial.game.roster).toEqual({ mainCount: 6, capacity: 6, waitingCount: 3 });
+  expect(initial.game.roster).toEqual({ mainCount: 6, capacity: 6, waitingCount: 3, availableSeats: 0, canWaitlist: true });
   const queue = initial.lineup!.waitlist;
   const start = bot.calls.length;
   const tap = (name: string) => page.getByRole('button', { name, exact: true }).tap();

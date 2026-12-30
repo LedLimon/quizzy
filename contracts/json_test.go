@@ -36,9 +36,11 @@ type registrationChange struct {
 		Position       *int   `json:"position"`
 	} `json:"registration"`
 	Roster struct {
-		MainCount    int `json:"mainCount"`
-		Capacity     int `json:"capacity"`
-		WaitingCount int `json:"waitingCount"`
+		MainCount      int  `json:"mainCount"`
+		Capacity       int  `json:"capacity"`
+		WaitingCount   int  `json:"waitingCount"`
+		AvailableSeats int  `json:"availableSeats"`
+		CanWaitlist    bool `json:"canWaitlist"`
 	} `json:"roster"`
 	BookingStatus string `json:"bookingStatus"`
 	RosterVersion int64  `json:"rosterVersion"`

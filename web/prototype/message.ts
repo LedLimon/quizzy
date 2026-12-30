@@ -59,14 +59,15 @@ export function message(batch: Match[]) {
       CONFIRMED: '✅ Бронь подтверждена', NOT_REQUESTED: g.bookingAtRisk ? '⚠️ Бронь под вопросом' : '',
     }[g.bookingStatus];
     if (status) lines.push({ text: status });
-    const free = r.capacity - r.mainCount;
-    const join = future && g.bookingStatus !== 'DECLINED' && (free > 0 || g.waitlistEnabled);
-    lines.push({ bold: 'Состав ', text: r.mainCount + '/' + r.capacity + names(lineup.main) },
-      { text: r.waitingCount ? 'Резерв · ' + r.waitingCount + names(lineup.waitlist)
-        : join && free > 0 ? 'Свободных мест · ' + free : !g.waitlistEnabled ? 'Резерв выключен'
-        : join ? 'Резерв открыт' : 'Резерв · 0' });
+    const join = future && (r.availableSeats > 0 || r.canWaitlist);
+    lines.push({ bold: 'Состав ', text: r.mainCount + '/' + r.capacity + names(lineup.main) });
+    if (join && r.mainCount < r.capacity) lines.push({ text: 'Свободных мест · ' + r.availableSeats });
+    if (r.waitingCount) lines.push({ text: 'Резерв · ' + r.waitingCount + names(lineup.waitlist) });
+    else if (!join || !r.availableSeats) {
+      lines.push({ text: !g.waitlistEnabled ? 'Резерв выключен' : join ? 'Резерв открыт' : 'Резерв · 0' });
+    }
     const buttons = [];
-    if (join) buttons.push(g.waitlistEnabled && free <= r.waitingCount ? 'В резерв' : 'Записаться');
+    if (join) buttons.push(r.canWaitlist ? 'В резерв' : 'Записаться');
     if (future) buttons.push('Выписаться');
     pinCards.push({ lines, buttons, cover: cover === previous ? undefined : cover });
     previous = cover;

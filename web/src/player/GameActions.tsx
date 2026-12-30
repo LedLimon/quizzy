@@ -22,7 +22,7 @@ export function GameActions({ game, registration, requiresCaptain }: {
   if (!canLeave && !join && !notice && !requiresCaptain && !state?.pending) return null;
 
   const label = canLeave ? (myRegistration.status === 'WAITLIST' ? 'Выйти из резерва' : 'Выписаться')
-    : game.roster.mainCount < game.roster.capacity ? 'Записаться' : 'Встать в резерв';
+    : game.roster.canWaitlist ? 'Встать в резерв' : 'Записаться';
   return (
     <div className="registration-actions" aria-busy={state?.pending || undefined}>
       {notice && <p role="alert">{notice.text}</p>}

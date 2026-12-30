@@ -46,7 +46,9 @@
       "roster": {
         "mainCount": 6,
         "capacity": 6,
-        "waitingCount": 1
+        "waitingCount": 1,
+        "availableSeats": 0,
+        "canWaitlist": true
       },
       "rosterVersion": 19,
       "minToBook": 4,
@@ -118,7 +120,9 @@
       "roster": {
         "mainCount": 0,
         "capacity": 6,
-        "waitingCount": 0
+        "waitingCount": 0,
+        "availableSeats": 6,
+        "canWaitlist": false
       },
       "rosterVersion": 0,
       "minToBook": 4,

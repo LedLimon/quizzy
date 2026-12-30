@@ -77,7 +77,8 @@ function handle(url: URL, method: string, body: string) {
   if (path === '/games' || path === '/me/games') {
     const source = query.get('view') === 'archive' ? archive : matches.filter(m => m.game.status === 'PUBLISHED');
     const games = source.map(m => m.game).filter(g => teams.some(t => t.teamId === g.teamId) &&
-      (!query.has('teamId') || query.get('teamId') === g.teamId));
+      (!query.has('teamId') || query.get('teamId') === g.teamId) &&
+      (query.get('available') !== 'true' || query.get('view') === 'archive' || g.roster.availableSeats > 0));
     return ok({ items: path === '/games' ? games : games.filter(g => g.myRegistration).map(game => ({ game, overlaps: [] })),
       nextCursor: null });
   }
@@ -133,8 +134,12 @@ function handle(url: URL, method: string, body: string) {
       const selected = batch(drafts.map(d => d.gameId));
       if (selected.length !== drafts.length || selected.some(({ game }) => game.status !== 'DRAFT' ||
         !drafts.some(d => d.gameId === game.gameId && d.expectedVersion === game.version))) return conflict('VERSION_CONFLICT');
-      if (key === 'preview') return ok({ ...message(selected), scope: 'SELECTED_DRAFTS', teamId, teamName: north.teamName,
-        asOf: now(), previewVersion: id(), compact: false, warnings: [] } satisfies Schema['Preview']);
+      if (key === 'preview') {
+        const preview = structuredClone(selected);
+        for (const m of preview) refresh(m, true);
+        return ok({ ...message(preview), scope: 'SELECTED_DRAFTS', teamId, teamName: north.teamName,
+          asOf: now(), previewVersion: id(), compact: false, warnings: [] } satisfies Schema['Preview']);
+      }
       for (const m of selected) {
         m.game.status = 'PUBLISHED';
         m.game.version++;

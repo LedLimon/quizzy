@@ -294,7 +294,7 @@ func TestThreshold(t *testing.T) {
 		}
 		f.patch(t, id, `"waitlistEnabled":false`, 409)
 		d = f.set(t, id, 3, "CONFIRMED", "null")
-		if d.Game.RosterVersion != 10 || d.Game.Roster != (games.Roster{MainCount: 8, Capacity: 8, WaitingCount: 1}) ||
+		if d.Game.RosterVersion != 10 || d.Game.Roster != (games.Roster{MainCount: 8, Capacity: 8, WaitingCount: 1, CanWaitlist: true}) ||
 			d.Lineup.Main[6].RegistrationID != seventh.ID || d.Lineup.Main[7].RegistrationID != eighth.ID ||
 			d.Lineup.Waitlist[0].RegistrationID != ninth.ID || !d.Game.WaitlistEnabled {
 			t.Fatalf("lost FIFO: %+v", d)
@@ -318,7 +318,7 @@ func TestThreshold(t *testing.T) {
 		d := f.patch(t, id, `"capacity":8,"minToBook":8`, 200)
 		task := f.task(t, id, "BOOK_NOW")
 		if first.ID == second.ID || task.ID != second.ID || !strings.Contains(task.Message, "8") ||
-			d.Game.Roster != (games.Roster{MainCount: 8, Capacity: 8, WaitingCount: 1}) {
+			d.Game.Roster != (games.Roster{MainCount: 8, Capacity: 8, WaitingCount: 1, CanWaitlist: true}) {
 			t.Fatalf("recalculated before promotions: %+v %+v", task, d.Game.Roster)
 		}
 		f.check(t, id, `SELECT threshold_cycle=2 AND (SELECT count(*) FROM delivery_job WHERE game_id=$1 AND kind='PROMOTED')=2
@@ -337,7 +337,7 @@ func TestThreshold(t *testing.T) {
 		sameLineup := slices.EqualFunc(d.Lineup.Main, before.Lineup.Main, func(a, b games.Participant) bool {
 			return a.RegistrationID == b.RegistrationID
 		})
-		if !d.Game.Actions.CanJoin || d.Game.Roster != (games.Roster{MainCount: 7, Capacity: 6}) ||
+		if !d.Game.Actions.CanJoin || d.Game.Roster != (games.Roster{MainCount: 7, Capacity: 6, CanWaitlist: true}) ||
 			d.Game.RosterVersion != before.Game.RosterVersion || !sameLineup {
 			t.Fatalf("late booking: %+v", d)
 		}

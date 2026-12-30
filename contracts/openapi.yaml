@@ -1195,7 +1195,7 @@ components:
     Available:
       name: available
       in: query
-      description: true оставляет игры с открытым набором и местом в основном составе
+      description: true оставляет игры с roster.availableSeats > 0 независимо от собственной записи
       schema: {type: boolean, default: false}
     NotJoined:
       name: notJoined
@@ -1495,15 +1495,20 @@ components:
     Roster:
       description: >-
         capacity — рабочий предел. При CONFIRMED с числом мест взять минимум желаемого лимита и
-        подтверждённых мест. При mainCount ≥ capacity новые записи возможны только в резерв.
-        Для продвижения нужно свободное место.
+        подтверждённых мест. mainCount учитывает только основной состав. Каждый ожидающий, включая
+        получивших приглашение, имеет приоритет на одно место и учитывается в waitingCount один раз.
+        availableSeats и canWaitlist описывают результат JOIN нового игрока независимо от своей записи.
+        При закрытом наборе, в том числе после отказа в брони, значения равны 0 и false.
+        В предпросмотре публикации показан прогноз после публикации.
       type: object
       additionalProperties: false
-      required: [mainCount, capacity, waitingCount]
+      required: [mainCount, capacity, waitingCount, availableSeats, canWaitlist]
       properties:
         mainCount: {type: integer, minimum: 0}
         capacity: {type: integer, minimum: 1}
         waitingCount: {type: integer, minimum: 0}
+        availableSeats: {type: integer, minimum: 0, description: Число мест для немедленной записи в основной состав}
+        canWaitlist: {type: boolean, description: Новый игрок попадёт в резерв при записи}
     Registration:
       description: >-
         Позиция только в резерве, от 1. Продвижение сохраняет registrationId. Новый вход после LEFT

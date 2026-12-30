@@ -11,6 +11,7 @@ import (
 
 	"github.com/LedLimon/quizzy/backend/internal/delivery"
 	"github.com/LedLimon/quizzy/backend/internal/roster"
+	"github.com/LedLimon/quizzy/backend/internal/roster/availability"
 	"github.com/LedLimon/quizzy/backend/internal/telegram"
 )
 
@@ -84,6 +85,7 @@ func renderSchedule(a actor, games []scheduledGame, lineups map[string]Lineup, s
 				lineup.Waitlist = append(lineup.Waitlist, creator)
 			}
 		}
+		g.preview = true
 		game, pin := g.scheduleEntry(a, lineup, now)
 		p.Games = append(p.Games, game)
 		schedule.Games = append(schedule.Games, pin)
@@ -107,22 +109,23 @@ func (g scheduledGame) scheduleEntry(a actor, lineup Lineup, now time.Time) (Gam
 		g.BookingStatus, g.ConfirmedSeats, g.Capacity = snap.BookingStatus, snap.ConfirmedSeats, snap.Capacity
 	}
 	game := g.detail(a).Game
-	game.Roster.MainCount = len(lineup.Main)
-	game.Roster.WaitingCount = len(lineup.Waitlist)
+	future := !g.Frozen && g.StartsAt.After(now)
+	open := future && (g.Status == "PUBLISHED" || g.preview) && g.BookingStatus != "DECLINED"
+	game.Roster = availability.New(game.Roster.Capacity, len(lineup.Main), len(lineup.Waitlist), open, g.WaitlistEnabled)
 	game.Estimate = EstimatePrice(g.Price, game.Roster.MainCount)
 	game.BookingAtRisk = g.BookingStatus == "NOT_REQUESTED" && g.BookingDeadlineAt != nil && !g.BookingDeadlineAt.After(now)
-	future := !g.Frozen && g.StartsAt.After(now)
-	join := future && g.BookingStatus != "DECLINED" && (game.Roster.MainCount < game.Roster.Capacity || g.WaitlistEnabled)
+	join := game.Roster.AvailableSeats > 0 || game.Roster.CanWaitlist
 	if g.Status == "PUBLISHED" {
 		game.Actions.CanCancel = game.Actions.CanManage && g.end().After(now)
-		game.Actions.CanRemind = game.Actions.CanManage && future && g.BookingStatus != "DECLINED"
+		game.Actions.CanRemind = game.Actions.CanManage && open
 		game.Actions.CanJoin = join
 	}
 	// The shared button stays available to waitlisted players until kickoff.
 	pin := telegram.PinGame{
 		TimeZone: g.TimeZone,
 		ID:       g.ID, Title: g.Title, StartsAt: g.StartsAt, EndsAt: g.end(), Capacity: game.Roster.Capacity, ReserveEnabled: g.WaitlistEnabled,
-		CanJoin: join, CanLeave: future, Status: pinStatus(game, future), Details: g.pinDetails(),
+		AvailableSeats: game.Roster.AvailableSeats, CanJoin: join, CanLeave: future,
+		Status: pinStatus(game, future), Details: g.pinDetails(),
 	}
 	if g.Organizer != nil {
 		pin.Organizer = *g.Organizer

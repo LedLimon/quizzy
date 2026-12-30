@@ -57,6 +57,7 @@ type PinGame struct {
 	Icon           string
 	Status         string // Omit the line when there is no public status.
 	Capacity       int
+	AvailableSeats int
 	Main           []string
 	Reserve        []string
 	ReserveEnabled bool
@@ -212,13 +213,15 @@ func Render(schedule PinSchedule, format PinFormat) (PinPayload, error) {
 				entry.shortReserve = "Без резерва"
 			}
 			switch {
-			case game.CanJoin && len(game.Main) < game.Capacity:
-				entry.reserve = fmt.Sprintf("Свободных мест · %d", game.Capacity-len(game.Main))
+			case game.AvailableSeats > 0:
+				entry.reserve = fmt.Sprintf("Свободных мест · %d", game.AvailableSeats)
 			case !game.ReserveEnabled:
 				entry.reserve = "Резерв выключен"
 			case game.CanJoin:
 				entry.reserve = "Резерв открыт"
 			}
+		} else if game.CanJoin && len(game.Main) < game.Capacity {
+			entry.reserve = fmt.Sprintf("Свободных мест · %d\n%s", game.AvailableSeats, entry.reserve)
 		}
 		if format == PinRich {
 			entry.cover = pinCover(game)
@@ -262,8 +265,7 @@ func pinCallbackID(id string) (string, error) {
 func pinActions(game PinGame, id, prefix string) []PinButton {
 	var buttons []PinButton
 	join, leave := "Записаться", "Выписаться"
-	// Match roster.Join: a pending offer still appears in the reserve.
-	if game.ReserveEnabled && len(game.Main)+len(game.Reserve) >= game.Capacity {
+	if game.AvailableSeats == 0 {
 		join = "В резерв"
 	}
 

@@ -43,7 +43,7 @@ async function serveSchedule(page: Page, options: { northJoined?: boolean; other
   const other = structuredClone(games.items[1]) as Game;
   if (!options.northJoined) {
     north.myRegistration = null;
-    north.roster = { mainCount: 5, capacity: 6, waitingCount: 0 };
+    north.roster = { mainCount: 5, capacity: 6, waitingCount: 0, availableSeats: 1, canWaitlist: false };
     north.rosterVersion = 17;
     north.actions = { ...north.actions, canJoin: true, canLeave: false, warnBeforeLeave: false };
     detail.lineup!.main.shift();
@@ -457,7 +457,7 @@ for (const initial of ['WAITLIST', 'MAIN'] as const) {
     north.actions.warnBeforeLeave = false;
     if (initial === 'WAITLIST') {
       north.myRegistration = { registrationId, status: 'WAITLIST', position: 1 };
-      north.roster = { mainCount: 4, capacity: 4, waitingCount: 3 };
+      north.roster = { mainCount: 4, capacity: 4, waitingCount: 3, availableSeats: 0, canWaitlist: true };
       north.rosterVersion--;
       north.estimate = { gamePerPersonKopecks: 52500, minimumPerPersonKopecks: 102500 };
     }
@@ -533,10 +533,30 @@ for (const outcome of ['applied', 'unchanged', 'rejoined']) {
   });
 }
 
+test('filters out a held last seat until the invitation is declined with no other waiters', async ({ page }) => {
+  await page.clock.install({ time: monday });
+  const { north } = await serveSchedule(page);
+  north.roster = { mainCount: 5, capacity: 6, waitingCount: 1, availableSeats: 0, canWaitlist: true };
+  await page.goto('/');
+  await nav(page, 'Все игры').tap();
+  const ticket = card(page, 'Север');
+  await expect(ticket.getByRole('button', { name: 'Встать в резерв' })).toBeVisible();
+  await expect(ticket).toContainText('Есть резерв');
+  await page.getByRole('button', { name: 'Фильтры' }).tap();
+  await page.getByRole('button', { name: 'Есть места', exact: true }).tap();
+  await expect(ticket).toHaveCount(0);
+
+  north.roster = { ...north.roster, waitingCount: 0, availableSeats: 1, canWaitlist: false };
+  north.rosterVersion++;
+  await page.clock.runFor(15000);
+  await expect(ticket.getByRole('button', { name: 'Записаться' })).toBeVisible();
+  await expect(ticket).toContainText('Есть места');
+});
+
 test('filters open seats independently of my registration and excludes games in progress', async ({ page }) => {
   await page.clock.setFixedTime(monday);
   const { north, items } = await serveSchedule(page, { northJoined: true });
-  north.roster = { mainCount: 4, capacity: 6, waitingCount: 0 };
+  north.roster = { mainCount: 4, capacity: 6, waitingCount: 0, availableSeats: 2, canWaitlist: false };
   const ongoing = structuredClone(north);
   ongoing.gameId = '00000000-0000-4000-8000-000000000013';
   ongoing.conditions.title = 'Игра уже идёт';
@@ -565,7 +585,7 @@ test('allows leaving a declined game without offering signup on a failed refresh
   north.bookingStatus = 'DECLINED';
   north.confirmedSeats = null;
   north.actions.warnBeforeLeave = false;
-  north.roster = { mainCount: 4, capacity: 6, waitingCount: 0 };
+  north.roster = { mainCount: 4, capacity: 6, waitingCount: 0, availableSeats: 0, canWaitlist: false };
   await page.goto('/');
   await nav(page, 'Все игры').tap();
   const available = page.getByRole('button', { name: 'Есть места' });

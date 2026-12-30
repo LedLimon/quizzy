@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/LedLimon/quizzy/backend/internal/roster/availability"
 )
 
 type gameEvent struct {
@@ -23,7 +25,7 @@ type gameNotice struct {
 	title, booking, key, zone, reason, cancelledBy string
 	start                                          time.Time
 	deadline                                       *time.Time
-	capacity                                       int
+	availableSeats                                 int
 	showPrice, showAddress                         bool
 	details                                        map[string]json.RawMessage
 }
@@ -39,7 +41,7 @@ func (n *notification) renderGame(ctx context.Context, tx pgx.Tx, j Job) error {
 	cancel := j.Kind == "GAME_CANCELLED"
 	now := n.now()
 	err := tx.QueryRow(ctx, `SELECT g.title,g.booking_status,t.public_key,g.time_zone,g.starts_at,g.booking_deadline_at,
-		least(g.capacity,g.confirmed_seats),g.show_price,g.show_address,g.details,
+		`+availability.SeatsSQL+`,g.show_price,g.show_address,g.details,
 		coalesce(g.cancellation_reason,''),coalesce(m.display_name,'')
 		FROM game g JOIN team t ON t.id=g.team_id
 		LEFT JOIN team_member m ON m.team_id=g.team_id AND m.id::text=$3
@@ -49,7 +51,7 @@ func (n *notification) renderGame(ctx context.Context, tx pgx.Tx, j Job) error {
 			OR (NOT $4 AND g.status='PUBLISHED' AND g.starts_at>$6 AND g.archived_at IS NULL
 				AND g.roster_frozen_at IS NULL AND g.timing_version=$7))`,
 		j.TeamID, j.GameID, e.CancelledBy, cancel, e.Version, now, e.TimingVersion).
-		Scan(&g.title, &g.booking, &g.key, &g.zone, &g.start, &g.deadline, &g.capacity, &g.showPrice, &g.showAddress, &g.details, &g.reason, &g.cancelledBy)
+		Scan(&g.title, &g.booking, &g.key, &g.zone, &g.start, &g.deadline, &g.availableSeats, &g.showPrice, &g.showAddress, &g.details, &g.reason, &g.cancelledBy)
 	if err != nil {
 		return err
 	}
@@ -142,7 +144,7 @@ func (n *notification) renderGame(ctx context.Context, tx pgx.Tx, j Job) error {
 		lines = append(lines, "Резерв: "+strings.Join(reserve, ", "))
 	}
 	if j.Kind == "REMINDER" {
-		lines = append(lines, fmt.Sprintf("Свободных мест: %d", max(0, g.capacity-len(main))))
+		lines = append(lines, fmt.Sprintf("Свободных мест: %d", g.availableSeats))
 	}
 	lines = append(lines, fmt.Sprintf(`<a href="%s">Открыть расписание</a>`, html.EscapeString(n.appURL+"?startapp="+g.key)))
 	n.chatID, n.text = j.ChatID, strings.Join(lines, "\n")

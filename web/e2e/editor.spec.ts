@@ -390,6 +390,7 @@ test('ручной черновик сохраняет бронь, число м
       if (note !== undefined) game.note = note;
       management.prebooked = game.bookingStatus === 'CONFIRMED';
       game.roster.capacity = Math.min(management.capacity, game.confirmedSeats ?? management.capacity);
+      game.roster.availableSeats = game.roster.capacity;
     }
     return route.fulfill({ json: { ...detail, game, management } });
   });

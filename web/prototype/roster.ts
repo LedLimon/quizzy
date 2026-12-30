@@ -12,7 +12,7 @@ function share(p: Schema['Price'] | Schema['Extra'], count: number) {
   return p.unit === 'PER_TEAM' ? Math.ceil(p.amountKopecks / count) : p.amountKopecks;
 }
 
-export function refresh(m: Match) {
+export function refresh(m: Match, preview = false) {
   const { game: g, lineup: { main, waitlist }, management } = m;
   const team = member(m);
   const own = (player: Schema['Participant']) => player.memberId === team.memberId;
@@ -21,14 +21,17 @@ export function refresh(m: Match) {
   const active = g.status === 'PUBLISHED' && until(m) > 0;
   const canLeave = active && (player ? until(m) > hour : i >= 0);
   const canManage = team.canManageTeam || (g.status === 'PUBLISHED' && team.memberId === g.captain?.memberId);
-  const capacity = Math.min(management.capacity, g.confirmedSeats ?? Infinity);
+  const capacity = g.bookingStatus === 'CONFIRMED' ? Math.min(management.capacity, g.confirmedSeats ?? Infinity) : management.capacity;
+  const open = (active || preview) && g.bookingStatus !== 'DECLINED';
+  const availableSeats = open ? Math.max(0, capacity - main.length - waitlist.length) : 0;
+  const canWaitlist = open && !availableSeats && g.waitlistEnabled;
   g.myRegistration = player ? { registrationId: player.registrationId, status: 'MAIN', position: null }
     : i >= 0 ? { registrationId: waitlist[i].registrationId, status: 'WAITLIST', position: i + 1 } : null;
-  g.roster = { mainCount: main.length, capacity, waitingCount: waitlist.length };
+  g.roster = { mainCount: main.length, capacity, waitingCount: waitlist.length, availableSeats, canWaitlist };
   g.actions = {
     canManage, canCancel: canManage && g.status === 'PUBLISHED', canLeave,
     canRemind: canManage && active && g.bookingStatus !== 'DECLINED',
-    canJoin: active && !g.myRegistration && g.bookingStatus !== 'DECLINED' && (main.length < capacity || g.waitlistEnabled),
+    canJoin: active && !g.myRegistration && (availableSeats > 0 || canWaitlist),
     warnBeforeLeave: canLeave && !!player && g.bookingStatus === 'CONFIRMED',
   };
   g.bookingAtRisk = g.bookingStatus === 'NOT_REQUESTED' && !!management.bookingDeadlineAt &&
@@ -95,8 +98,8 @@ export function register(m: Match, add?: Schema['AddRegistration'], removeId?: s
     const person = previous ?? { displayName: target.displayName, memberId: target.memberId, registrationId: id() };
     if (!previous) {
       if ('invitedBy' in add && add.invitedBy) inviters.set(person.registrationId, add.invitedBy);
-      const full = main.length + waitlist.length >= g.roster.capacity;
-      (full ? waitlist : main).push(person);
+      if (!g.roster.availableSeats && !g.roster.canWaitlist) return { message: 'Запись закрыта' };
+      (g.roster.canWaitlist ? waitlist : main).push(person);
     }
     const position = waitlist.indexOf(person) + 1;
     registration = position ? { registrationId: person.registrationId, status: 'WAITLIST', position }

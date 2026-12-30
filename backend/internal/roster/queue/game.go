@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/LedLimon/quizzy/backend/internal/delivery"
+	"github.com/LedLimon/quizzy/backend/internal/roster/availability"
 )
 
 type Registration struct {
@@ -17,11 +18,7 @@ type Registration struct {
 	Position *int   `json:"position"`
 }
 
-type Counts struct {
-	MainCount    int `json:"mainCount"`
-	Capacity     int `json:"capacity"` // effective, including any confirmed seat limit
-	WaitingCount int `json:"waitingCount"`
-}
+type Counts = availability.Counts
 
 type RosterResult struct {
 	TeamID        string        `json:"teamId"`
@@ -59,10 +56,7 @@ func (g *Game) Allocated() bool { return len(g.promoted)+len(g.offered) > 0 }
 func (g *Game) OccupiedSeats() int { return g.Roster.MainCount + g.held }
 
 func (g *Game) EffectiveCapacity() int {
-	if g.BookingStatus == "CONFIRMED" && g.Seats != nil {
-		return min(g.Capacity, *g.Seats)
-	}
-	return g.Capacity
+	return availability.Limit(g.Capacity, g.BookingStatus, g.Seats)
 }
 
 func Lock(ctx context.Context, tx pgx.Tx, teamID, gameID string) (Game, error) {
@@ -94,11 +88,19 @@ func (g *Game) Open(ctx context.Context, tx pgx.Tx) (bool, error) {
 }
 
 func (g *Game) Counts(ctx context.Context, tx pgx.Tx) error {
-	return tx.QueryRow(ctx, `
+	var main, waiting int
+	err := tx.QueryRow(ctx, `
 		SELECT count(*) FILTER (WHERE status='MAIN'), count(*) FILTER (WHERE status='WAITLIST'),
 			count(seat_offer_id)
 		FROM registration WHERE team_id=$1 AND game_id=$2 AND status IN ('MAIN','WAITLIST')`,
-		g.TeamID, g.GameID).Scan(&g.Roster.MainCount, &g.Roster.WaitingCount, &g.held)
+		g.TeamID, g.GameID).Scan(&main, &waiting, &g.held)
+	if err != nil {
+		return err
+	}
+	// Command callers check kickoff under the lock. JoinCreator projects
+	// the same decision for a validated draft about to be published.
+	g.Roster = availability.New(g.EffectiveCapacity(), main, waiting, g.BookingStatus != "DECLINED", g.Waitlist)
+	return nil
 }
 
 // Remove is called only after checking the active registration and the

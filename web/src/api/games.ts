@@ -38,7 +38,8 @@ export function activeRegistration(game: Schema['Game']) {
 }
 
 export function canJoin(game: Schema['Game']) {
-  return game.actions.canJoin && game.bookingStatus !== 'DECLINED';
+  return game.actions.canJoin && game.bookingStatus !== 'DECLINED'
+    && (game.roster.availableSeats > 0 || game.roster.canWaitlist);
 }
 
 export function requiresCaptainToLeave(game: Schema['Game'], now: number) {
@@ -49,7 +50,7 @@ export function requiresCaptainToLeave(game: Schema['Game'], now: number) {
 
 export function hasFreeSeat(game: Schema['Game'], now: number) {
   return game.status === 'PUBLISHED' && Date.parse(game.conditions.startsAt) > now
-    && game.bookingStatus !== 'DECLINED' && game.roster.mainCount < game.roster.capacity;
+    && game.bookingStatus !== 'DECLINED' && game.roster.availableSeats > 0;
 }
 
 export function applyRegistration(game: Schema['Game'], result: Schema['RegistrationChange']): Schema['Game'] {

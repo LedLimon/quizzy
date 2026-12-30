@@ -279,13 +279,14 @@ func TestPinRendererLegacyTextEdit(t *testing.T) {
 			if count == 32 {
 				g.Title += strings.Repeat("а", 56)
 			}
-			g.Main, g.Reserve, g.Capacity = nil, nil, 6
+			g.Main, g.Reserve, g.Capacity, g.AvailableSeats = nil, nil, 6, 6
 			g.Status = "⏳ Ждём ответа по брони"
 		}
 		schedule.Games[0].Organizer = strings.Repeat("а", 100)
 		schedule.Games[0].Status = ""
 		before := mustRenderPin(t, schedule, PinText)
 		schedule.Games[0].Main = []string{"Аня"}
+		schedule.Games[0].AvailableSeats = 5
 		after := mustRenderPin(t, schedule, PinText)
 		rows := pinTestRows(t, after, PinText)
 		if !after.Compact || len(rows) != count+1 || !reflect.DeepEqual(rows, pinTestRows(t, before, PinText)) ||
@@ -303,10 +304,12 @@ func TestPinRendererLegacyNewYearEdit(t *testing.T) {
 		g.Title = "Классика" + strings.Repeat("а", 16)
 		g.StartsAt = schedule.PeriodStart.AddDate(0, 0, 9).Add(20*time.Hour + 30*time.Minute)
 		g.Main, g.Reserve, g.Capacity, g.ReserveEnabled = nil, nil, 6, false
+		g.AvailableSeats = 6
 		g.Status = "✅ Бронь подтверждена"
 	}
 	before := mustRenderPin(t, schedule, PinText)
 	schedule.Games[0].Main = []string{"Аня"}
+	schedule.Games[0].AvailableSeats = 5
 	after := mustRenderPin(t, schedule, PinText)
 	rows := pinTestRows(t, after, PinText)
 	if len(rows) != 50 || !reflect.DeepEqual(rows, pinTestRows(t, before, PinText)) ||
@@ -320,6 +323,7 @@ func TestPinRendererTextLength(t *testing.T) {
 	schedule := pinTestSchedule(1)
 	game := &schedule.Games[0]
 	game.Main, game.Reserve, game.Details = nil, nil, nil
+	game.AvailableSeats = game.Capacity
 	game.Status = "🎲"
 	initial := mustRenderPin(t, schedule, PinText)
 	game.Status += strings.Repeat("&", 4096-len(utf16.Encode([]rune(initial.PreviewText))))
@@ -346,6 +350,7 @@ func TestPinRendererCallbackBytesAndActions(t *testing.T) {
 	schedule.Games[0].ID = strings.Repeat("я", 31)
 	schedule.Games[0].Main = []string{"Аня"}
 	schedule.Games[0].Reserve = nil
+	schedule.Games[0].AvailableSeats = 1
 	schedule.Games[1].StartsAt = schedule.Games[0].StartsAt
 	schedule.Games[1].Status, schedule.Games[1].CanJoin = "В брони отказано", false
 	schedule.Games[2].Status, schedule.Games[2].CanJoin, schedule.Games[2].CanLeave = "Игра идёт", false, false
@@ -377,7 +382,7 @@ func TestPinRendererHeldSeat(t *testing.T) {
 	schedule.Games[0].Main = []string{"Аня"}
 	payload := mustRenderPin(t, schedule, PinRich)
 	rows := pinTestRows(t, payload, PinRich)
-	if rows[0][0].Text != "В резерв" || !strings.Contains(payload.PreviewText, "1/2 · Аня") {
+	if rows[0][0].Text != "В резерв" || !strings.Contains(payload.PreviewText, "1/2 · Аня\nСвободных мест · 0") {
 		t.Fatalf("held seat changed lineup or allowed direct join: %q, %v", payload.PreviewText, rows)
 	}
 }
@@ -396,6 +401,7 @@ func TestPinRendererCountLimits(t *testing.T) {
 				game := &schedule.Games[i]
 				game.StartsAt = schedule.PeriodStart.Add(time.Duration(i) * 30 * time.Minute)
 				game.Main, game.Reserve, game.Details = nil, nil, nil
+				game.AvailableSeats = game.Capacity
 			}
 			if test.format == PinText {
 				schedule.Games[0].CanJoin = false // 99 game buttons plus "Мои игры".

@@ -657,7 +657,7 @@ CREATE INDEX ix_delivery_due ON delivery_job (run_at) WHERE status = 'PENDING';
   "teamId": "27edc1b2-4955-4528-9d26-20fbdc8529c1",
   "gameId": "659014a7-e394-4d8c-a051-4fe87c98db76",
   "registration": { "status": "WAITLIST", "position": 1 },
-  "roster": { "mainCount": 6, "capacity": 6, "waitingCount": 1 },
+  "roster": { "mainCount": 6, "capacity": 6, "waitingCount": 1, "availableSeats": 0, "canWaitlist": true },
   "bookingStatus": "CONFIRMED",
   "rosterVersion": 19,
   "message": "Ты в резерве под номером 1"

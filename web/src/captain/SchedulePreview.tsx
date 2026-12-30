@@ -112,7 +112,7 @@ export function SchedulePreview({ preview, published, publish }: {
     {preview.games.map(game => <article className="cap-panel cap-game" key={game.gameId}>
       <strong>К публикации</strong>
       <GameSummary game={game} games={comparisons} />
-      <p>Доступно мест · {Math.max(0, game.roster.capacity - game.roster.mainCount)}</p>
+      <p>Доступно мест · {game.roster.availableSeats}</p>
       {game.bookingStatus === 'CONFIRMED' && <p>Бронь подтверждена · {game.confirmedSeats === null
         ? 'без фиксированного числа мест' : 'мест ' + game.confirmedSeats}</p>}
       {game.bookingStatus === 'NOT_REQUESTED' && <p>Заявка не подана</p>}

@@ -17,7 +17,7 @@ function registration(game: Schema['Game']) {
   if (game.myRegistration?.status === 'MAIN') return { label: 'В составе', icon: 'check' } as const;
   if (game.myRegistration?.status === 'WAITLIST') return { label: 'В резерве', icon: 'clock' } as const;
   if (!canJoin(game)) return { label: 'Запись закрыта', icon: 'alert' } as const;
-  if (game.roster.mainCount >= game.roster.capacity) return { label: 'Есть резерв', icon: 'clock' } as const;
+  if (game.roster.canWaitlist) return { label: 'Есть резерв', icon: 'clock' } as const;
   return { label: 'Есть места', icon: 'check' } as const;
 }
 
@@ -148,6 +148,7 @@ function GameDetails({ details, route }: { details: Schema['GameDetail']; route?
       </div>
       {lineup && (
         <div className="game-lineup">
+          {game.actions.canJoin && <p>Доступно мест · {game.roster.availableSeats}</p>}
           <h4>Состав · {game.roster.mainCount}/{game.roster.capacity}</h4>
           {lineup.main.length ? (
             <ul>{lineup.main.map(person => <li key={person.registrationId}><ParticipantName {...person} /></li>)}</ul>

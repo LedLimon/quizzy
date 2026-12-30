@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/LedLimon/quizzy/backend/internal/roster/availability"
 )
 
 type Detail struct {
@@ -75,11 +77,7 @@ type Lineup struct {
 	Waitlist []Participant `json:"waitlist"`
 }
 
-type Roster struct {
-	MainCount    int `json:"mainCount"`
-	Capacity     int `json:"capacity"`
-	WaitingCount int `json:"waitingCount"`
-}
+type Roster = availability.Counts
 
 type Actions struct {
 	CanJoin         bool `json:"canJoin"`
@@ -130,10 +128,7 @@ func (d draft) managedDetail(ctx context.Context, tx pgx.Tx, a actor, now time.T
 
 func (d draft) detail(a actor) Detail {
 	lineup := Lineup{Main: []Participant{}, Waitlist: []Participant{}}
-	capacity := d.Capacity
-	if d.BookingStatus == "CONFIRMED" && d.ConfirmedSeats != nil {
-		capacity = min(capacity, *d.ConfirmedSeats)
-	}
+	capacity := availability.Limit(d.Capacity, d.BookingStatus, d.ConfirmedSeats)
 	game := Game{
 		ID: d.ID, TeamID: a.teamID, TeamName: a.teamName, TimeZone: d.TimeZone, City: d.City, Status: d.Status,
 		Conditions: d.Conditions, Captain: d.Captain, BookingStatus: d.BookingStatus,

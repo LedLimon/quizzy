@@ -207,7 +207,7 @@ func TestRosterConcurrency(t *testing.T) {
 		limits.Key, limits.Capacity = uuid.NewString(), 8
 		for range 2 {
 			got, err := svc.ChangeLimits(ctx, limits)
-			if err != nil || got.Roster != (roster.Counts{MainCount: 8, Capacity: 8, WaitingCount: 1}) || got.RosterVersion != 16 {
+			if err != nil || got.Roster != (roster.Counts{MainCount: 8, Capacity: 8, WaitingCount: 1, CanWaitlist: true}) || got.RosterVersion != 16 {
 				t.Fatalf("raise or replay: %+v %v", got, err)
 			}
 		}

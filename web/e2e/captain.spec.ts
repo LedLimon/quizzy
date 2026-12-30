@@ -36,15 +36,22 @@ async function setup(page: Page) {
   management.bookingUpdatedAt = management.bookingUpdatedBy = null;
   lineup.main = players.slice(0, 4);
   lineup.waitlist = [];
-  game.roster = { mainCount: 4, capacity: 8, waitingCount: 0 };
+  game.roster = { mainCount: 4, capacity: 8, waitingCount: 0, availableSeats: 4, canWaitlist: false };
   const task = { ...tasks.items[1], gameId: game.gameId } as Schema['Task'];
   const items = [task];
   const reads: string[] = [];
+  function availability() {
+    const open = game.bookingStatus !== 'DECLINED';
+    const free = game.roster.capacity - lineup.main.length - lineup.waitlist.length;
+    game.roster.availableSeats = open ? Math.max(0, free) : 0;
+    game.roster.canWaitlist = open && free <= 0 && game.waitlistEnabled;
+    game.actions.canJoin = game.roster.availableSeats > 0 || game.roster.canWaitlist;
+  }
   function counts() {
     game.roster.mainCount = lineup.main.length;
     game.roster.waitingCount = lineup.waitlist.length;
     game.rosterVersion++;
-    game.actions.canJoin = game.bookingStatus !== 'DECLINED' && (game.waitlistEnabled || lineup.main.length < game.roster.capacity);
+    availability();
   }
   function fill(main: number, waiting = 0, capacity = 8) {
     management.capacity = game.roster.capacity = capacity;
@@ -118,7 +125,7 @@ async function setup(page: Page) {
           lineup.main.push(lineup.waitlist.shift()!);
           counts();
         }
-        game.actions.canJoin = status !== 'DECLINED' && (game.waitlistEnabled || lineup.main.length < game.roster.capacity);
+        availability();
         game.version++;
         management.bookingUpdatedBy = game.captain;
         management.bookingUpdatedAt = '2026-12-21T14:00:00Z';
@@ -584,7 +591,7 @@ test.describe('Удержанные места', () => {
       attempts.push(request.headers()['idempotency-key']);
       active = false;
       lineup.main.push(lineup.waitlist.shift()!);
-      game.roster = { mainCount: 5, capacity: 5, waitingCount: 2 };
+      game.roster = { mainCount: 5, capacity: 5, waitingCount: 2, availableSeats: 0, canWaitlist: true };
       game.rosterVersion++;
       return route.fulfill({ status: 409, json: { code: 'STALE_OFFER' } });
     });
@@ -862,7 +869,7 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
     await a.api(full + '/registrations', 'POST', { guestName: 'Варя' });
     const { game: short } = await a.api<Schema['GameDetail']>(small);
     expect(short.roster.mainCount).toBe(3);
-    expect((await detail()).game.roster).toEqual({ mainCount: 4, waitingCount: 0, capacity: 6 });
+    expect((await detail()).game.roster).toEqual({ mainCount: 4, waitingCount: 0, capacity: 6, availableSeats: 2, canWaitlist: false });
     await idle();
     await timers(new Date(Date.parse(startsAt) - 86400_000 - 1000));
     expect(await tasks()).toEqual([]);
@@ -878,7 +885,7 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
     await idle();
     const { game, lineup, management } = await detail();
     expect(management).toMatchObject({ prebooked: true, capacity: 8 });
-    expect(game.roster).toEqual({ mainCount: 6, waitingCount: 2, capacity: 6 });
+    expect(game.roster).toEqual({ mainCount: 6, waitingCount: 2, capacity: 6, availableSeats: 0, canWaitlist: true });
     expect(lineup!.waitlist.map(p => p.displayName)).toEqual([seventh.first_name, eighth.first_name]);
     await a.api(full, 'PATCH', { expectedVersion: game.version, confirmedStartsAt: game.conditions.startsAt,
       fields: { startsAt: date(2, '20:30'), venue: 'Новый зал' } });
@@ -955,7 +962,7 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
     await add(5);
     await add(6);
     const full = await detail();
-    expect(full.game.roster).toEqual({ mainCount: 6, capacity: 6, waitingCount: 1 });
+    expect(full.game.roster).toEqual({ mainCount: 6, capacity: 6, waitingCount: 1, availableSeats: 0, canWaitlist: true });
     expect(full.lineup!.waitlist[0].memberId).toBe(players[6].memberId);
     await button(page, 'Ещё').tap();
     await button(page, 'Обновить игру').tap();
@@ -1063,7 +1070,7 @@ live.describe('Игровая неделя · API и PostgreSQL', () => {
     const [id] = gameIds;
     const path = a.path + '/games/' + id;
     const detail = () => a.api<Schema['GameDetail']>(path);
-    expect((await detail()).game.roster).toEqual({ mainCount: 1, capacity: 4, waitingCount: 0 });
+    expect((await detail()).game.roster).toEqual({ mainCount: 1, capacity: 4, waitingCount: 0, availableSeats: 3, canWaitlist: false });
     await idle();
     const publishedPost = bot.post(north.id);
     expect(publishedPost.message.message_id).not.toBe(original.message.message_id);

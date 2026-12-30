@@ -9,7 +9,9 @@
   "roster": {
     "mainCount": 6,
     "capacity": 6,
-    "waitingCount": 0
+    "waitingCount": 0,
+    "availableSeats": 0,
+    "canWaitlist": true
   },
   "bookingStatus": "CONFIRMED",
   "rosterVersion": 20,

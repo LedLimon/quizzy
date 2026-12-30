@@ -29,7 +29,7 @@ for (const theme of ['light', 'dark'] as const) {
       const game = structuredClone(games.items[0]);
       game.conditions.title = 'Межрегиональный чемпионат по интеллектуальным играм';
       game.teamName = 'Петербургский клуб любителей интеллектуальных игр «Сэ ля вин»';
-      game.roster.mainCount = 3;
+      game.roster = { ...game.roster, mainCount: 3, availableSeats: 2, canWaitlist: false };
       game.actions.canJoin = true;
       game.actions.canLeave = false;
       await page.route('**/api/v1/games?*', route => route.fulfill({
