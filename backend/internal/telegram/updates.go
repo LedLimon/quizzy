@@ -34,6 +34,10 @@ type message struct {
 	Text        string `json:"text"`
 	MigrateTo   int64  `json:"migrate_to_chat_id"`
 	MigrateFrom int64  `json:"migrate_from_chat_id"`
+
+	ForwardOrigin json.RawMessage `json:"forward_origin"`
+	ReplyTo       *message        `json:"reply_to_message"`
+	Markup        PinKeyboard     `json:"reply_markup"`
 }
 
 type memberChange struct {
@@ -75,6 +79,8 @@ type event struct {
 	Answer       string `json:",omitempty"`
 	FirstName    string `json:",omitempty"`
 	MemberName   string `json:",omitempty"`
+
+	OfferReview *offerReview `json:",omitempty"`
 }
 
 func (c Client) classify(u update) (string, event) {
@@ -116,6 +122,7 @@ func (c Client) classify(u update) (string, event) {
 			if cmd == "/setup" || (c.Username != "" && strings.EqualFold(cmd, "/setup@"+c.Username)) {
 				return "setup", event{ChatID: m.Chat.ID, UserID: m.From.ID}
 			}
+			return c.reviewOfferCommand(m)
 		}
 	case u.Bot != nil && u.Bot.Chat.group() && u.Bot.Date > 0:
 		b := u.Bot

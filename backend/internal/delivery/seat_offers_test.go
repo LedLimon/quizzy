@@ -2,9 +2,11 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 
@@ -49,8 +51,25 @@ func TestSeatOfferUpgradeAndLostReply(t *testing.T) {
 		FROM registration_responsible m WHERE j.payload->>'registrationId'=m.registration_id::text
 		RETURNING j.id
 	) INSERT INTO delivery_attempt(job_id,attempt,chat_id) SELECT id,1,-100 FROM sent`)
+	if _, err := provider.UpTo(ctx, 46); err != nil {
+		t.Fatal(err)
+	}
+	// Before 47 a number entered by hand could mark a job SENT. Upgrading
+	// must not allow such a message to be answered or edited.
+	f.exec(t, `WITH legacy AS (
+		INSERT INTO delivery_job(team_id,game_id,kind,dedupe_key,payload,status,attempts,message_id)
+		SELECT team_id,game_id,kind,'seat-offer:'||token,payload||jsonb_build_object('offerId',token),'SENT',1,212
+		FROM delivery_job CROSS JOIN (SELECT gen_random_uuid() AS token) v WHERE status='PENDING' AND kind='SEAT_OFFER'
+		RETURNING id
+	) INSERT INTO delivery_attempt(job_id,attempt,chat_id,checked_at,checked_chat_id,checked_message_id)
+	SELECT id,1,-1000000000001,now(),-1000000000001,212 FROM legacy`)
 	if err := storage.Migrate(ctx, pool); err != nil {
 		t.Fatal(err)
+	}
+	var safe bool
+	if err := pool.QueryRow(ctx, `SELECT count(*)=1 AND NOT EXISTS (SELECT FROM seat_offer_message WHERE message_id=212)
+		FROM delivery_attempt WHERE checked_message_id=212 AND checked_at IS NOT NULL AND offer_review IS NULL`).Scan(&safe); err != nil || !safe {
+		t.Fatalf("legacy manual check after upgrade: safe=%v err=%v", safe, err)
 	}
 	var key string
 	if err := pool.QueryRow(ctx, `SELECT 'seat-offer:'||r.seat_offer_id FROM registration r
@@ -67,6 +86,19 @@ func TestSeatOfferUpgradeAndLostReply(t *testing.T) {
 		return 0, context.DeadlineExceeded
 	}}
 	step(t, sender.Worker(pool), true)
+	job := f.check(t, key, "UNKNOWN", 1)
+	step(t, sender.Worker(pool), false)
+	// Even the right number and chat are not proof. TestSeatOfferLostReplyFound
+	// exercises the authenticated review, callback and edit through Telegram.
+	r := Review{TeamID: f.a, JobID: job.id, Attempt: 1, CheckedChatID: -1000000000001}
+	for _, resolve := range []func(pgx.Tx) error{
+		func(tx pgx.Tx) error { return r.Confirm(ctx, tx, 212) },
+		func(tx pgx.Tx) error { return r.Retry(ctx, tx) },
+	} {
+		if err := pgx.BeginFunc(ctx, pool, resolve); !errors.Is(err, ErrStaleReview) {
+			t.Fatalf("unverified seat offer review: %v", err)
+		}
+	}
 	f.check(t, key, "UNKNOWN", 1)
 	step(t, sender.Worker(pool), false)
 }

@@ -131,7 +131,8 @@ func (r Review) resolve(ctx context.Context, tx pgx.Tx, messageID *int64) error 
 	err = tx.QueryRow(ctx, `
 		SELECT j.id, j.kind, a.chat_id, j.publication_id
 		FROM delivery_job j LEFT JOIN delivery_attempt a ON a.job_id=j.id AND a.attempt=j.attempts
-		WHERE j.team_id=$1 AND j.attempts=$3 AND j.status='UNKNOWN'
+		-- Only a verified Telegram review can bind or replace an invitation.
+		WHERE j.team_id=$1 AND j.attempts=$3 AND j.status='UNKNOWN' AND j.kind<>'SEAT_OFFER'
 		  AND ($5::uuid IS NULL OR j.publication_id=$5)
 		  AND (j.id=$2 OR (j.kind='REFRESH_PIN' AND a.chat_id IS DISTINCT FROM $4))
 		ORDER BY (j.id=$2) DESC, j.created_at, j.id LIMIT 1 FOR UPDATE OF j`,
