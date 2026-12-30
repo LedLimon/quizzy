@@ -134,6 +134,10 @@ jobs:
           npm run test
       - name: Install Chromium and system dependencies
         run: npx playwright install --with-deps chromium
+      - name: Verify the offline prototype
+        run: |
+          npm run prototype
+          node prototype/check.mjs
       - name: Build and run Playwright with fixtures
         id: playwright
         env:
