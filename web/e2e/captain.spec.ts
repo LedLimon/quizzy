@@ -426,7 +426,9 @@ test('участник, легионер с пригласившим и подт
   expect(writes).toHaveLength(2);
   await button(page, 'Напомнить').tap();
   await button(page, 'Подтвердить отправку').tap();
-  await expect(dialog(page)).toContainText('Напоминание в очереди');
+  await expect(dialog(page)).toContainText('Напоминание в очереди. Бот уточнит условия и состав перед отправкой.');
+  await expect(dialog(page)).toContainText('площадка отказала, напоминание не уйдёт');
+  await fits(page);
   expect(writes[2]).toMatchObject({ method: 'POST', path: path + '/reminders' });
   expect(new Set(writes.map(w => w.key)).size).toBe(3);
 });
