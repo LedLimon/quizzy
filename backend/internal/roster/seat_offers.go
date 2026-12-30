@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/LedLimon/quizzy/backend/internal/roster/availability"
 	"github.com/LedLimon/quizzy/backend/internal/teams"
 )
 
@@ -66,9 +67,7 @@ func (s Service) SeatOffers(ctx context.Context, cmd Command) ([]SeatOffer, erro
 func (g *game) readOffers(ctx context.Context, tx pgx.Tx, target *string) ([]SeatOffer, error) {
 	query := `
 		SELECT coalesce(r.original_offer_id,r.seat_offer_id), r.seat_offer_id, r.id, r.seat_offered_at,
-			r.guest_name, m.member_id, m.display_name,
-			(SELECT count(*) FROM registration earlier WHERE earlier.game_id=r.game_id
-				AND earlier.team_id=r.team_id AND earlier.seat_offer_id IS NOT NULL AND earlier.queue_seq<r.queue_seq)
+			r.guest_name, m.member_id, m.display_name, ` + availability.EarlierHoldsSQL + `
 		FROM registration r
 		LEFT JOIN registration_responsible m ON m.registration_id=r.id
 		WHERE r.team_id=$1 AND r.game_id=$2 AND r.status='WAITLIST' AND r.seat_offer_id IS NOT NULL`
@@ -92,7 +91,7 @@ func (g *game) readOffers(ctx context.Context, tx pgx.Tx, target *string) ([]Sea
 		o.CanRespond = o.ResponsibleID != nil && *o.ResponsibleID == g.memberID
 		// If the venue reduced its limit, reserve the remaining seats in FIFO
 		// order even if a later recipient answers first.
-		o.CanAccept = o.CanRespond && g.BookingStatus != "DECLINED" && g.Roster.MainCount+earlier < g.Roster.Capacity
+		o.CanAccept = o.CanRespond && earlier < availability.OfferSlots(g.BookingStatus, g.Roster.Capacity, g.Roster.MainCount)
 		return o, err
 	})
 }

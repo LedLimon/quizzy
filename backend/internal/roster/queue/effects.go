@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/LedLimon/quizzy/backend/internal/delivery"
+	"github.com/LedLimon/quizzy/backend/internal/roster/availability"
 )
 
 type promotion struct {
@@ -25,8 +26,19 @@ type offer struct {
 // Allocate runs under the game lock with current counts. Existing offers
 // survive a pause or reschedule and cannot turn into automatic promotions.
 func (g *Game) Allocate(ctx context.Context, tx pgx.Tx) error {
-	free := g.Roster.Capacity - g.OccupiedSeats()
-	if free <= 0 || g.Roster.WaitingCount == g.held || g.BookingStatus == "DECLINED" || g.Status != "PUBLISHED" || g.Frozen {
+	slots := availability.OfferSlots(g.BookingStatus, g.Roster.Capacity, g.Roster.MainCount)
+	if slots == 0 || g.Status != "PUBLISHED" || g.Frozen {
+		return nil
+	}
+	// A booking change or departure can make an existing hold actionable
+	// even when there is no vacancy for a new offer.
+	if g.held > 0 {
+		if err := delivery.ResumeSeatOffers(ctx, tx, g.TeamID, g.GameID, slots); err != nil {
+			return err
+		}
+	}
+	free := slots - g.held
+	if free <= 0 || g.Roster.WaitingCount == g.held {
 		return nil
 	}
 	// Take one decision time for the whole batch, after waiting for locks.

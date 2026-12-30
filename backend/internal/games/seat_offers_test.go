@@ -19,6 +19,8 @@ func TestSeatOfferLifecycle(t *testing.T) {
 	publish(t, s, confirm(preview(t, s, ids...), ids...))
 	for _, id := range ids {
 		seedLineup(t, s, id)
+		// Room for both holds in addition to the two main players.
+		execGameSQL(t, s, "UPDATE game SET capacity=4 WHERE id=$1", id)
 		execGameSQL(t, s, `UPDATE registration SET seat_offer_id=gen_random_uuid(),seat_offered_at=now()
 			WHERE game_id=$1 AND status='WAITLIST'`, id)
 		execGameSQL(t, s, `INSERT INTO delivery_job(team_id,game_id,kind,dedupe_key,payload,run_at)
