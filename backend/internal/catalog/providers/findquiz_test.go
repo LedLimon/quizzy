@@ -100,6 +100,22 @@ func TestFindQuizProvider(t *testing.T) {
 	card := findquizFixture(t, "event-362658.html")
 	listing := strings.Replace(schedule, "</ul>", extra+"</ul>", 1)
 
+	t.Run("broken detail alongside a verified game", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			second := strings.ReplaceAll(extra, "362658", "362659")
+			p, _ := findquizFixtureProvider(t, map[string]string{
+				findquizSchedule:   strings.Replace(listing, "</ul>", second+"</ul>", 1),
+				findquizVisualPath: card,
+				strings.ReplaceAll(findquizVisualPath, "362658", "362659"): "<main>?</main>",
+			})
+			b := findquizFetchFixture(t, p, findquizVisualDay, findquizWindowEnd)
+			if b.Complete || len(b.Events) != 1 || b.Events[0].ExternalKey != "362658" ||
+				len(b.Warnings) != 1 || !strings.Contains(b.Warnings[0], "362659") {
+				t.Fatalf("mixed detail pages: %+v", b)
+			}
+		})
+	})
+
 	t.Run("saved card, organizer and series filtering, repeat", func(t *testing.T) {
 		var expected struct {
 			Provider, Organizer, City, Zone, FromInclusive, ToExclusive string

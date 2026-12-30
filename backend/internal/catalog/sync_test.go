@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -146,7 +147,8 @@ func TestCatalogSync(t *testing.T) {
 	if err := s.RunDue(ctx, feed); !errors.Is(err, ErrSchedule) {
 		t.Fatal(err)
 	}
-	checkDB(t, db, `SELECT status='ACTIVE' AND NOT missing AND NOT stale FROM catalog_event WHERE id=$1`, id)
+	checkDB(t, db, `SELECT status='CHECK_REQUIRED' AND NOT missing AND NOT stale FROM catalog_event WHERE id=$1`, id)
+	checkDB(t, db, `SELECT review_reason='SCHEDULE' AND version=2 FROM source_event WHERE external_key='42'`)
 	now = now.Add(s.Interval)
 	run("empty")
 	checkDB(t, db, `SELECT status='CHECK_REQUIRED' AND stale AND NOT missing FROM catalog_event WHERE id=$1`, id)
@@ -165,6 +167,84 @@ func TestCatalogSync(t *testing.T) {
         AND g.roster_snapshot='{"saved":true}' AND r.status='MAIN' AND g.capacity=4)
         FROM game g JOIN registration r ON g.id=r.game_id WHERE g.status='CANCELLED'`)
 	checkDB(t, db, `SELECT count(*)=2 FROM game WHERE status='DRAFT'`)
+}
+
+func TestCatalogReviewBySource(t *testing.T) {
+	ctx := t.Context()
+	db := syncDB(t)
+	testutil.TwoTeams(t, db)
+	now := time.Date(2032, 1, 5, 0, 0, 0, 0, time.UTC)
+	s := Syncer{db, func() time.Time { return now }, time.Hour, 14}
+	game := ExternalQuizEvent{ExternalKey: "1", Title: "Игра", Organizer: "Клуб", League: "А", Number: "1",
+		Venue: "Зал", StartsAt: now.Add(48 * time.Hour), Price: Price{Unit: "PER_PERSON", AmountKopecks: new(int64(50000))}}
+	run := func(code string, broken bool, events ...ExternalQuizEvent) {
+		t.Helper()
+		p := synthetic{code, func(_ context.Context, city City, from, to time.Time) (ImportBatch, error) {
+			if broken {
+				return ImportBatch{}, ErrSchedule
+			}
+			b, err := NewBatch(code, city, from, to)
+			src := Source{"https://example.org/" + code, now}
+			b.RecordSource(src)
+			for _, e := range events {
+				b.AddEvent(e, src)
+			}
+			return b, err
+		}}
+		err := s.RunDue(ctx, Feed{City: spb, Provider: p, Direct: code == "club"})
+		if broken && !errors.Is(err, ErrSchedule) || !broken && err != nil {
+			t.Fatalf("%s: %v", code, err)
+		}
+	}
+	check := func(status string, warnings ...string) {
+		t.Helper()
+		tx, err := db.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		to := game.StartsAt.Add(time.Hour)
+		list, err := List(ctx, tx, testutil.North, Filters{From: &now, To: &to, Provider: "board"}, now)
+		if err != nil || len(list.Items) != 1 {
+			t.Fatal(list, err)
+		}
+		item := list.Items[0]
+		sel, err := Select(ctx, tx, testutil.North, item.ID, now)
+		if err != nil || item.Status != status || sel.Status != status || !slices.Equal(item.Warnings, warnings) ||
+			!slices.Equal(sel.Warnings, warnings) || item.Version != sel.Version {
+			t.Fatalf("want %s %v, got %+v %+v %v", status, warnings, item, sel, err)
+		}
+	}
+	bad := game
+	bad.Price.AmountKopecks = new(int64(-1))
+	run("board", false, bad)
+	check("CHECK_REQUIRED", "Не удалось подтвердить цену игры.")
+	run("club", false, game, ExternalQuizEvent{Title: "Нет времени"})
+	check("ACTIVE")
+	now = now.Add(s.Interval)
+	run("board", true)
+	check("ACTIVE")
+	run("club", true)
+	check("CHECK_REQUIRED", "Не удалось распознать афишу. Показаны сохранённые данные.")
+	now = now.Add(s.Interval)
+	run("club", false, game)
+	run("board", false, game)
+	check("ACTIVE")
+	now = now.Add(s.Interval)
+	run("club", false) // an explicit empty list supplies no evidence of absence
+	check("ACTIVE")
+	different := game
+	different.Price.AmountKopecks = new(int64(70000))
+	run("board", false, different)
+	check("CHECK_REQUIRED", "Источники расходятся в условиях игры.")
+	now = now.Add(s.Interval)
+	run("board", false, game)
+	check("CHECK_REQUIRED", "Данные устарели.")
+	checkDB(t, db, `SELECT count(*)=1 AND bool_and(stale AND NOT missing AND NOT conflicting) FROM catalog_event`)
+	run("club", false, game)
+	check("ACTIVE")
+	now = now.Add(2 * s.Interval) // age out between imports
+	check("CHECK_REQUIRED", "Данные устарели.")
 }
 
 func TestCatalogSyncConcurrentSources(t *testing.T) {
@@ -286,5 +366,6 @@ func TestCatalogSyncLateWorker(t *testing.T) {
 	}
 	checkDB(t, db, `SELECT count(*)=3 AND bool_or(status='FAILED') AND bool_or(status='OK' AND found=1)
         AND bool_or(status='PARTIAL' AND problems=1) FROM import_run`)
-	checkDB(t, db, `SELECT version=1 AND data->>'Title'='current' AND status='ACTIVE' FROM catalog_event`)
+	checkDB(t, db, `SELECT version=2 AND data->>'Title'='current' AND status='CHECK_REQUIRED' AND NOT missing FROM catalog_event`)
+	checkDB(t, db, `SELECT version=1 AND review_reason='DETAILS' FROM source_event`)
 }

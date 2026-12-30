@@ -3,6 +3,7 @@ package providers
 import (
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -27,18 +28,23 @@ func parseSquiz(doc *goquery.Document, b *catalog.ImportBatch, source catalog.So
 		return catalog.ErrSchedule
 	}
 	seen := make(map[string]catalog.ExternalQuizEvent)
+	conflicts := make(map[string]bool)
 	for _, card := range cards.EachIter() {
 		link := card.Find(`a[aria-label][href^="/game/"]`)
 		key := squizPath.FindStringSubmatch(link.AttrOr("href", ""))
 		title := clean(link.AttrOr("aria-label", ""))
 		date, ok := squizDate(card)
-		if !ok || key == nil || link.Length() != 1 || title == "" {
+		if key == nil || link.Length() != 1 {
 			b.Warn("Squiz: неполная карточка или дата")
+			continue
+		}
+		if !ok || title == "" {
+			b.WarnEvent(key[1], "Squiz: неполная карточка или дата")
 			continue
 		}
 		at, ambiguous := date.inWindow(b.FromInclusive, b.ToExclusive)
 		if ambiguous {
-			b.Warn("Squiz: неоднозначная дата " + key[1])
+			b.WarnEvent(key[1], "Squiz: неоднозначная дата "+key[1])
 			continue
 		}
 		if at.IsZero() {
@@ -57,17 +63,24 @@ func parseSquiz(doc *goquery.Document, b *catalog.ImportBatch, source catalog.So
 			e.Venue = clean(location.Eq(0).Text())
 			e.Address = clean(location.Eq(1).Text())
 			if e.Venue == "" || e.Address == "" {
-				b.Warn("Squiz: проверьте площадку " + key[1])
+				b.WarnEvent(key[1], "Squiz: проверьте площадку "+key[1])
 			}
 		}
 		if prev, ok := seen[e.ExternalKey]; ok {
-			if !reflect.DeepEqual(e, prev) {
-				return catalog.ErrSchedule
+			if !reflect.DeepEqual(e, prev) && !conflicts[e.ExternalKey] {
+				conflicts[e.ExternalKey] = true
+				b.WarnEvent(e.ExternalKey, "Squiz: расходятся копии игры "+e.ExternalKey)
 			}
 			continue
 		}
 		seen[e.ExternalKey] = e
 		b.AddEvent(e, source)
+	}
+	if len(conflicts) > 0 {
+		b.Events = slices.DeleteFunc(b.Events, func(e catalog.ExternalQuizEvent) bool { return conflicts[e.ExternalKey] })
+		if len(b.Events) == 0 {
+			return catalog.ErrSchedule
+		}
 	}
 	return nil
 }

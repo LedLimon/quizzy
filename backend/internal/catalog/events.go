@@ -14,7 +14,7 @@ import (
 
 // A provider key remains authoritative across moves. Never silently reassign
 // it, even when the new time and venue match another event.
-func (r importRun) store(ctx context.Context, tx pgx.Tx, e ExternalQuizEvent, batch []ExternalQuizEvent, partial bool) (bool, bool, error) {
+func (r importRun) store(ctx context.Context, tx pgx.Tx, e ExternalQuizEvent, batch ImportBatch, partial bool) (bool, bool, error) {
 	var id, city string
 	var previous time.Time
 	err := tx.QueryRow(ctx, `SELECT c.id,c.city,s.observed_at FROM source_event s
@@ -43,7 +43,7 @@ func (r importRun) store(ctx context.Context, tx pgx.Tx, e ExternalQuizEvent, ba
 	fingerprint := sha256.Sum256(data)
 	var ambiguous bool
 	if id == "" {
-		id, ambiguous, err = r.match(ctx, tx, e, data, batch)
+		id, ambiguous, err = r.match(ctx, tx, e, data, batch.Events)
 		if err != nil {
 			return false, false, err
 		}
@@ -52,12 +52,13 @@ func (r importRun) store(ctx context.Context, tx pgx.Tx, e ExternalQuizEvent, ba
 	var changed bool
 	err = tx.QueryRow(ctx, `WITH saved AS (
         INSERT INTO source_event(provider,external_key,catalog_event_id,direct,starts_at,data,
-            fingerprint,sources,observed_at,stale_at,partial,last_run_id)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+            fingerprint,sources,observed_at,stale_at,partial,last_run_id,review_reason)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
         ON CONFLICT (provider,external_key) DO UPDATE SET
             direct=excluded.direct,starts_at=excluded.starts_at,data=excluded.data,
             fingerprint=excluded.fingerprint,sources=excluded.sources,observed_at=excluded.observed_at,
             stale_at=excluded.stale_at,missing_since=NULL,partial=excluded.partial,last_run_id=excluded.last_run_id,
+            review_reason=excluded.review_reason,
             version=source_event.version+(source_event.fingerprint<>excluded.fingerprint)::int
         WHERE source_event.catalog_event_id=excluded.catalog_event_id
         RETURNING *
@@ -66,7 +67,7 @@ func (r importRun) store(ctx context.Context, tx pgx.Tx, e ExternalQuizEvent, ba
         SELECT provider,external_key,version,last_run_id,observed_at,sources,data,fingerprint FROM saved
         ON CONFLICT DO NOTHING RETURNING 1
     ) SELECT EXISTS(SELECT FROM history) FROM saved`, r.code, e.ExternalKey, id, r.Direct, e.StartsAt, data,
-		fingerprint[:], sources, observed, observed.Add(2*r.interval), partial, r.id).Scan(&changed)
+		fingerprint[:], sources, observed, observed.Add(2*r.interval), partial, r.id, batch.review[e.ExternalKey]).Scan(&changed)
 	return changed, ambiguous || e.Cancelled, err
 }
 
@@ -77,6 +78,12 @@ func normalized(v string) string {
 func conflict(x, y string) bool {
 	x, y = normalized(x), normalized(y)
 	return x != "" && y != "" && x != y
+}
+
+// Missing or unparseable prices are not contrary evidence.
+func priceConflict(a, b Price) bool {
+	return a.AmountKopecks != nil && b.AmountKopecks != nil &&
+		(*a.AmountKopecks != *b.AmountKopecks || a.Unit != b.Unit)
 }
 
 // Empty fields are never evidence of equality. A similar card with a
@@ -155,10 +162,10 @@ func (r importRun) match(ctx context.Context, tx pgx.Tx, e ExternalQuizEvent, da
 }
 
 type catalogCard struct {
-	event                                ExternalQuizEvent
-	partial, stale, missing, conflicting bool
-	links                                []string
-	providers                            []string
+	event                               ExternalQuizEvent
+	review, stale, missing, conflicting bool
+	links                               []string
+	providers                           []string
 }
 
 func (c *catalogCard) setLink(id string, linked bool) {
@@ -218,7 +225,7 @@ func (r importRun) refresh(ctx context.Context, tx pgx.Tx, now time.Time, full b
             SELECT c.id,c.ambiguous_with FROM catalog_event c JOIN source_event s ON s.catalog_event_id=c.id
             WHERE c.city=$1 AND s.last_run_id=$5
         )
-        SELECT c.id,s.data,s.partial,s.stale_at <= $2,s.missing_since IS NOT NULL,
+        SELECT c.id,s.data,s.review_reason<>'',s.stale_at <= $2,s.missing_since IS NOT NULL,
             c.ambiguous_with::text[],s.provider,s.last_run_id=$5
         FROM catalog_event c JOIN source_event s ON s.catalog_event_id=c.id
         WHERE c.city=$1 AND (c.starts_at >= $3 AND c.starts_at < $4
@@ -235,11 +242,12 @@ func (r importRun) refresh(ctx context.Context, tx pgx.Tx, now time.Time, full b
 		var id, provider string
 		var current bool
 		var c catalogCard
-		if err := rows.Scan(&id, &c.event, &c.partial, &c.stale, &c.missing, &c.links, &provider, &current); err != nil {
+		if err := rows.Scan(&id, &c.event, &c.review, &c.stale, &c.missing, &c.links, &provider, &current); err != nil {
 			return err
 		}
 		if first := cards[id]; first != nil {
-			if exact, _ := compare(first.event, c.event); !exact || first.event.Cancelled != c.event.Cancelled {
+			if exact, _ := compare(first.event, c.event); !exact || first.event.Cancelled != c.event.Cancelled ||
+				priceConflict(first.event.Price, c.event.Price) {
 				first.conflicting = true
 			}
 		} else {
@@ -262,7 +270,7 @@ func (r importRun) refresh(ctx context.Context, tx pgx.Tx, now time.Time, full b
 		switch {
 		case c.event.Cancelled:
 			status = "CANCELLED"
-		case c.stale || c.missing || c.partial || len(c.links) > 0 || c.conflicting:
+		case c.stale || c.missing || c.review || len(c.links) > 0 || c.conflicting:
 			status = "CHECK_REQUIRED"
 		}
 		updates.Queue(`UPDATE catalog_event SET data=$2,starts_at=$3,version=version+1,

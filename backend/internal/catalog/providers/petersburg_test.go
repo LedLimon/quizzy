@@ -154,6 +154,10 @@ func TestSquizWindowAndTeamPrice(t *testing.T) {
 	if _, err := readSchedule(t, "squiz", squizCard+strings.Replace(squizCard, "800", "900", 1)); !errors.Is(err, catalog.ErrSchedule) {
 		t.Fatalf("conflicting duplicate: %v", err)
 	}
+	b, err = readSchedule(t, "squiz", online+squizCard+strings.Replace(squizCard, "800", "900", 1))
+	if err != nil || b.Complete || len(b.Events) != 1 || b.Events[0].ExternalKey != "online-22" {
+		t.Fatalf("independent game: %v %+v", err, b)
+	}
 }
 
 func TestScheduleChangesAreNotCancellations(t *testing.T) {

@@ -64,7 +64,7 @@ func (s Syncer) RunDue(ctx context.Context, feed Feed) error {
 	}
 	if fetchErr == nil {
 		err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-			return r.apply(ctx, tx, batch, s.Now())
+			return r.apply(ctx, tx, batch, s.Now(), false)
 		})
 		if err == nil {
 			return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
@@ -85,7 +85,7 @@ func (s Syncer) RunDue(ctx context.Context, feed Feed) error {
 	finishCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()
 	finishErr := pgx.BeginFunc(finishCtx, s.Pool, func(tx pgx.Tx) error {
-		return r.apply(finishCtx, tx, ImportBatch{Warnings: []string{reason}}, s.Now())
+		return r.apply(finishCtx, tx, ImportBatch{Warnings: []string{reason}}, s.Now(), errors.Is(fetchErr, ErrSchedule))
 	})
 	return errors.Join(fetchErr, err, finishErr)
 }
@@ -139,7 +139,7 @@ func (r importRun) prepare(b *ImportBatch) error {
 		if prev, ok := seen[e.ExternalKey]; ok {
 			prev.Sources, e.Sources = nil, nil
 			if !conflict[e.ExternalKey] && !reflect.DeepEqual(prev, e) {
-				b.Warn("conflicting event key: " + e.ExternalKey)
+				b.WarnEvent(e.ExternalKey, "conflicting event key: "+e.ExternalKey)
 				conflict[e.ExternalKey] = true
 			}
 			continue
@@ -151,7 +151,7 @@ func (r importRun) prepare(b *ImportBatch) error {
 	return nil
 }
 
-func (r importRun) apply(ctx context.Context, tx pgx.Tx, b ImportBatch, now time.Time) error {
+func (r importRun) apply(ctx context.Context, tx pgx.Tx, b ImportBatch, now time.Time, unrecognized bool) error {
 	if err := r.lockCity(ctx, tx); err != nil {
 		return err
 	}
@@ -183,7 +183,7 @@ func (r importRun) apply(ctx context.Context, tx pgx.Tx, b ImportBatch, now time
 	}
 	if status == "OK" || status == "PARTIAL" {
 		for _, e := range b.Events {
-			updated, review, err := r.store(ctx, tx, e, b.Events, status == "PARTIAL")
+			updated, review, err := r.store(ctx, tx, e, b, status == "PARTIAL")
 			if err != nil {
 				return err
 			}
@@ -193,6 +193,17 @@ func (r importRun) apply(ctx context.Context, tx pgx.Tx, b ImportBatch, now time
 			if review {
 				problems++
 			}
+		}
+	}
+	// Preserve the last known facts and observation time for rejected rows.
+	// A parse failure affects only this provider and the requested window.
+	if unrecognized || status == "PARTIAL" && len(b.review) > 0 {
+		_, err := tx.Exec(ctx, `UPDATE source_event s SET review_reason=CASE WHEN $1 THEN 'SCHEDULE' ELSE $2::jsonb->>s.external_key END
+			FROM catalog_event c WHERE c.id=s.catalog_event_id AND c.city=$3 AND s.provider=$4
+			AND s.starts_at >= $5 AND s.starts_at < $6 AND s.last_run_id<>$7
+			AND ($1 OR $2::jsonb ? s.external_key)`, unrecognized, b.review, r.City.Name, r.code, r.from, r.to, r.id)
+		if err != nil {
+			return err
 		}
 	}
 	// A blank, unrecognized, partial or old schedule cannot prove absence.

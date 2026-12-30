@@ -81,7 +81,7 @@ func parseShaker(doc *goquery.Document, b *catalog.ImportBatch, source catalog.S
 		// Moscow time, even though its serialization ends in a literal Z.
 		at, err := time.ParseInLocation("2006-01-02T15:04:05Z", game.EventTime, b.FromInclusive.Location())
 		if err != nil {
-			b.Warn("Шейкер Квиз: неизвестный формат времени")
+			b.WarnEvent(game.ID, "Шейкер Квиз: неизвестный формат времени")
 			continue
 		}
 		if at.Before(b.FromInclusive) || !at.Before(b.ToExclusive) {
@@ -89,7 +89,7 @@ func parseShaker(doc *goquery.Document, b *catalog.ImportBatch, source catalog.S
 		}
 		place := venues[game.ID]
 		if clean(place.Name) == "" || clean(place.Street) == "" {
-			b.Warn("Шейкер Квиз: не найдена площадка игры")
+			b.WarnEvent(game.ID, "Шейкер Квиз: не найдена площадка игры")
 			continue
 		}
 		e := catalog.ExternalQuizEvent{
@@ -109,7 +109,7 @@ func parseShaker(doc *goquery.Document, b *catalog.ImportBatch, source catalog.S
 		case "Invite":
 			e.Title += " · по приглашению"
 		default:
-			b.Warn("Шейкер Квиз: неизвестный статус игры")
+			b.WarnEvent(game.ID, "Шейкер Квиз: неизвестный статус игры")
 			continue
 		}
 		if game.Min != nil && *game.Min > 0 {
@@ -119,7 +119,7 @@ func parseShaker(doc *goquery.Document, b *catalog.ImportBatch, source catalog.S
 			e.MaxPlayers = game.Max
 		}
 		if e.MaxPlayers != nil && e.MinPlayers != nil && *e.MaxPlayers < *e.MinPlayers {
-			b.Warn("Шейкер Квиз: противоречивые ограничения состава")
+			b.WarnEvent(game.ID, "Шейкер Квиз: противоречивые ограничения состава")
 			continue
 		}
 		b.AddEvent(e, source)

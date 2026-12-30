@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -70,17 +71,24 @@ func (p *FindQuiz) Fetch(ctx context.Context, city catalog.City, from, to time.T
 	if !recognized {
 		return catalog.ImportBatch{}, fmt.Errorf("findquiz %s: %w", findquizSchedule, catalog.ErrSchedule)
 	}
+	var brokenDetail error
 	for _, entry := range cards {
 		if entry.path == "" || entry.start.Before(batch.FromInclusive) || !entry.start.Before(batch.ToExclusive) {
 			continue
 		}
 		detail, source, err := p.read(ctx, entry.path)
-		if err != nil {
+		if err == nil {
+			err = findquizAddEvent(&batch, entry, detail, listing, source)
+		}
+		if errors.Is(err, catalog.ErrSchedule) {
+			brokenDetail = err
+			batch.WarnEvent(entry.key, "findquiz "+entry.key+": не распознана карточка игры")
+		} else if err != nil {
 			return catalog.ImportBatch{}, err
 		}
-		if err := findquizAddEvent(&batch, entry, detail, listing, source); err != nil {
-			return catalog.ImportBatch{}, err
-		}
+	}
+	if brokenDetail != nil && len(batch.Events) == 0 {
+		return catalog.ImportBatch{}, brokenDetail
 	}
 	return batch, nil
 }
@@ -114,12 +122,12 @@ func findquizCards(batch *catalog.ImportBatch, doc *goquery.Document) ([]findqui
 		key := event[2]
 		start, err := time.Parse(time.RFC3339, findquizValue(row.ChildrenFiltered("meta[itemprop=startDate]"), "content"))
 		if err != nil {
-			batch.Warn("findquiz " + key + ": нет даты или времени в афише")
+			batch.WarnEvent(key, "findquiz "+key+": нет даты или времени в афише")
 			path = ""
 		}
 		if i, duplicate := byKey[key]; duplicate {
 			if cards[i].path != "" && (cards[i].path != path || cards[i].number != number[1] || !cards[i].start.Equal(start)) {
-				batch.Warn("findquiz " + key + ": расходятся повторные строки афиши")
+				batch.WarnEvent(key, "findquiz "+key+": расходятся повторные строки афиши")
 				cards[i].path = ""
 			}
 			continue
@@ -163,7 +171,7 @@ func findquizAddEvent(batch *catalog.ImportBatch, entry findquizEntry, doc *goqu
 		return broken
 	}
 	batch.RecordSource(source)
-	warn := func(message string) { batch.Warn("findquiz " + entry.key + ": " + message) }
+	warn := func(message string) { batch.WarnEvent(entry.key, "findquiz "+entry.key+": "+message) }
 	title := findquizText(detail.Name)
 	number := findquizNumber.FindStringSubmatch(title)
 	if number == nil || number[1] != entry.number {
@@ -215,7 +223,7 @@ func findquizAddEvent(batch *catalog.ImportBatch, entry findquizEntry, doc *goqu
 	price, payment := findquizParameter(doc, "цена")
 	event.Price = findquizPrice(price, detail.Offers.PriceCurrency, detail.Offers.LowPrice)
 	if event.Price.AmountKopecks == nil {
-		warn("нет подтверждённой цены с человека")
+		batch.WarnPrice(entry.key, "findquiz "+entry.key+": нет подтверждённой цены с человека")
 	}
 	if findquizCash.MatchString(payment) {
 		event.PaymentMethod = "CASH_ON_SITE"

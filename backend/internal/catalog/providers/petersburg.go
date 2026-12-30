@@ -74,6 +74,11 @@ func (s *schedule) Fetch(ctx context.Context, city catalog.City, from, to time.T
 	if err := s.parse(doc, &batch, page.Source); err != nil {
 		return catalog.ImportBatch{}, fmt.Errorf("%s: %w", s.code, err)
 	}
+	for _, event := range batch.Events {
+		if event.Price.Unit == "UNKNOWN" && event.Price.SourceText != "" {
+			batch.WarnPrice(event.ExternalKey, s.code+" "+event.ExternalKey+": не распознана цена")
+		}
+	}
 	return batch, nil
 }
 
@@ -159,7 +164,7 @@ func parseIndigo(doc *goquery.Document, b *catalog.ImportBatch, source catalog.S
 		venue := clean(row.Find(".bar").Text())
 		address, ok := strings.CutPrefix(clean(row.AttrOr("data-address", "")), venue+", Санкт-Петербург, ")
 		if err != nil || !ok || venue == "" || address == "" {
-			b.Warn("Лига Индиго: проверьте дату или адрес игры " + id)
+			b.WarnEvent(id, "Лига Индиго: проверьте дату или адрес игры "+id)
 			continue
 		}
 		e := catalog.ExternalQuizEvent{
