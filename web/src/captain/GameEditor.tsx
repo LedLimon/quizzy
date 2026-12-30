@@ -168,7 +168,7 @@ export function GameEditor({ data, series, settings, save, serverErrors, clearEr
     }
     const fields = detail ? changedFields(result.fields, readForm(initial, data).fields) : result.fields;
     if (!detail) fields.icon = selectedIcon;
-    if (!Object.keys(fields).length) return setErrors({ form: 'Измените хотя бы одно поле' });
+    if (!Object.keys(fields).length && !form.clearInactiveCreator) return setErrors({ form: 'Измените хотя бы одно поле' });
     if (published) {
       setReview(fields);
       return;
@@ -224,6 +224,12 @@ export function GameEditor({ data, series, settings, save, serverErrors, clearEr
     onSubmit={event => { event.preventDefault(); submit(); }}>
     <section className="cap-panel">
       <h2>{detail ? 'Изменить игру' : 'Новая игра'}</h2>
+      {detail?.game.status === 'DRAFT' && detail.management?.inactiveCreator && <fieldset className="cap-stack">
+        <legend>«{detail.game.conditions.title}» · {when(detail.game.conditions.startsAt, zone)}</legend>
+        <p>Автор вышел из команды. Его отметка «Я тоже играю» мешает публикации.</p>
+        {check('clearInactiveCreator', 'Снять автозапись автора')}
+        <small>При публикации никто не займёт место автора автоматически. После сохранения откройте предпросмотр заново.</small>
+      </fieldset>}
       {!detail && (choices.length > 0 || templates.length > 0) && <label>Шаблон
         <select aria-label="Шаблон" value={picked || form.templateKey} onChange={event => choose(event.target.value)}>
           <option value="">{choices.length ? 'Избранное и готовые шаблоны' : 'Настройки команды'}</option>

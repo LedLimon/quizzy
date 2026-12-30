@@ -12,6 +12,8 @@ import manual from '../../contracts/examples/manual-draft.json' with { type: 'js
 import prebooked from '../../contracts/examples/prebooked-manual.json' with { type: 'json' };
 import detail from '../../contracts/examples/game.json' with { type: 'json' };
 import conflict from '../../contracts/examples/conflict.json' with { type: 'json' };
+import inactive from '../../contracts/examples/inactive-creator.json' with { type: 'json' };
+import correction from '../../contracts/examples/clear-inactive-creator.json' with { type: 'json' };
 import cancelled from '../../contracts/examples/cancelled-game.json' with { type: 'json' };
 
 const team = me.teams[0];
@@ -453,6 +455,55 @@ test('ручной черновик сохраняет бронь, число м
   await expect(dialog(page)).toContainText('Доступно мест · 8');
   expect(changes[3]).toEqual({ bookingStatus: 'NOT_REQUESTED' });
 });
+
+for (const stage of ['preview', 'publish']) {
+  const before = stage === 'preview' ? 'предпросмотра' : 'подтверждения';
+  test(`автор вышел до ${before} — снять автозапись и заново подтвердить игру`, async ({ page }) => {
+    const { preview, draft, writes } = await setup(page);
+    const changes: unknown[] = [];
+    await page.route('**/schedule/' + stage, route => route.fulfill({ status: 409, json: inactive }), { times: 1 });
+    await page.route('**/games/' + draft.gameId, route => {
+      if (route.request().method() === 'PATCH') {
+        changes.push(route.request().postDataJSON());
+        draft.version++;
+        preview.previewVersion = 'corrected';
+      }
+      const management = { ...detail.management, inactiveCreator: !changes.length || undefined };
+      const game = stage === 'publish' && !changes.length ? { ...draft, captain: null } : draft;
+      return route.fulfill({ json: { ...detail, game, management } });
+    });
+    await open(page);
+    await selectDraft(page);
+    await button(page, 'Предпросмотр · 1').tap();
+    if (stage === 'publish') await button(page, /Опубликовать/).tap();
+    await expect(dialog(page).getByRole('alert')).toContainText('Автор игры «60 секунд»');
+    await expect(button(page, /Опубликовать/)).toHaveCount(0);
+    await button(page, 'Исправить черновик').tap();
+    const clear = field(page, 'Снять автозапись автора');
+    await expect(clear).not.toBeChecked();
+    await expect(field(page, 'Я тоже играю')).toHaveCount(0);
+    await expect(dialog(page)).toContainText('никто не займёт место автора');
+    await fits(page);
+    await button(page, 'Сохранить черновик').tap();
+    if (stage === 'publish') {
+      await expect(dialog(page)).toContainText('Выберите действующего участника');
+      await field(page, 'Капитан').selectOption(draft.captain.memberId);
+    } else {
+      await expect(dialog(page)).toContainText('Измените хотя бы одно поле');
+    }
+    await clear.check();
+    await button(page, 'Сохранить черновик').tap();
+    await expect(dialog(page)).toContainText('Автозапись снята');
+    expect(changes).toEqual([stage === 'publish'
+      ? { ...correction, fields: { captainId: draft.captain.memberId } } : correction]);
+    await expect(button(page, /Опубликовать/)).toHaveCount(0);
+    await button(page, 'Предпросмотр · 1').tap();
+    await button(page, /Опубликовать/).tap();
+    await expect(dialog(page)).toContainText('Запись открыта');
+    const drafts = [{ gameId: draft.gameId, expectedVersion: 2 }];
+    expect(writes.slice(-2).map(w => w.body)).toEqual([{ drafts }, { drafts, expectedPreviewVersion: 'corrected' }]);
+  });
+}
 
 test('новая подборка включает только выбранные черновики нужной версии', async ({ page }) => {
   const { existing, draft } = await setup(page);

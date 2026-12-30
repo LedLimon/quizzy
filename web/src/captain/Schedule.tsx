@@ -33,7 +33,7 @@ type GameScreen = {
   offers?: Schema['SeatOffer'][]; offersUnavailable?: boolean;
 };
 type Screen =
-  | { kind: 'schedule'; expanded?: string }
+  | { kind: 'schedule'; expanded?: string; creatorConflict?: Game }
   | { kind: 'messages'; id?: string }
   | { kind: 'catalog' }
   | GameScreen
@@ -303,7 +303,13 @@ function Workspace({ api, team, telegram, accessError, close, gameId }: DialogPr
       await task(signal);
     } catch (error) {
       if (signal.aborted || accessError(error)) return;
-      if (error instanceof ApiError && error.detail?.code === 'PIN_TOO_LARGE') {
+      const affected = error instanceof ApiError && error.detail?.code === 'CREATOR_INACTIVE'
+        ? selectedDrafts.find(g => g.gameId === error.detail?.gameId) : undefined;
+      if (affected) {
+        setWeek(weekOf(affected));
+        show({ kind: 'schedule', creatorConflict: affected });
+        setFailure(`Автор игры «${affected.conditions.title}» (${when(affected.conditions.startsAt, affected.timeZone)}) вышел из команды. Снимите его автозапись и повторите предпросмотр.`);
+      } else if (error instanceof ApiError && error.detail?.code === 'PIN_TOO_LARGE') {
         if (screen.kind === 'edit' && screen.data.detail) {
           const message = 'Сообщение не помещается. Сократите текст игры и проверьте изменения ещё раз.';
           setFieldErrors({ form: message });
@@ -485,6 +491,7 @@ function Workspace({ api, team, telegram, accessError, close, gameId }: DialogPr
       ? api.command('patch', '/teams/{teamId}/games/{gameId}', {
         path: { teamId, gameId: current.gameId }, body: {
           expectedVersion: current.version, fields,
+          clearInactiveCreator: form.clearInactiveCreator || undefined,
           confirmedStartsAt: current.status === 'PUBLISHED' ? current.conditions.startsAt : undefined,
         },
       })
@@ -507,6 +514,7 @@ function Workspace({ api, team, telegram, accessError, close, gameId }: DialogPr
       if (index >= 0) setWeek(index);
       if (game.status === 'DRAFT' && index >= 0) setSelected(ids => [...new Set([...ids, game.gameId])]);
       show({ kind: 'schedule' }, index < 0 ? 'Сохранено за пределами ближайших 14 дней.' :
+        form.clearInactiveCreator ? 'Автозапись снята. Откройте предпросмотр заново.' :
         game.status === 'DRAFT' ? 'Черновик сохранён' : 'Изменения сохранены');
     });
   }
@@ -600,6 +608,8 @@ function Workspace({ api, team, telegram, accessError, close, gameId }: DialogPr
       {notice && !inline && <p className="cap-notice" role="status">{notice}</p>}
       {failure && <div role="alert" ref={el => { el?.scrollIntoView(); }}>
         {failure}
+        {screen.kind === 'schedule' && screen.creatorConflict &&
+          <button className="action" disabled={busy} onClick={() => edit(screen.creatorConflict)}>Исправить черновик</button>}
         {retry && <button className="action" onClick={retry}>Повторить запрос</button>}
       </div>}
       {busy && <p role="status">Загружаем…</p>}

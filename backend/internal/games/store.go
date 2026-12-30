@@ -55,6 +55,10 @@ func newDraft(ctx context.Context, tx pgx.Tx, a actor, templateKey *string) (dra
 	return d, settings, nil
 }
 
+const inactiveCreator = `g.status='DRAFT' AND EXISTS (
+	SELECT FROM team_member creator
+	WHERE creator.team_id=g.team_id AND creator.id=g.join_creator_id AND NOT creator.active)`
+
 const draftColumns = `g.id, g.title, g.starts_at, g.ends_at, g.time_zone, g.city, g.details, g.organizer_limit,
 	g.limit_correction_reason, captain.id, g.note, g.min_to_book, g.capacity, g.waitlist_enabled,
 	g.reminders, g.booking_deadline_at, g.status, g.booking_status, g.version, g.roster_version, g.timing_version,
@@ -187,6 +191,7 @@ func (d *draft) update(ctx context.Context, tx pgx.Tx, timingChanged bool, assig
 		UPDATE game SET captain_id = CASE WHEN $19::timestamptz IS NULL THEN captain_id ELSE $3 END,
 			captain_member_version = CASE WHEN $19 IS NULL THEN captain_member_version ELSE $20 END,
 			captain_assigned_at = coalesce($19, captain_assigned_at),
+			join_creator_id = CASE WHEN $21 THEN NULL ELSE join_creator_id END,
 			title = $4, starts_at = $5, ends_at = $6, details = $7,
 			prebooking_checked = prebooking_checked AND starts_at=$5,
 			organizer_limit = $8, limit_correction_reason = $9, note = $10,
@@ -198,6 +203,6 @@ func (d *draft) update(ctx context.Context, tx pgx.Tx, timingChanged bool, assig
 		RETURNING version, timing_version, prebooked AND NOT prebooking_checked`,
 		d.TeamID, d.ID, d.CaptainID, d.Title, d.StartsAt, d.EndsAt, d.Description, d.OrganizerLimit,
 		d.LimitCorrectionReason, d.Note, d.MinToBook, d.Capacity, d.WaitlistEnabled, d.Reminders,
-		d.BookingDeadlineAt, timingChanged, d.ShowPrice, d.ShowAddress, assignedAt, d.captainMemberVersion).
+		d.BookingDeadlineAt, timingChanged, d.ShowPrice, d.ShowAddress, assignedAt, d.captainMemberVersion, d.clearInactiveCreator).
 		Scan(&d.Version, &d.TimingVersion, &d.awaitingPrebookingCheck)
 }

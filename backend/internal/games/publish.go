@@ -20,6 +20,14 @@ import (
 	"github.com/LedLimon/quizzy/backend/internal/telegram"
 )
 
+type InactiveCreator struct {
+	GameID, Title string
+}
+
+func (e *InactiveCreator) Error() string {
+	return fmt.Sprintf("Автор игры «%s» вышел из команды. Сними его автозапись и снова открой предпросмотр.", e.Title)
+}
+
 type Preview struct {
 	Scope          string             `json:"scope,omitempty"`
 	TeamID         string             `json:"teamId"`
@@ -162,14 +170,15 @@ func parseBatch(body []byte, publish bool) (draftBatch, error) {
 
 type scheduledGame struct {
 	draft
-	preview        bool
-	catalogVersion int64
-	creatorSeat    *roster.CreatorSeat
+	preview         bool
+	catalogVersion  int64
+	creatorSeat     *roster.CreatorSeat
+	inactiveCreator bool
 }
 
 func readSchedule(ctx context.Context, tx pgx.Tx, teamID string, ids []string, publicationID *string, now time.Time) ([]scheduledGame, error) {
 	query := `SELECT ` + draftColumns + `, g.confirmed_seats, g.show_price,
-			g.show_address, g.join_creator_id, captain.display_name
+			g.show_address, g.join_creator_id, captain.display_name, ` + inactiveCreator + `
 		FROM game g ` + lockedCaptain + `
 		WHERE g.team_id = $1 AND `
 	args := []any{teamID, ids}
@@ -188,7 +197,7 @@ func readSchedule(ctx context.Context, tx pgx.Tx, teamID string, ids []string, p
 		var g scheduledGame
 		var name *string
 		g.TeamID = teamID
-		err := row.Scan(append(g.scanFields(), &g.ConfirmedSeats, &g.ShowPrice, &g.ShowAddress, &g.JoinCreatorID, &name)...)
+		err := row.Scan(append(g.scanFields(), &g.ConfirmedSeats, &g.ShowPrice, &g.ShowAddress, &g.JoinCreatorID, &name, &g.inactiveCreator)...)
 		if name != nil && g.CaptainID != nil {
 			g.Captain = &Person{MemberID: *g.CaptainID, DisplayName: *name}
 		}
@@ -218,6 +227,9 @@ func (s Service) prepareSchedule(ctx context.Context, tx pgx.Tx, a actor, batch 
 		g := &games[i]
 		if g.Status != "DRAFT" || g.Version != batch.versions[g.ID] {
 			return Preview{}, ErrVersion
+		}
+		if g.inactiveCreator {
+			return Preview{}, &InactiveCreator{GameID: g.ID, Title: g.Title}
 		}
 		if g.CatalogEventID == nil {
 			continue
@@ -291,7 +303,7 @@ func (s Service) prepareSchedule(ctx context.Context, tx pgx.Tx, a actor, batch 
 		g.creatorSeat, err = roster.JoinCreator(ctx, tx, a.teamID, g.ID, batch.expected == "")
 		switch {
 		case errors.Is(err, teams.ErrNotFound):
-			return Preview{}, invalidField("drafts", "Создатель игры должен быть активным участником команды")
+			return Preview{}, &InactiveCreator{GameID: g.ID, Title: g.Title}
 		case errors.Is(err, roster.ErrClosed), errors.Is(err, roster.ErrFull):
 			return Preview{}, invalidField("drafts", "Не удалось записать создателя игры. Проверь состав и лимит")
 		case err != nil:

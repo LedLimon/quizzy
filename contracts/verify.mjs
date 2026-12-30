@@ -156,6 +156,13 @@ for (const change of [
   assert(!validateDraft({ ...manual, fields: { ...manual.fields, ...change } }), JSON.stringify(change));
 }
 const validateEdit = ajv.compile(api.components.schemas.EditGame);
+const correction = files.get("clear-inactive-creator");
+const inactive = files.get("inactive-creator");
+assert.equal(inactive.gameId, selection[0].gameId);
+assert.equal(correction.expectedVersion, selection[0].expectedVersion);
+assert(!validateEdit({ ...correction, clearInactiveCreator: false }));
+assert(!validateEdit({ ...confirmed, clearInactiveCreator: true }));
+assert(!ajv.compile(api.components.schemas.Error)({ ...inactive, gameId: undefined }));
 assert(validateEdit({ expectedVersion: 1, fields: { confirmedSeats: 6 } }));
 assert(!validateEdit({ ...confirmed, fields: { confirmedSeats: 6 } }));
 const validateCard = ajv.compile(api.components.schemas.GameDetail);

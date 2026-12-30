@@ -73,7 +73,7 @@ export function initialForm({ team, defaults, detail, members }: EditorData, tem
     organizerLimit: String(c?.organizerLimit ?? previous?.organizerLimit ?? ''), limitCorrectionReason: '',
     captainId: game ? game.captain?.memberId ?? '' : template?.captainId ?? captain,
     showPrice: previous?.defaults.showPrice, showAddress: previous?.defaults.showAddress,
-    joinCreator: false, waitlistEnabled: game?.waitlistEnabled ?? d.waitlistEnabled,
+    joinCreator: false, clearInactiveCreator: false, waitlistEnabled: game?.waitlistEnabled ?? d.waitlistEnabled,
     localTime: reminders.localTime ?? '', dayBefore: reminders.dayBefore,
     twoHoursBefore: reminders.twoHoursBefore, note: game?.note ?? '',
   };
