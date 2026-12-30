@@ -271,7 +271,7 @@ func TestReminderClockDeadline(t *testing.T) {
 	f.call("PUT", path+"/booking", `{"expectedVersion":3,"status":"DECLINED","confirmedSeats":null}`, 200)
 	f.call("POST", path+"/reminders", "", 409)
 	f.check(`SELECT count(*)=0 FROM captain_task WHERE kind='BOOKING_DEADLINE' AND status='OPEN'`)
-	expectText(t, f.tick("2032-01-07T07:00:00Z", 1), "в брони отказано")
+	expectText(t, f.tick("2032-01-07T07:00:00Z", 1), "Площадка отказала в брони", "запись приостановлена")
 }
 
 func TestReminderClockMissedSlots(t *testing.T) {

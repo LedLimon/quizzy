@@ -423,6 +423,15 @@ func TestNotificationSender(t *testing.T) {
 				t.Fatal(err)
 			}
 			step(t, true)
+			if kind == "BOOKING_DECLINED" {
+				// The captain has no private chat. Only the booking transition
+				// queues a public notice, never this task reconciliation.
+				if len(sent) != 0 {
+					t.Fatal(sent)
+				}
+				check(t, "SELECT status='SUPERSEDED' FROM delivery_job WHERE kind=$1", kind)
+				return
+			}
 			if len(sent) != 1 || sent[0].chat != groupID {
 				t.Fatal(sent)
 			}

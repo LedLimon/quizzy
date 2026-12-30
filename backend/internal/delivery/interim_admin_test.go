@@ -64,9 +64,13 @@ func TestInterimAdminWarnings(t *testing.T) {
 	f.check("SELECT count(*)=4 FROM captain_task WHERE kind='NO_CAPTAIN' AND status='OPEN'")
 	f.check("SELECT count(*)=0 FROM delivery_job WHERE kind IN ('BOOK_NOW','NO_CAPTAIN')")
 
-	text := f.tick("2032-01-05T02:00:01Z", 4)
-	expectText(t, text, "в брони отказано", "в составе 0 при минимуме 1", "Проверь бронь и состав", "Заявка не подана")
+	text := f.tick("2032-01-05T02:00:01Z", 5)
+	expectText(t, text, "в брони отказано", "в составе 0 при минимуме 1", "Проверь бронь и состав", "Заявка не подана", "Площадка отказала в брони")
 	for _, post := range f.posts {
+		if strings.HasPrefix(post, "-1000000000001 ") {
+			expectText(t, post, "Площадка отказала в брони")
+			continue
+		}
 		if !strings.HasPrefix(post, "5000000005 Гера,") {
 			t.Fatal(post)
 		}
@@ -100,6 +104,7 @@ func TestInterimAdminTransferBeforeSend(t *testing.T) {
 	// A refused DM must not pin the old assignee to the group retry.
 	f.rejectDM = true
 	worker := f.sender.Worker(f.pool)
+	worker.Kind = "LOW_ROSTER"
 	if ok, err := worker.RunOnce(t.Context()); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
@@ -108,8 +113,8 @@ func TestInterimAdminTransferBeforeSend(t *testing.T) {
 	}
 	f.exec("UPDATE team_member SET role='ADMIN' WHERE team_id=$1 AND display_name='Петя'", testutil.North)
 	f.depart(5000000005, 102)
-	text := f.tick("2032-01-05T00:02:00Z", 1)
-	expectText(t, text, "-1000000000001", "tg://user?id=5000000008", "в составе 0")
+	text := f.tick("2032-01-05T00:02:00Z", 2)
+	expectText(t, text, "-1000000000001", "tg://user?id=5000000008", "в составе 0", "Площадка отказала в брони")
 	if strings.Contains(text, "5000000005") || strings.Contains(text, "Гера") {
 		t.Fatal(text)
 	}
