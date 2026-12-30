@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -26,7 +27,11 @@ func StartLifecycle(ctx context.Context, db *pgxpool.Pool, now func() time.Time)
 				diagnostics.Failure("", "lifecycle", err)
 			}
 			if err := service.ProcessBookingChecks(ctx); err != nil && ctx.Err() == nil {
-				diagnostics.Failure("", "booking", err)
+				operation := "booking"
+				if errors.Is(err, games.ErrBookingCheck) {
+					operation = "booking_check"
+				}
+				diagnostics.Failure("", operation, err)
 			}
 			select {
 			case <-ctx.Done():
