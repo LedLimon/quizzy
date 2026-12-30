@@ -143,6 +143,18 @@ func TestTeamSuggestions(t *testing.T) {
 	if len(list.Items) != 1 || list.Items[0].ID != id {
 		t.Fatal(list)
 	}
+	// A broken second row must not invalidate a captain's earlier selection.
+	broken := other
+	broken.StartsAt = time.Time{}
+	run(event, broken)
+	check(`SELECT status='PARTIAL' AND found=1 AND changed=0 AND problems=1
+		AND warnings='["missing start time"]' FROM import_run ORDER BY started_at DESC LIMIT 1`)
+	check(`SELECT count(*)=2 AND bool_and(NOT missing AND status<>'CANCELLED') FROM catalog_event`)
+	call(dima, "GET", north+"/catalog", "", 200, &list)
+	if len(list.Items) != 2 || list.Items[0].ID != id || list.Items[0].Status != "ACTIVE" ||
+		list.Items[0].Version != 1 || len(list.Items[0].Warnings) != 0 || list.Sources[0].Status != "PARTIAL" {
+		t.Fatalf("valid game in partial schedule: %+v", list)
+	}
 	body := fmt.Sprintf(`{"catalogEventId":%q,"catalogVersion":1,"fields":{},"joinCreator":true}`, id)
 	call(dima, "POST", north+"/games", strings.Replace(body, "Version\":1", "Version\":2", 1), 409, nil)
 	call(dima, "POST", north+"/games", strings.Replace(body, "{}", `{"organizerLimit":8}`, 1), 422, nil)
@@ -157,6 +169,9 @@ func TestTeamSuggestions(t *testing.T) {
 		t.Fatal(again.Body)
 	}
 	call(dima, "POST", north+"/games", body, 409, nil)
+	run(event, other)
+	check(`SELECT status='OK' AND found=2 AND changed=0 AND problems=0 FROM import_run ORDER BY started_at DESC LIMIT 1`)
+	check(`SELECT count(*)=2 AND bool_and(status='ACTIVE' AND version=1) FROM catalog_event`)
 	game := north + "/games/" + d.Game.ID
 	call(dima, "GET", north+"/catalog", "", 200, &list)
 	if list.Items[0].SelectedGameID == nil || *list.Items[0].SelectedGameID != d.Game.ID {
