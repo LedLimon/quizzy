@@ -35,7 +35,7 @@ func (s NotificationSender) Worker(pool *pgxpool.Pool) Worker {
 	return Worker{
 		Pool: pool, Prepare: s.prepare, now: s.Now,
 		kinds: []string{"PROMOTED", "SEAT_OFFER", "CLOSE_SEAT_OFFER", "BOOK_NOW", "LOW_ROSTER", "BOOKING_DECLINED",
-			"CHECK_BOOKING", "BOOKING_DEADLINE", "REMINDER", "GAME_CHANGED", "GAME_CANCELLED"},
+			"BOOKING_DECLINED_TEAM", "CHECK_BOOKING", "BOOKING_DEADLINE", "REMINDER", "GAME_CHANGED", "GAME_CANCELLED"},
 	}
 }
 
@@ -156,6 +156,9 @@ func (n *notification) bind(ctx context.Context, tx pgx.Tx, l lease) (string, er
 // Lock the current recipient before checking the clock. A concurrent change
 // to their membership or task can hold this statement up past kickoff.
 func (n *notification) render(ctx context.Context, tx pgx.Tx, j Job) error {
+	if j.Kind == "BOOKING_DECLINED_TEAM" {
+		return n.renderDecline(ctx, tx, j)
+	}
 	if j.Kind == "BOOK_NOW" {
 		// Retire jobs queued before the threshold became Mini App only.
 		return pgx.ErrNoRows
@@ -231,7 +234,8 @@ func (n *notification) render(ctx context.Context, tx pgx.Tx, j Job) error {
 		}
 	case j.Kind == "LOW_ROSTER" && (booking == "REQUESTED" || booking == "CONFIRMED") && count < min(minimum, capacity):
 		body = fmt.Sprintf("в составе %d при минимуме %d. Проверь число мест.", count, min(minimum, capacity))
-	case j.Kind == "BOOKING_DECLINED" && booking == "DECLINED":
+	case j.Kind == "BOOKING_DECLINED" && booking == "DECLINED" && dm:
+		// The separate team notice covers the group, including after a refused DM.
 		body = "в брони отказано. Проверь задачу по игре."
 	default:
 		return pgx.ErrNoRows

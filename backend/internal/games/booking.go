@@ -45,9 +45,15 @@ func (s Service) SetBooking(ctx context.Context, teamID, gameID string, caller i
 			if err := booking.Set(ctx, tx, a.bookingActor(), d.ID, change, now); err != nil {
 				return Detail{}, err
 			}
+			declined := change.Status == "DECLINED" && d.BookingStatus != "DECLINED"
 			d, err := readDraft(ctx, tx, a.teamID, gameID)
 			if err != nil {
 				return Detail{}, err
+			}
+			if declined {
+				if err := d.notifyDecline(ctx, tx, now); err != nil {
+					return Detail{}, err
+				}
 			}
 			if err := d.loadCaptain(ctx, tx, false); err != nil {
 				return Detail{}, err
