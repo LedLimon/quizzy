@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/LedLimon/quizzy/backend/internal/identity"
+	"github.com/LedLimon/quizzy/backend/internal/roster/availability"
 	"github.com/LedLimon/quizzy/backend/internal/teams"
 )
 
@@ -165,9 +166,7 @@ func readPlayerGames(ctx context.Context, tx pgx.Tx, actors map[string]actor, f 
 		WHERE g.team_id=ANY(@teams::uuid[]) AND g.status='PUBLISHED'
 			AND coalesce(g.ends_at, g.starts_at + interval '3 hours') > @now
 			AND (NOT @mine OR own.game_id IS NOT NULL) AND (NOT @notJoined OR own.game_id IS NULL)
-			AND (NOT @available OR (g.starts_at > @now AND g.roster_frozen_at IS NULL AND g.booking_status<>'DECLINED'
-				AND (SELECT count(*) FROM registration r WHERE r.game_id=g.id AND r.status='MAIN')
-					< CASE WHEN g.booking_status='CONFIRMED' THEN least(g.capacity,g.confirmed_seats) ELSE g.capacity END))
+			AND (NOT @available OR (g.starts_at > @now AND g.roster_frozen_at IS NULL AND `+availability.SeatsSQL+` > 0))
 			AND (@team::uuid IS NULL OR g.team_id=@team)
 			AND (@from::timestamptz IS NULL OR g.starts_at >= @from)
 			AND (@to::timestamptz IS NULL OR g.starts_at < @to)

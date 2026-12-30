@@ -204,7 +204,7 @@ test.describe('Каталог через Go API и PostgreSQL', () => {
     }
     await idle();
     const initial = await detail();
-    expect(initial.game.roster).toEqual({ mainCount: 2, capacity: 2, waitingCount: 1 });
+    expect(initial.game.roster).toEqual({ mainCount: 2, capacity: 2, waitingCount: 1, availableSeats: 0, canWaitlist: true });
     expect(initial.lineup!.waitlist.map(p => p.displayName)).toEqual([north.players[1].first_name]);
     expect(await otherDetail()).toEqual(other);
     const confirmed = bot.post(bridges.id);

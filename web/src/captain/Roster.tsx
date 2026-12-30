@@ -34,9 +34,8 @@ export function Roster({ game, lineup, members, offers, offersUnavailable, pass,
   const [name, setName] = useState('');
   const [member, setMember] = useState('');
   const [inviter, setInviter] = useState('');
-  const { mainCount, waitingCount, capacity } = game.roster;
+  const { availableSeats, canWaitlist } = game.roster;
   const paused = game.bookingStatus === 'DECLINED';
-  const full = mainCount >= capacity || waitingCount > 0;
   const registered = new Set([...lineup.main, ...lineup.waitlist].map(p => p.memberId));
   const offered = new Set(offers?.map(offer => offer.registrationId));
   const withPositions = (players: Schema['Lineup']['waitlist']) => players.map((player, index) => ({ player, index }));
@@ -85,11 +84,11 @@ export function Roster({ game, lineup, members, offers, offersUnavailable, pass,
       </div>)}
     </section>)}
     {paused ? <p>Добавление и продвижение из резерва приостановлены.</p>
-      : full && !game.waitlistEnabled ? <p>Свободных мест нет. Резерв выключен.</p>
+      : availableSeats === 0 && !canWaitlist ? <p>{game.waitlistEnabled ? 'Запись закрыта.' : 'Свободных мест нет. Резерв выключен.'}</p>
       : <section className="cap-panel">
         {compact ? <button className="cap-primary" aria-expanded={adding} onClick={() => setAdding(!adding)}>
-          {adding ? 'Свернуть' : full ? '＋ Добавить в резерв' : '＋ Добавить в состав'}
-        </button> : <h2>Добавить в {full ? 'резерв' : 'состав'}</h2>}
+          {adding ? 'Свернуть' : canWaitlist ? '＋ Добавить в резерв' : '＋ Добавить в состав'}
+        </button> : <h2>Добавить в {canWaitlist ? 'резерв' : 'состав'}</h2>}
         {adding && <>
           <div className="cap-weeks">
             <button aria-pressed={!guest} onClick={() => setGuest(false)}>Участник</button>

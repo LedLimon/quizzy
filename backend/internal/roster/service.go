@@ -162,10 +162,9 @@ func (g *game) join(ctx context.Context, tx pgx.Tx, add *Addition, preview bool)
 		}
 	}
 
-	// Every earlier waiter has a claim, including each held seat exactly once.
 	r.Status = "MAIN"
-	if g.Roster.MainCount+g.Roster.WaitingCount >= g.Roster.Capacity {
-		if !g.Waitlist {
+	if g.Roster.AvailableSeats == 0 {
+		if !g.Roster.CanWaitlist {
 			return ErrFull
 		}
 		r.Status = "WAITLIST"

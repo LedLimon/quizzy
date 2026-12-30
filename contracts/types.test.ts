@@ -28,6 +28,8 @@ const prebooked: Draft = {
 };
 
 declare const card: Card;
+const availableSeats: number = card.game.roster.availableSeats;
+const canWaitlist: boolean = card.game.roster.canWaitlist;
 type Offer = operations["listSeatOffers"]["responses"][200]["content"]["application/json"]["items"][number];
 type Answer = operations["answerSeatOffer"]["requestBody"]["content"]["application/json"];
 declare const offer: Offer;

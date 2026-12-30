@@ -161,6 +161,7 @@ func parseBatch(body []byte, publish bool) (draftBatch, error) {
 
 type scheduledGame struct {
 	draft
+	preview        bool
 	catalogVersion int64
 	creatorSeat    *roster.CreatorSeat
 }

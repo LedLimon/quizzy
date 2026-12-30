@@ -42,7 +42,9 @@
     "roster": {
       "mainCount": 8,
       "capacity": 8,
-      "waitingCount": 2
+      "waitingCount": 2,
+      "availableSeats": 0,
+      "canWaitlist": false
     },
     "rosterVersion": 19,
     "minToBook": 4,
