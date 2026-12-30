@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"html"
 	"strings"
 	"time"
 
@@ -63,7 +62,7 @@ func (n *notification) renderGame(ctx context.Context, tx pgx.Tx, j Job) error {
 		return err
 	}
 	when := g.start.In(zone).Format("02.01.2006 15:04")
-	lines := []string{fmt.Sprintf("<b>%s</b> · %s", visible(g.title), when)}
+	msg := gameMessage{title: cleanLabel(g.title), when: when, link: n.appURL + "?startapp=" + g.key}
 	switch j.Kind {
 	case "REMINDER":
 		if e.ScheduledAt.IsZero() {
@@ -90,20 +89,20 @@ func (n *notification) renderGame(ctx context.Context, tx pgx.Tx, j Job) error {
 		}
 		switch {
 		case g.booking == "CONFIRMED":
-			lines = append(lines, "Бронь подтверждена.")
+			msg.add("Бронь подтверждена.", "")
 		case g.booking == "NOT_REQUESTED" && g.deadline != nil && !now.Before(*g.deadline):
-			lines = append(lines, "Бронь под вопросом. Срок подачи заявки прошёл.")
+			msg.add("Бронь под вопросом. Срок подачи заявки прошёл.", "")
 		default:
-			lines = append(lines, "Игра запланирована. Ждём подтверждение брони.")
+			msg.add("Игра запланирована. Ждём подтверждение брони.", "")
 		}
 		fields := []string{"venue", "address", "price"}
 		if string(g.details["format"]) == `"ONLINE"` {
-			lines = append(lines, "Онлайн")
+			msg.add("Онлайн", "")
 			fields = []string{"instructions", "price"}
 		}
 		for _, field := range fields {
 			if g.visibleField(field) && len(g.details[field]) > 0 && string(g.details[field]) != "null" {
-				lines = append(lines, fieldValue(field, g.details[field], zone))
+				msg.add("", fieldValue(field, g.details[field], zone))
 			}
 		}
 	case "GAME_CHANGED":
@@ -116,21 +115,21 @@ func (n *notification) renderGame(ctx context.Context, tx pgx.Tx, j Job) error {
 			}
 			old, next := fieldValue(f.key, e.Previous[f.key], zone), fieldValue(f.key, e.Current[f.key], zone)
 			if old != next {
-				lines = append(lines, f.label+": "+old+" → "+next)
+				msg.lines = append(msg.lines, noticeLine{prefix: f.label + ": ", previous: old, value: next, changed: true})
 			}
 		}
-		if len(lines) == 1 {
+		if len(msg.lines) == 0 {
 			return pgx.ErrNoRows
 		}
-		lines[0] = "Изменения в игре " + lines[0]
+		msg.prefix = "Изменения в игре "
 	case "GAME_CANCELLED":
 		if g.cancelledBy == "" || j.DedupeKey != fmt.Sprintf("GAME_CANCELLED:%s:%d", *j.GameID, e.Version) {
 			return pgx.ErrNoRows
 		}
-		lines[0] = "Игра отменена · " + lines[0]
-		lines = append(lines, "Отменил(а) "+visible(g.cancelledBy))
+		msg.prefix = "Игра отменена · "
+		msg.add("Отменил(а) ", cleanLabel(g.cancelledBy))
 		if g.reason != "" {
-			lines = append(lines, "Причина: "+visible(g.reason))
+			msg.add("Причина: ", cleanLabel(g.reason))
 		}
 	}
 	main, reserve, err := recipients(ctx, tx, j, cancel)
@@ -140,23 +139,17 @@ func (n *notification) renderGame(ctx context.Context, tx pgx.Tx, j Job) error {
 	if len(main)+len(reserve) == 0 {
 		return pgx.ErrNoRows
 	}
-	if len(main) > 0 {
-		lines = append(lines, "Состав: "+strings.Join(main, ", "))
-	}
-	if len(reserve) > 0 {
-		lines = append(lines, "Резерв: "+strings.Join(reserve, ", "))
-	}
 	if j.Kind == "REMINDER" {
-		lines = append(lines, fmt.Sprintf("Свободных мест: %d", g.availableSeats))
+		msg.footer = fmt.Sprintf("Свободных мест: %d", g.availableSeats)
 	}
-	lines = append(lines, fmt.Sprintf(`<a href="%s">Открыть расписание</a>`, html.EscapeString(n.appURL+"?startapp="+g.key)))
-	n.chatID, n.text = j.ChatID, strings.Join(lines, "\n")
-	return nil
+	n.chatID = j.ChatID
+	n.text, err = msg.render(main, reserve)
+	return err
 }
 
 // Cancellation uses frozen names and queue order even if someone has since
 // left the team. A guest has no member ID, including an invited guest.
-func recipients(ctx context.Context, tx pgx.Tx, j Job, cancel bool) (main, reserve []string, err error) {
+func recipients(ctx context.Context, tx pgx.Tx, j Job, cancel bool) (main, reserve []noticeRecipient, err error) {
 	rows, err := tx.Query(ctx, `WITH people AS (
 		SELECT status,member_id,guest_name AS name,queue_seq FROM registration
 		WHERE team_id=$1 AND game_id=$2 AND NOT $3 AND (status='MAIN' OR ($4 AND status='WAITLIST'))
@@ -180,16 +173,11 @@ func recipients(ctx context.Context, tx pgx.Tx, j Job, cancel bool) (main, reser
 		if err := rows.Scan(&status, &user, &name, &guest); err != nil {
 			return nil, nil, err
 		}
-		label := visible(name)
-		if guest {
-			label += " · легионер"
-		} else if user > 0 {
-			label = fmt.Sprintf(`<a href="tg://user?id=%d">%s</a>`, user, label)
-		}
+		person := noticeRecipient{name: cleanLabel(name), user: user, guest: guest}
 		if status == "MAIN" {
-			main = append(main, label)
+			main = append(main, person)
 		} else {
-			reserve = append(reserve, label)
+			reserve = append(reserve, person)
 		}
 	}
 	return main, reserve, rows.Err()
@@ -221,7 +209,7 @@ func fieldValue(field string, value json.RawMessage, zone *time.Location) string
 		if json.Unmarshal(value, &price) == nil {
 			label := PriceLabel(price.Unit, price.AmountKopecks)
 			if extra := price.Extra; extra != nil {
-				label += " + " + visible(extra.Description) + " " + PriceLabel(extra.Unit, extra.AmountKopecks)
+				label += " + " + cleanLabel(extra.Description) + " " + PriceLabel(extra.Unit, extra.AmountKopecks)
 			}
 			return label
 		}
@@ -234,7 +222,7 @@ func fieldValue(field string, value json.RawMessage, zone *time.Location) string
 			if field == "format" && s == "OFFLINE" {
 				return "очно"
 			}
-			return visible(s)
+			return cleanLabel(s)
 		}
 	}
 	return "не указано"

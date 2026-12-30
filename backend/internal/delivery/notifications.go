@@ -107,6 +107,11 @@ func (s NotificationSender) prepare(_ context.Context, j Job) (Request, error) {
 // made under a lock. A rejected DM gets its own attempt and fresh resolution.
 func (n *notification) bind(ctx context.Context, tx pgx.Tx, l lease) (string, error) {
 	err := n.render(ctx, tx, l.Job)
+	if errors.Is(err, ErrMessageTooLong) {
+		_, err = tx.Exec(ctx, `UPDATE delivery_job SET status='FAILED',lease_until=NULL,last_error=$2 WHERE id=$1`,
+			l.id, ErrMessageTooLong.Error())
+		return "FAILED", err
+	}
 	if errors.Is(err, errOfferPaused) {
 		// Keep the same version out of the ready queue until the next
 		// allocation. At kickoff render will retire it even without a change.
@@ -277,9 +282,17 @@ func BookingWarning(rule string, count, minimum int) string {
 
 // Arbitrary names must not introduce another mention or a second line.
 func visible(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
+	s = cleanLabel(s)
 	if r := []rune(s); len(r) > 256 {
 		s = string(r[:255]) + "…"
 	}
+	return escapeLabel(s)
+}
+
+func cleanLabel(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func escapeLabel(s string) string {
 	return html.EscapeString(strings.ReplaceAll(s, "@", "@\u200b"))
 }

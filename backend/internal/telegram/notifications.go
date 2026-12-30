@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/LedLimon/quizzy/backend/internal/delivery"
+	"github.com/LedLimon/quizzy/backend/internal/telegramtext"
 )
 
 func (c Client) SendNotification(ctx context.Context, chatID int64, text string) (int64, error) {
@@ -28,6 +29,9 @@ func (c Client) DeliverOffer(ctx context.Context, chatID int64, m delivery.Offer
 }
 
 func (c Client) notification(ctx context.Context, chatID int64, text string, editID int64, keyboard *PinKeyboard) (int64, error) {
+	if telegramtext.HTMLLength(text) > telegramtext.Limit {
+		return 0, delivery.ErrMessageTooLong
+	}
 	method := "sendMessage"
 	form := url.Values{
 		"chat_id": {decimal(chatID)}, "text": {text}, "parse_mode": {"HTML"},
@@ -48,6 +52,9 @@ func (c Client) notification(ctx context.Context, chatID int64, text string, edi
 	err := c.call(ctx, method, form, &sent, 10*time.Second)
 	if err != nil {
 		var rejected *rejection
+		if errors.As(err, &rejected) && rejected.code == 400 && rejected.reason == messageTooLong {
+			return 0, delivery.ErrMessageTooLong
+		}
 		if editID > 0 && errors.As(err, &rejected) && rejected.code == 400 && rejected.reason == unchangedMessage {
 			return editID, nil
 		}

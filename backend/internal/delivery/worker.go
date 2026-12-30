@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"time"
 
@@ -34,6 +35,7 @@ type Request struct {
 var (
 	ErrAccessDenied      = errors.New("delivery access denied")
 	ErrPermanent         = errors.New("permanent delivery failure")
+	ErrMessageTooLong    = fmt.Errorf("%w: Telegram message too long", ErrPermanent)
 	ErrNotSent           = errors.New("temporary failure before delivery")
 	ErrPinDeleted        = errors.New("publication message no longer exists")
 	ErrPublicationClosed = errors.New("no active games to publish")
@@ -172,6 +174,8 @@ func failure(err error, safeToRepeat bool, attempt int) outcome {
 	switch {
 	case errors.Is(err, ErrAccessDenied):
 		return outcome{status: "FAILED", reason: ErrAccessDenied.Error()}
+	case errors.Is(err, ErrMessageTooLong):
+		return outcome{status: "FAILED", reason: ErrMessageTooLong.Error()}
 	case errors.Is(err, ErrPermanent):
 		return outcome{status: "FAILED", reason: ErrPermanent.Error()}
 	case errors.As(err, &limit):
