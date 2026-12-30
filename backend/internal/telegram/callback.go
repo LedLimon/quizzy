@@ -122,6 +122,7 @@ type callbackPlan struct {
 	welcomeKey  string
 	gameID      string
 	offerID     string
+	holdID      string
 	member      teams.CallbackMember
 	present     bool
 	name        string
@@ -145,8 +146,9 @@ func (s Updates) prepareCallback(ctx context.Context, e event) (callbackPlan, er
 		// here, then verify the exact delivery and hold under its lock.
 		p.offerID = target.String()
 		err = s.Pool.QueryRow(ctx, `
-			SELECT r.game_id FROM registration r JOIN team t ON t.id=r.team_id
-			WHERE r.seat_offer_id=$1 AND t.chat_id=$2`, p.offerID, e.ChatID).Scan(&p.gameID)
+			SELECT r.game_id,coalesce(r.original_offer_id,r.seat_offer_id)
+			FROM registration r JOIN team t ON t.id=r.team_id
+			WHERE r.seat_offer_id=$1 AND t.chat_id=$2`, p.offerID, e.ChatID).Scan(&p.gameID, &p.holdID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return callbackPlan{rejection: staleButton}, nil
 		}
@@ -242,7 +244,7 @@ func (s Updates) applyCallback(ctx context.Context, tx pgx.Tx, id int64, p callb
 	}
 	var result roster.CallbackChange
 	if p.offerID != "" {
-		result.RosterResult, err = (roster.Service{}).ApplyOfferCallback(ctx, tx, m, actor, p.gameID, p.offerID, e.Data[0] == 'a')
+		result.RosterResult, err = (roster.Service{}).ApplyOfferCallback(ctx, tx, m, actor, p.gameID, p.holdID, e.Data[0] == 'a')
 	} else {
 		result, err = (roster.Service{}).ApplyCallback(ctx, tx, m, actor, p.gameID, e.Data[0] == 'l', received)
 	}

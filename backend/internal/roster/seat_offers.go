@@ -19,6 +19,7 @@ type SeatOffer struct {
 	CanRespond      bool      `json:"canRespond"`
 	CanAccept       bool      `json:"canAccept"`
 	CanPass         bool      `json:"canPass"`
+	buttonID        string
 }
 
 type OfferCommand struct {
@@ -64,7 +65,8 @@ func (s Service) SeatOffers(ctx context.Context, cmd Command) ([]SeatOffer, erro
 // inactive inviter never grants a different manager the right to answer.
 func (g *game) readOffers(ctx context.Context, tx pgx.Tx, target *string) ([]SeatOffer, error) {
 	query := `
-		SELECT r.seat_offer_id, r.id, r.seat_offered_at, r.guest_name, m.member_id, m.display_name,
+		SELECT coalesce(r.original_offer_id,r.seat_offer_id), r.seat_offer_id, r.id, r.seat_offered_at,
+			r.guest_name, m.member_id, m.display_name,
 			(SELECT count(*) FROM registration earlier WHERE earlier.game_id=r.game_id
 				AND earlier.team_id=r.team_id AND earlier.seat_offer_id IS NOT NULL AND earlier.queue_seq<r.queue_seq)
 		FROM registration r
@@ -72,7 +74,7 @@ func (g *game) readOffers(ctx context.Context, tx pgx.Tx, target *string) ([]Sea
 		WHERE r.team_id=$1 AND r.game_id=$2 AND r.status='WAITLIST' AND r.seat_offer_id IS NOT NULL`
 	args := []any{g.TeamID, g.GameID}
 	if target != nil {
-		query += " AND r.seat_offer_id=$3 FOR UPDATE OF r"
+		query += " AND coalesce(r.original_offer_id,r.seat_offer_id)=$3 FOR UPDATE OF r"
 		args = append(args, *target)
 	} else {
 		query += " AND ($3 OR m.member_id=$4) ORDER BY r.queue_seq"
@@ -85,7 +87,7 @@ func (g *game) readOffers(ctx context.Context, tx pgx.Tx, target *string) ([]Sea
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (SeatOffer, error) {
 		var o SeatOffer
 		var earlier int
-		err := row.Scan(&o.OfferID, &o.RegistrationID, &o.OfferedAt, &o.GuestName, &o.ResponsibleID, &o.ResponsibleName, &earlier)
+		err := row.Scan(&o.OfferID, &o.buttonID, &o.RegistrationID, &o.OfferedAt, &o.GuestName, &o.ResponsibleID, &o.ResponsibleName, &earlier)
 		o.CanPass = g.canManage
 		o.CanRespond = o.ResponsibleID != nil && *o.ResponsibleID == g.memberID
 		// If the venue reduced its limit, reserve the remaining seats in FIFO
@@ -137,7 +139,7 @@ func (g *game) resolveOffer(ctx context.Context, tx pgx.Tx, id, decision string)
 		if !offer.CanAccept {
 			return ErrClosed
 		}
-		return g.AcceptOffer(ctx, tx, offer.OfferID, now)
+		return g.AcceptOffer(ctx, tx, offer.buttonID, now)
 	}
 	reason := "OFFER_DECLINED"
 	if decision == "PASS" {
