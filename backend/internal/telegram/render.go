@@ -11,10 +11,11 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+
+	"github.com/LedLimon/quizzy/backend/internal/telegramtext"
 )
 
 type PinFormat string
@@ -24,7 +25,6 @@ const (
 	PinRich PinFormat = "rich"
 
 	pinMediaLimit       = 50
-	pinTextLimit        = 4096
 	pinRichTextLimit    = 32768
 	pinRichBlockLimit   = 500
 	pinInlineLimit      = 100
@@ -325,7 +325,7 @@ func renderPin(entries []pinEntry, appButton PinButton, format PinFormat) (PinPa
 		preview := pinText(cards, false)
 		size := PinSize{Format: format}
 		if format == PinText {
-			size.Used, size.Limit = pinUTF16Length(preview), pinTextLimit
+			size.Used, size.Limit = telegramtext.Length(preview), telegramtext.Limit
 		} else {
 			size.Used, size.Limit = utf8.RuneCountInString(preview), pinRichTextLimit
 		}
@@ -371,7 +371,7 @@ func (e pinEntry) card(fields pinLayout) PinCard {
 	// accommodates. Keep the actual game title, independent of the organizer.
 	if fields.minimalTitle > 0 {
 		card.Lines = []PinLine{
-			{Bold: e.prefix + shortenPinText(e.title, fields.minimalTitle)},
+			{Bold: e.prefix + telegramtext.Shorten(e.title, fields.minimalTitle)},
 			{Text: e.shortWhen},
 		}
 		if e.status != "" {
@@ -381,8 +381,8 @@ func (e pinEntry) card(fields pinLayout) PinCard {
 		return card
 	}
 	if fields.shortTitles {
-		e.title = shortenPinText(e.title, pinCompactTitleSize)
-		e.organizer = shortenPinText(e.organizer, 24)
+		e.title = telegramtext.Shorten(e.title, pinCompactTitleSize)
+		e.organizer = telegramtext.Shorten(e.organizer, 24)
 		e.when = e.shortWhen
 	}
 	if e.organizer != "" {
@@ -454,26 +454,4 @@ func pinDisplayList(values []string, separator string) string {
 		}
 	}
 	return strings.Join(parts, separator)
-}
-
-func pinUTF16Length(text string) int {
-	total := 0
-	for _, r := range text {
-		total += utf16.RuneLen(r)
-	}
-	return total
-}
-
-func shortenPinText(text string, limit int) string {
-	if pinUTF16Length(text) <= limit {
-		return text
-	}
-	remaining := limit - 1 // Reserve one unit for the ellipsis.
-	for i, r := range text {
-		remaining -= utf16.RuneLen(r)
-		if remaining < 0 {
-			return strings.TrimSpace(text[:i]) + "…"
-		}
-	}
-	return text
 }

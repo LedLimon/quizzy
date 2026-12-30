@@ -42,6 +42,7 @@ const (
 	missingEditTarget
 	missingRights
 	missingChat
+	messageTooLong
 	cannotSendPhotos
 )
 
@@ -55,6 +56,8 @@ func rejectionReason(description string) rejectionKind {
 	switch reason {
 	case "chat not found":
 		return missingChat
+	case "message is too long", "message_too_long":
+		return messageTooLong
 	case "message to edit not found":
 		return missingEditTarget
 	case "not enough rights to send photos to the chat", "chat_send_photos_forbidden",
