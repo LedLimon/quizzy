@@ -179,10 +179,17 @@ func gameCommand(w http.ResponseWriter, r *http.Request) (games.Command, error) 
 func writeGameError(w http.ResponseWriter, err error) {
 	var validation *games.ValidationError
 	var unavailable *games.CatalogUnavailable
+	var creator *games.InactiveCreator
 	fieldErrors := []map[string]string{}
 	var status int
 	var code, message string
 	switch {
+	case errors.As(err, &creator):
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"code": "CREATOR_INACTIVE", "gameId": creator.GameID, "message": creator.Error(),
+			"fieldErrors": fieldErrors, "requestId": requestID(w),
+		})
+		return
 	case errors.As(err, &validation):
 		status, code, message = 422, "VALIDATION_ERROR", validation.Message
 		if validation.Field != "" {

@@ -326,6 +326,7 @@ func (s Service) editGame(ctx context.Context, tx pgx.Tx, a actor, d draft, body
 	var input struct {
 		Version           int64           `json:"expectedVersion"`
 		ConfirmedStartsAt *time.Time      `json:"confirmedStartsAt"`
+		ClearCreator      bool            `json:"clearInactiveCreator"`
 		Fields            json.RawMessage `json:"fields"`
 	}
 	request, err := decodeObject(body, &input, "expectedVersion", "fields")
@@ -334,7 +335,10 @@ func (s Service) editGame(ctx context.Context, tx pgx.Tx, a actor, d draft, body
 	}
 	published := d.Status == "PUBLISHED"
 	now := s.Access.Now()
+	_, clearing := request["clearInactiveCreator"]
 	switch {
+	case clearing && d.Status != "DRAFT":
+		return Detail{}, ErrState
 	case published:
 		if d.Frozen || !d.StartsAt.After(now) {
 			return Detail{}, ErrState
@@ -347,6 +351,10 @@ func (s Service) editGame(ctx context.Context, tx pgx.Tx, a actor, d draft, body
 		}
 	case d.Status != "DRAFT":
 		return Detail{}, ErrState
+	case clearing:
+		if !input.ClearCreator || !exactFields(request, "expectedVersion", "fields", "clearInactiveCreator") {
+			return Detail{}, invalidField("clearInactiveCreator", "Подтверди снятие автозаписи автора")
+		}
 	case !exactFields(request, "expectedVersion", "fields"):
 		return Detail{}, invalidField("", "Проверь поля запроса")
 	}
@@ -355,6 +363,21 @@ func (s Service) editGame(ctx context.Context, tx pgx.Tx, a actor, d draft, body
 	}
 	if d.Version != input.Version {
 		return Detail{}, ErrVersion
+	}
+	if clearing {
+		// Hold the inactive membership through commit. A return that won the
+		// lock first makes this correction inapplicable even at the same version.
+		var active bool
+		err := tx.QueryRow(ctx, `SELECT m.active FROM game g JOIN team_member m
+			ON m.team_id=g.team_id AND m.id=g.join_creator_id
+			WHERE g.team_id=$1 AND g.id=$2 FOR SHARE OF m`, a.teamID, d.ID).Scan(&active)
+		if errors.Is(err, pgx.ErrNoRows) || active {
+			return Detail{}, ErrState
+		}
+		if err != nil {
+			return Detail{}, err
+		}
+		d.clearInactiveCreator = true
 	}
 	return s.applyEdit(ctx, tx, a, d, input.Fields, 0)
 }
@@ -400,11 +423,10 @@ func (s Service) applyEdit(ctx context.Context, tx pgx.Tx, a actor, d draft, fie
 			changed = append(changed, field)
 		}
 	}
-	if len(changed) == 0 {
+	if len(changed) == 0 && !d.clearInactiveCreator {
 		return d.managedDetail(ctx, tx, a, now)
 	}
-	slices.Sort(changed)
-	if sourceVersion == 0 && d.CatalogEventID != nil {
+	if len(changed) > 0 && sourceVersion == 0 && d.CatalogEventID != nil {
 		overrides := make(map[string]json.RawMessage, len(changed))
 		for _, field := range changed {
 			overrides[field] = after[field]
@@ -413,6 +435,10 @@ func (s Service) applyEdit(ctx context.Context, tx pgx.Tx, a actor, d draft, fie
 			return Detail{}, err
 		}
 	}
+	if d.clearInactiveCreator {
+		changed = append(changed, "joinCreator")
+	}
+	slices.Sort(changed)
 	timingChanged, notice := notificationChanges(changed, before, after)
 	var assignedAt *time.Time
 	if slices.Contains(changed, "captainId") {
@@ -433,6 +459,9 @@ func (s Service) applyEdit(ctx context.Context, tx pgx.Tx, a actor, d draft, fie
 	}
 	action := "GAME_DRAFT_EDITED"
 	changes := map[string]any{"previousVersion": beforeVersion, "version": d.Version, "fields": changed}
+	if d.clearInactiveCreator {
+		changes["joinCreator"] = false
+	}
 	if sourceVersion != 0 {
 		changes["catalogVersion"] = sourceVersion
 	}

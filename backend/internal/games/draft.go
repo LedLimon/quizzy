@@ -97,6 +97,7 @@ type draft struct {
 	City                                  *string
 	CatalogEventID                        *string
 	JoinCreatorID                         *string
+	clearInactiveCreator                  bool
 	Frozen                                bool
 	awaitingPrebookingCheck               bool
 	snapshot                              *gameSnapshot

@@ -89,6 +89,7 @@ type Actions struct {
 }
 
 type Management struct {
+	InactiveCreator   bool       `json:"inactiveCreator,omitempty"`
 	Capacity          int        `json:"capacity"`
 	Prebooked         bool       `json:"prebooked"`
 	BookingDeadlineAt *time.Time `json:"bookingDeadlineAt"`
@@ -113,9 +114,9 @@ func (d draft) managedDetail(ctx context.Context, tx pgx.Tx, a actor, now time.T
 	}
 	if m := detail.Management; m != nil {
 		var id, name *string
-		err := tx.QueryRow(ctx, `SELECT g.prebooked, g.booking_updated_at, b.id, b.display_name
+		err := tx.QueryRow(ctx, `SELECT g.prebooked, g.booking_updated_at, b.id, b.display_name, `+inactiveCreator+`
 			FROM game g LEFT JOIN team_member b ON b.team_id=g.team_id AND b.id=g.booking_updated_by
-			WHERE g.team_id=$1 AND g.id=$2`, a.teamID, d.ID).Scan(&m.Prebooked, &m.BookingUpdatedAt, &id, &name)
+			WHERE g.team_id=$1 AND g.id=$2`, a.teamID, d.ID).Scan(&m.Prebooked, &m.BookingUpdatedAt, &id, &name, &m.InactiveCreator)
 		if err != nil {
 			return Detail{}, err
 		}

@@ -190,6 +190,11 @@ paths:
         неизменяем. Для каждой опубликованной игры отдельно подтвердить её исходное время начала
         confirmedStartsAt и версию. Без подтверждения вернуть 422, при несовпадении времени или
         версии вернуть 409. Для черновика confirmedStartsAt не передаётся.
+        При management.inactiveCreator можно явно снять отметку «Я тоже играю» автора
+        через clearInactiveCreator, при необходимости одновременно назначив капитана в fields.
+        Только для DRAFT. Если отметки нет, автор вернулся или игра опубликована, вернуть
+        409 INVALID_STATE. Снятие увеличивает версию, не меняет регистрации и привязку
+        к каталогу. Никто не записывается вместо автора. Нужен новый предпросмотр.
       parameters:
         - {$ref: '#/components/parameters/IdempotencyKey'}
         - {$ref: '#/components/parameters/CsrfToken'}
@@ -200,6 +205,7 @@ paths:
             schema: {$ref: '#/components/schemas/EditGame'}
             examples:
               confirmed-edit: {externalValue: './examples/confirmed-edit.json'}
+              clear-inactive-creator: {externalValue: './examples/clear-inactive-creator.json'}
       responses:
         '200':
           description: Успешный ответ
@@ -750,6 +756,8 @@ paths:
       summary: Собрать сообщение по выбранным черновикам для CAPTAIN и ADMIN
       description: >-
         Проверить даты, условия, пересечения и размер только выбранных игр.
+        Если автор с отметкой «Я тоже играю» вышел из команды, вернуть
+        409 CREATOR_INACTIVE с gameId проблемного черновика для editGame.
         Если даже компактное сообщение не помещается, вернуть 409 PIN_TOO_LARGE.
         Предпросмотр не создаёт публикацию и не отправляет сообщение.
       parameters:
@@ -788,6 +796,8 @@ paths:
         CAPTAIN или ADMIN. Под блокировкой сверить команду, выбранные ID, версии и условия
         предпросмотра. При смене условий 409 VERSION_CONFLICT. При смене только состава пересобрать и
         проверить размер заново. При переполнении вернуть 409 PIN_TOO_LARGE до фиксации.
+        Повторно проверить членство автора с автозаписью. При его выходе вернуть
+        409 CREATOR_INACTIVE с gameId и откатить весь пакет.
         Открыть запись, связать игры с новой публикацией и создать одно задание в одной транзакции.
         Повтор по тому же ключу возвращает исходный ответ. Для новой подборки нужен новый ключ.
         После фиксации отслеживать доставку по publicationId через listPublications.
@@ -1273,9 +1283,10 @@ components:
               - {$ref: '#/components/schemas/Error'}
               - type: object
                 properties:
-                  code: {type: string, enum: [GAME_FULL, SIGNUP_CLOSED, LEAVE_REQUIRES_CAPTAIN, VERSION_CONFLICT, CAPACITY_BELOW_ROSTER, WAITLIST_NOT_EMPTY, STALE_REGISTRATION, STALE_OFFER, IDEMPOTENCY_CONFLICT, PIN_TOO_LARGE, LAST_ADMIN, INVALID_STATE]}
+                  code: {type: string, enum: [GAME_FULL, SIGNUP_CLOSED, LEAVE_REQUIRES_CAPTAIN, VERSION_CONFLICT, CAPACITY_BELOW_ROSTER, WAITLIST_NOT_EMPTY, STALE_REGISTRATION, STALE_OFFER, IDEMPOTENCY_CONFLICT, PIN_TOO_LARGE, LAST_ADMIN, INVALID_STATE, CREATOR_INACTIVE]}
           examples:
             conflict: {externalValue: './examples/conflict.json'}
+            inactive-creator: {externalValue: './examples/inactive-creator.json'}
             stale-leave: {externalValue: './examples/stale-leave.json'}
             stale-offer: {externalValue: './examples/stale-offer.json'}
             leave-requires-captain: {externalValue: './examples/leave-requires-captain.json'}
@@ -1337,7 +1348,16 @@ components:
       type: object
       additionalProperties: false
       required: [code, message, fieldErrors, requestId]
+      if:
+        properties:
+          code: {const: CREATOR_INACTIVE}
+      then:
+        required: [gameId]
+      else:
+        properties:
+          gameId: false
       properties:
+        gameId: {$ref: '#/components/schemas/Id'}
         code: {type: string, minLength: 1}
         message: {type: string, minLength: 1}
         fieldErrors: {type: array, items: {$ref: '#/components/schemas/FieldError'}}
@@ -1708,6 +1728,10 @@ components:
       additionalProperties: false
       required: [capacity, prebooked, bookingDeadlineAt, reminders, catalogEventId, bookingUpdatedAt, bookingUpdatedBy]
       properties:
+        inactiveCreator:
+          description: Только у черновика с автозаписью автора, который вышел из команды.
+          type: boolean
+          const: true
         capacity: {type: integer, minimum: 1}
         prebooked:
           type: boolean
@@ -1993,6 +2017,7 @@ components:
         required: [confirmedStartsAt]
       then:
         properties:
+          clearInactiveCreator: false
           fields:
             type: object
             properties:
@@ -2002,6 +2027,10 @@ components:
       properties:
         expectedVersion: {$ref: '#/components/schemas/Version'}
         confirmedStartsAt: {$ref: '#/components/schemas/Instant'}
+        clearInactiveCreator:
+          description: Снять недействительную автозапись автора. Без других правок передать пустой объект fields.
+          type: boolean
+          const: true
         fields: {$ref: '#/components/schemas/GameFields'}
     AddRegistration:
       description: >-

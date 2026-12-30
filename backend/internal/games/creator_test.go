@@ -54,7 +54,7 @@ func TestPublishWithCreator(t *testing.T) {
 	checkUnpublished()
 	cmd := confirm(p, ids...)
 	execGameSQL(t, s, "UPDATE team_member SET active=false WHERE id=$1", creator)
-	var invalid *games.ValidationError
+	var invalid *games.InactiveCreator
 	if _, err := s.Publish(ctx, testutil.North, s.dima, cmd); !errors.As(err, &invalid) {
 		t.Fatalf("inactive creator accepted at confirmation: %v", err)
 	}
@@ -63,6 +63,12 @@ func TestPublishWithCreator(t *testing.T) {
 	}
 	checkUnpublished()
 	execGameSQL(t, s, "UPDATE team_member SET active=true WHERE id=$1", creator)
+	for _, gameID := range []string{id, without} {
+		clear := command(`{"expectedVersion":1,"clearInactiveCreator":true,"fields":{}}`)
+		if _, err := s.EditGame(ctx, testutil.North, gameID, s.dima, clear); !errors.Is(err, games.ErrState) {
+			t.Fatalf("cleared active or absent opt-in: %v", err)
+		}
+	}
 	// Fail the second registration after the first game has reached its threshold.
 	execGameSQL(t, s, `ALTER TABLE registration ADD CONSTRAINT stop_second CHECK (game_id <> '`+second+`')`)
 	if _, err := s.Publish(ctx, testutil.North, s.dima, cmd); err == nil {

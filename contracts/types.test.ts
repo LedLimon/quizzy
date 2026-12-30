@@ -28,6 +28,12 @@ const prebooked: Draft = {
 };
 
 declare const card: Card;
+type Edit = operations["editGame"]["requestBody"]["content"]["application/json"];
+if (card.management?.inactiveCreator) {
+  const clear: Edit = { expectedVersion: card.game.version, fields: {}, clearInactiveCreator: true };
+  // @ts-expect-error The action cannot opt somebody in.
+  const invalidClear: Edit = { ...clear, clearInactiveCreator: false };
+}
 const availableSeats: number = card.game.roster.availableSeats;
 const canWaitlist: boolean = card.game.roster.canWaitlist;
 type Offer = operations["listSeatOffers"]["responses"][200]["content"]["application/json"]["items"][number];
